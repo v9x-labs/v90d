@@ -2374,6 +2374,7 @@ static void test_legacy_mods(void)
     c.v23 = 0; c.mnp = 0; c.hst = 1;
     mods_call(&c);
     CHECK((S.dce.cfg.modulations & V90M_MOD_HST) != 0);
+    CHECK((S.dce.cfg.modulations & V90M_OPT_HST_XID) != 0);    /* the Courier-to-Courier start too */
     CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 1);
     hang_up();
     /* Bell 212A rides on V.22: without V.22 / V.22bis it is not offered */

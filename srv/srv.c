@@ -642,7 +642,11 @@ static void call_start(srv_t *s)
      * off unless the owner turned it on. HST runs on MNP error control, so
      * MNP is on for a call that offers it (config: hst needs v42) */
     if (c->v23) d.modulations |= V90M_MOD_V23;
-    if (c->hst && !s->originate) d.modulations |= V90M_MOD_HST;
+    /* HST two ways: a caller with no V.8 that sends HST's back channel, and
+     * a Courier as it calls a Courier, V.22bis at 2400 then a USR "HST" set
+     * in its V.42 XID (V90M_OPT_HST_XID; a caller without the set gets LAPM
+     * as before) */
+    if (c->hst && !s->originate) d.modulations |= V90M_MOD_HST | V90M_OPT_HST_XID;
     if (c->v42 && (c->mnp || (c->hst && !s->originate))) d.v42.mnp.enable = 1;
     /* x2 (U.S. Robotics' 56k of 1997) and K56flex (the 1996 56k, experimental):
      * each offered alongside V.34 when the owner turned it on for this line.
