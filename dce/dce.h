@@ -332,6 +332,8 @@ int dce_start_ppp(dce_t *d);
  * once. Off while the caller's octets are for something else whose data
  * may hold those octets (a file sent to a board), on again after. */
 void dce_ppp_watch(dce_t *d, int on);
+/* 1 while an online call carries octets (the menu, a board), 0 once it is PPP's */
+int dce_octet_mode(const dce_t *d);
 /* End the call from our side, in order: PPP Terminate, LAPM release, then
  * DCE_ENDED with DCE_END_LOCAL. Takes effect in the following ticks. */
 void dce_hangup(dce_t *d);

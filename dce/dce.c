@@ -839,3 +839,4 @@ const char *dce_end_name(dce_end_t why)
     }
     return "?";
 }
+int dce_octet_mode(const dce_t *d) { return d->raw; }
