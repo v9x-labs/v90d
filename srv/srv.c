@@ -648,6 +648,11 @@ static void call_start(srv_t *s)
      * as before) */
     if (c->hst && !s->originate) d.modulations |= V90M_MOD_HST | V90M_OPT_HST_XID;
     if (c->v42 && (c->mnp || (c->hst && !s->originate))) d.v42.mnp.enable = 1;
+    /* V.8 off (answering): a plain answer tone, the caller starts as
+     * without V.8 (libv90modem 0.9.0, V90M_OPT_NO_V8, in .options only) */
+#ifdef V90M_OPT_NO_V8
+    if (!c->v8 && !s->originate) d.options |= V90M_OPT_NO_V8;
+#endif
     /* x2 (U.S. Robotics' 56k of 1997) and K56flex (the 1996 56k, experimental):
      * each offered alongside V.34 when the owner turned it on for this line.
      * The library needs V.34 with either (without it V90M_ENOTSUP), offers
@@ -763,6 +768,12 @@ static void call_start(srv_t *s)
         s->link = SRV_LINK_MENU;
         d.raw_rx = raw_from_caller; d.raw_ec = 1; d.ppp_detect = 1;
     }
+#ifdef V90M_OPT_NO_V8
+    /* V.8 off needs a modulation that answers without it: what the call
+     * kept of the owner's (ACTS, a WebTV number) may have none left */
+    if (!(d.modulations & (V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21 | V90M_MOD_BELL103 | V90M_MOD_V23 | V90M_MOD_HST)))
+        d.options &= ~V90M_OPT_NO_V8;
+#endif
     dce_init(&s->dce, &d);
     s->neg_offered = srv_offered_of(d.modulations);
     dce_get_status(&s->dce, &s->ds);

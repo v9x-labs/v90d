@@ -170,6 +170,7 @@ void dce_init(dce_t *d, const dce_cfg_t *cfg)
     if (cfg->originate) mc.role = V90M_ROLE_ORIGINATE;
     mc.tx_level = cfg->tx_level;
     mc.modulations = cfg->modulations | V90M_OPT_NEG_EVENTS;
+    mc.options = cfg->options;
     mc.alaw = d->cfg.alaw;
     mc.codec_linear_rx = cfg->rx_linear != 0;
     mc.max_tx_code = cfg->max_tx_code;

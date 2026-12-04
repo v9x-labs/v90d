@@ -2377,6 +2377,16 @@ static void test_legacy_mods(void)
     CHECK((S.dce.cfg.modulations & V90M_OPT_HST_XID) != 0);    /* the Courier-to-Courier start too */
     CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 1);
     hang_up();
+#ifdef V90M_OPT_NO_V8
+    /* V.8 on: no option; off: the plain answer tone (in .options, never .modulations) */
+    CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_NO_V8), 0);
+    c.hst = 0; c.v8 = 0;
+    mods_call(&c);
+    CHECK((S.dce.cfg.options & V90M_OPT_NO_V8) != 0);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_OPT_NO_V8), 0);
+    hang_up();
+    c.v8 = 1;
+#endif
     /* Bell 212A rides on V.22: without V.22 / V.22bis it is not offered */
     c.hst = 0; c.bell212a = 1; c.modulations = CFG_MOD_V21;
     mods_call(&c);

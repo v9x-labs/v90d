@@ -86,6 +86,7 @@ typedef struct {
     /* modem */
     int      tx_level;         /* transmit RMS, 16-bit sample units */
     unsigned modulations;      /* what we offer: V90M_MOD_* */
+    unsigned options;          /* V90M_OPT_* for v90m_cfg.options (0.8.0 on): V90M_OPT_NO_V8 */
     int      alaw;             /* G.711 law of the codec: 0 = mu-law, 1 = A-law */
     int      echo_delay;       /* V.90: samples until the echo of a codeword we send
                                   starts to come back (line driver buffering);

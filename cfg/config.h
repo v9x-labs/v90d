@@ -95,6 +95,12 @@
  *                             HST callers (9600 and up one way, 450 or 300
  *                             back, MNP). Answering only, needs v42 = on;
  *                             turns MNP on for the call. Experimental.
+ *   v8 = on                   on | off (default on): answer with V.8. Off: a
+ *                             plain answer tone, so a caller starts as it
+ *                             would without V.8 (a USR Courier then tries
+ *                             HST); V.34, V.90, V.92, x2 and K56flex need
+ *                             V.8 and do not connect. Needs a modulation
+ *                             that answers without V.8.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -279,7 +285,7 @@ typedef struct {
     uint32_t   ppp_peer;
     unsigned   modulations;
     int        max_down, max_up, tx_level, v42, v42bis, v92, x2, k56, rings, law;
-    int        bell103, bell212a, v23, mnp, hst;
+    int        bell103, bell212a, v23, mnp, hst, v8;
     char       line_number[CFG_NUMBER_MAX + 1];
     int        line_tones, busy_chance, drop_mean_min, session_limit_min, idle_timeout_min;
     int        service;
@@ -329,6 +335,7 @@ typedef struct {
     int        v23;             /* 1 = offer V.23 (default 0, experimental) */
     int        mnp;             /* 1 = MNP error control for a caller's LR (default 0; needs v42) */
     int        hst;             /* 1 = answer HST callers (default 0, experimental; needs v42; MNP on for the call) */
+    int        v8;              /* 1 = answer with V.8 (default 1); 0 = plain ANS: no V.34, V.90, V.92, x2 or K56flex (needs a no-V.8 modulation) */
     int        rings;
     int        law;             /* CFG_LAW_* */
     /* [line] */

@@ -18,7 +18,7 @@ enum {
     F_SVCNET, F_ADD, F_SVCMENU, F_DNSRELAY, F_IPV6, F_WTV, F_WTVADDR,
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
-    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST,    /* the Modem page: error control and the older modulations */
+    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
     F_COUNT,
     F_USER = 100, F_PASS = 200,     /* plus the row */
     F_SVC = 300                     /* plus 100 * the S_ column, plus the row */
@@ -47,7 +47,7 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "radius_secret", "radius" }, { "radius_timeout", "radius" }, { "radius_tries", "radius" },
     { "radius_require_message_authenticator", "radius" },
     { "v42", "modem" }, { "v42bis", "modem" }, { "mod_bell103", "modem" }, { "mod_bell212a", "modem" },
-    { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" },
+    { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" }, { "v8", "modem" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -66,6 +66,8 @@ static const char *const t_dcupnp[] = { "Off", "On: ask the router to send the g
 static const char *const t_dciwango[] = { "Off", "On: reach the IWANGO games' servers through the VPN (needs a profile, below)" };
 static const char *const t_satmatch[] = { "Off: direct only (dial 0 to wait, #a*b*c*d# to call an address)",
                                           "On: pair players through saturn.dreampipe.net (dial #0NN# and #NN)" };
+static const char *const t_v8[]       = { "Off: plain answer tone; callers start as without V.8 (HST, V.32bis and slower only)",
+                                          "On: V.8 picks the best modulation both modems have" };
 static const char *const t_v42[]      = { "Off: no error control, characters as they come",
                                           "On: V.42 error control (LAPM) for a caller that does it" };
 static const char *const t_mnp[]      = { "Off: LAPM only",
@@ -464,6 +466,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "V.92 rides on V.90, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.23 and HST are experimental");
     in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s, 300 to 56000");
     in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, 300 to 48000");
+    in_select(&b, "V.8", F_V8, c->v8, n_v92, t_v8, 2);
     in_select(&b, "V.42", F_V42, c->v42, n_v92, t_v42, 2);
     in_select(&b, "MNP", F_MNP, c->mnp, n_v92, t_mnp, 2);
     in_select(&b, "Modem compression", F_V42BIS, c->v42bis, n_v92, t_v42bis, 2);
@@ -921,6 +924,7 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
     case F_V42:     set_enum(f, fi, &c->v42, v, n_v92, 2, "on, off"); break;
     case F_V42BIS:  set_enum(f, fi, &c->v42bis, v, n_v92, 2, "on, off"); break;
     case F_MNP:     set_enum(f, fi, &c->mnp, v, n_v92, 2, "on, off"); break;
+    case F_V8:      set_enum(f, fi, &c->v8, v, n_v92, 2, "on, off"); break;
     case F_DCNOW:   set_enum(f, fi, &c->dc_now, v, n_v92, 2, "on, off"); break;
     case F_DCLAN:   set_enum(f, fi, &c->dc_lan, v, n_v92, 2, "on, off"); break;
     case F_DCUPNP:  set_enum(f, fi, &c->dc_upnp, v, n_v92, 2, "on, off"); break;
