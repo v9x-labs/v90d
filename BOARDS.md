@@ -25,7 +25,7 @@ stock as before.
 | HT801 | V1.1C | `9610003611C` | DVF99 (same device tree) | 1 | 1 × Si3217x (factory data) | **Accepted by the loader, untested** |
 | HT801 | V1.1A | `9610003611A` | DSPG DVF9918 (measured) | 1 | 1 × Si3217x (measured) | **Runs v90d from flash** (loader, network with IPv6, web, one FXS port; no dial-up call through it yet) |
 | HT801 | V2.x | not yet known | DVF9918 (expected) | 1 | 1 × Si3217x (expected) | **Expected, untested** |
-| HT801 | V3.0A | `9610003630A` | DVF99 (chip marked DVF99185) | 1 | 1 × Si3226x (Si32260, dual-channel; port 1 its channel 0) | **Accepted by the loader, untested** (issue #75; flash chip and Ethernet PHY not yet known) |
+| HT801 | V3.0A | `9610003630A` | DVF99 (chip marked DVF99185) | 1 | 1 × Si3226x (Si32260, dual-channel; port 1 its channel 0) | **Confirmed by its owner** (issue #75, v0.17.3-rc1: calls to 1-800-BBS-DIAL and a BBS; Winbond W25Q128JV flash, KSZ8081 PHY) |
 | HT813 | not yet known | `9610006311A` | DVF99 (measured) | 1 (and 1 FXO) | 1 × Si3217x rev C (measured) | **Runs v90d from flash, bring-up** (loader, network on the WAN and LAN ports, web, the FXS port answers a modem; the FXO is a dial-out modem over TCP, Phone > Modem (FXO); see below; issue #47, PRs #57–#60 by marrold) |
 | HT802V2 | V2.0A | `9610009420A` | Rockchip RK3308H | 2 | Si32283 ProSLIC | **Rockchip; under investigation** |
 | Obihai OBi200 | 1.4 | (none) | Marvell FFxAV (88E7251 family), ARM926 | 1 | 1 × Si3226x (channel 0 wired) | **Tested** |
@@ -486,9 +486,12 @@ would otherwise make port 2 of its second channel, as on the HT802 V1.x.
 DVF99185 and one Si32260, the dual-channel Si3226x the HT802 V1.x carry.
 Port 1 is taken to be its channel 0 (as on the OBi200, whose Si3226x has
 channel 1 unwired); it is started alone, the single-channel way the OBi200
-runs. The loader accepts the part number; nobody has run v90d on one yet,
-and its flash chip and Ethernet PHY are not yet known. A flash chip the
-loader does not know hands the box back to stock (as on issue #4 at first).
+runs. Confirmed by its owner on v0.17.3-rc1: installed from the stock
+upgrade page (the file renamed to `ht801fw.bin`), the web interface up, and
+dial-up calls through its one port to 1-800-BBS-DIAL and a BBS. Its flash
+is a Winbond W25Q128JV (marked 25Q128JVSQ; the W25Q128FV's JEDEC id,
+`ef4018`, which the loader knows) and its Ethernet PHY a KSZ8081, as on the
+HT802 V1.x.
 
 ## Flash chips and Ethernet PHYs
 
