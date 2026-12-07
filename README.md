@@ -1,7 +1,7 @@
-# v90d: a dial-up server in a Grandstream HT802
+# v90d: a dial-up server in a Grandstream HT80x
 
-v90d is replacement firmware for the Grandstream HT802 analogue telephone
-adapter. It turns the box into a small dial-up internet provider: plug an
+v90d is replacement firmware for Grandstream analogue telephone adapters
+(the HT801, HT802 and HT813) and runs on the Obihai OBi200. It turns the box into a small dial-up internet provider: plug an
 old computer's modem into one of the two phone ports, dial the number, and
 the modem connects (up to V.90 / V.92 speeds) and gets a PPP session that is
 routed out of the box's Ethernet port. No phone line, no SIP, no PC in
@@ -423,16 +423,28 @@ build against a working copy instead, say where it is with `LIBV90M=`
 about the box, `PROGRESS.md` what was measured and when, with the test
 output.
 
-## Status
+## Boards
 
-Tried on one unit: HT802 hardware V2.5A, part number 9610003725A, coming
-from stock firmware 1.0.65. The loader refuses to start on a board whose
-part number it does not know and hands the box back to the stock firmware,
-so an untried revision should end up where it started; that path has been
-tested on models only. Three HT801 part numbers are accepted from what their
-flash contents say (one phone port, found by the line driver); V1.0A
-(`9610003610A`) has been confirmed by its owner. Other HT802 revisions are
-not listed. See [BOARDS.md](BOARDS.md).
+| board | part number | phone ports | status |
+|---|---|---|---|
+| HT802 V2.5A | `9610003725A` | 2 | **Tested** (the bench unit) |
+| HT802 V1.6A | `9610003716A` | 2 | **Confirmed by its owner** (issue #4) |
+| HT802 V1.5A | `9610003715A` | 2 | **Confirmed by its owner** (issue #48) |
+| HT802 V2.1A | `9610003721A` | 2 | **Confirmed by its owner** (issue #26) |
+| HT801 V1.0A | `9610003610A` | 1 | **Confirmed by its owner** (a V.90 call) |
+| HT801 V1.1A | `9610003611A` | 1 | runs v90d from flash; no dial-up call yet |
+| HT801 V3.0A | `9610003630A` | 1 | **Confirmed by its owner** (issue #75) |
+| HT813 | `9610006311A` | 1 (and an FXO dial-out line) | runs v90d from flash; bring-up |
+| Obihai OBi200 (hardware 1.4) | (none) | 1 | **Tested** |
+
+The loader starts v90d only on a part number it knows. On any other board it
+hands the box back to the stock firmware, so an unlisted board ends up where it
+started. The status words and what is still untried are in
+[BOARDS.md](BOARDS.md). Other HT802 and HT801 revisions are not listed yet.
+
+The HT813 is the one-port box with a LINE jack as well: there v90d also runs a
+dial-out modem for a computer on your network (see "The dial-out modem (HT813)"
+below).
 
 The **HT802V2** is a different, newer product that runs signed firmware
 (stock 1.0.15.x, `SecureStatus: 3`). Its stock upgrader refuses v90d, because
@@ -441,9 +453,9 @@ install path is closed. Whether v90d can still be booted another way (its
 kernel and userspace written past the upgrader, under the genuine signed
 U-Boot) is an open question, not yet decided. See [BOARDS.md](BOARDS.md).
 
-v90d also runs on the **Obihai OBi200** (one phone port), with its own Linux
-6.6 kernel on top of the community firmware: a V.92 call at 54 666 bit/s with
-PPP and the internet through it has been made on a unit. Its v90d file (`v90d-obi200.fw` in each
+The **Obihai OBi200** runs v90d on its own Linux 6.6 kernel, on top of the
+community firmware: a V.92 call at 54 666 bit/s with PPP and the internet
+through it has been made on a unit. Its v90d file (`v90d-obi200.fw` in each
 release) is installed on the OBi's update page; see
 [fw/obi/README.md](fw/obi/README.md).
 
@@ -504,8 +516,10 @@ board call.
 
 ## Installing
 
-Download `v90d-ht802fw.bin` (or `v90d-ht801fw.bin` for an HT801) from the releases page and see
-[FLASHING.md](FLASHING.md). In short: log in to the stock web page, wait two
+Download the file for your box from the releases page and see
+[FLASHING.md](FLASHING.md): `v90d-ht801fw.bin` for an HT801, `v90d-ht802fw.bin`
+for an HT802, `v90d-ht813fw.bin` for an HT813, and `v90d-obi200.fw` for an
+OBi200 (see [fw/obi/README.md](fw/obi/README.md)). In short: log in to the stock web page, wait two
 minutes after the box has started, upload the file on the firmware upload
 page, wait three minutes. The box comes back on the same address with the
 v90d pages (user `admin`, password `admin`; change it). An existing v90d is
@@ -518,7 +532,7 @@ bison) is enough.
 
 ```
 sh fw/setup.sh          # fetches libv90modem, the cross toolchain, Linux, busybox, OpenVPN and mbed TLS (checked by SHA-256) and builds them
-make -C fw release      # fw/build/release/v90d-ht802fw.bin and v90d-ht801fw.bin
+make -C fw release      # fw/build/release/: v90d-ht801fw.bin, v90d-ht802fw.bin, v90d-ht813fw.bin
 ```
 
 Tests (no box needed):
