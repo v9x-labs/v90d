@@ -1,29 +1,40 @@
-# Putting v90d on an HT802, and taking it off again
+# Putting v90d on a Grandstream box, and taking it off again
 
-(The Obihai OBi200 goes a different way: see
-[The Obihai OBi200](#the-obihai-obi200) at the end.)
+This covers the Grandstream HT801, HT802 and HT813. The Obihai OBi200 goes a
+different way: see [The Obihai OBi200](#the-obihai-obi200) at the end.
+
+Each board takes its own file:
+
+| board | file | phone ports |
+|---|---|---|
+| HT801 | `v90d-ht801fw.bin` | 1 |
+| HT802 | `v90d-ht802fw.bin` | 2 |
+| HT813 | `v90d-ht813fw.bin` | 1, and an FXO line for dial-out (see below) |
 
 Tried on: HT802 hardware V2.5A (part number 9610003725A) with stock firmware
-1.0.65. Read "If something goes wrong" before you start.
+1.0.65, and the other boards as listed in [BOARDS.md](BOARDS.md). Read "If
+something goes wrong" before you start.
 
-**Not the HT802V2.** That is a newer product with signed firmware
-(`SecureStatus: 3`); its upgrader refuses v90d, so the upload steps below do
+**Not the HT802V2.** That is a newer product (Rockchip, with signed firmware,
+`SecureStatus: 3`); its upgrader refuses v90d, so the upload steps below do
 not work on it. Whether another route exists is under investigation. See
 [BOARDS.md](BOARDS.md).
 
 ## Install
 
-1. Get `v90d-ht802fw.bin` (from the releases page, or build it: README.md).
+1. Get the file for your box from the releases page, or build it (README.md).
 2. Power the box and **wait two minutes**. In its first minute the stock
    firmware checks for provisioning and refuses uploads with "Device already
    has another provision running!". Nothing is written in that case; just
    try again later.
 3. Log in to the stock web page as `admin`.
 4. Advanced Settings, Upgrade and Provisioning, "Upload Firmware: Upload
-   from local directory". Choose `v90d-ht802fw.bin`, press "Upload
-   Firmware". If the page answers at once with "Your firmware file is
-   invalid", the stock firmware is checking the file's name (the HT801's
-   1.0.65.3 does): rename the file to `ht802fw.bin` and choose it again.
+   from local directory". Choose your box's file (`v90d-ht801fw.bin`,
+   `v90d-ht802fw.bin` or `v90d-ht813fw.bin`), press "Upload Firmware". If the
+   page answers at once with "Your firmware file is invalid", the stock
+   firmware is checking the file's name (the HT801's 1.0.65.3 does, and so
+   may others): rename the file to `ht801fw.bin`, `ht802fw.bin` or
+   `ht813fw.bin`, matching the box, and choose it again.
 5. The page says the device is processing the firmware. Leave the power on.
    After two to three minutes the box restarts by itself.
 6. Open the same address again. The page is now "Nestaliga". Log in with
@@ -31,14 +42,14 @@ not work on it. Whether another route exists is under investigation. See
 
 The box keeps asking for its address by DHCP on the same Ethernet port.
 
-Plug a modem into PHONE 1 or PHONE 2 and dial the number shown on the Line
-page, with any PPP user from the Users page (the factory user is `guest` /
-`guest`). It should connect.
+Plug a modem into PHONE 1 (or PHONE 2 on an HT802) and dial the number shown
+on the Line page, with any PPP user from the Users page (the factory user is
+`guest` / `guest`). It should connect.
 
 ## What the install does
 
-The HT802's flash holds two complete copies of the firmware, and the stock
-upgrade always writes the copy that is not running. v90d goes into that
+A Grandstream box's flash holds two complete copies of the firmware, and the
+stock upgrade always writes the copy that is not running. v90d goes into that
 copy. The stock firmware you were running stays in the other one, untouched.
 
 ## Back to the stock firmware
@@ -50,8 +61,8 @@ are not kept across that).
 
 ## Upgrading v90d
 
-On the v90d pages: Firmware, upload the new `v90d-ht802fw.bin`. Settings
-are kept.
+On the v90d pages: Firmware, upload the new file for your box (`v90d-ht801fw.bin`,
+`v90d-ht802fw.bin` or `v90d-ht813fw.bin`). Settings are kept.
 
 The box can also tell you when there is a newer release and fetch it for
 you. On the Settings page, under System, turn "Check for updates" on (it is
@@ -59,8 +70,8 @@ off to start with, so the box contacts no one unless you ask). Once a day
 the box then asks GitHub whether a newer v90d release exists; if one does,
 the Firmware page shows "Update available" with the version, a link to its
 release notes, and a "Download and install" button. The button makes the
-box download that release, check it in full (a damaged file, or one for
-another box, is refused and nothing changes), write the spare flash copy
+box download that release's file for its own board, check it in full (a
+damaged file, or one for another box, is refused and nothing changes), write the spare flash copy
 and restart into it, the same as uploading the file by hand. Nothing is
 ever installed without that click, and the stock firmware and the settings
 are kept. It fetches only the project's own release over HTTPS; there is
@@ -78,17 +89,20 @@ file from the releases page and uploading it yourself.
 - **The power went during the install or an upgrade.** The box starts the
   stock firmware (an incomplete copy is never started). Upload the file
   again.
-- **An HT801.** Upload `v90d-ht801fw.bin`, renamed to `ht801fw.bin` first
-  (the stock page checks the filename before sending). Three part numbers
-  are accepted (9610003610A, 9611003610A and 9610003611C); V1.0A
-  (9610003610A) has been confirmed by its owner. On such a board a start
-  only counts as good once the box has also received something on its
-  network port. So plug the network cable in before the power: if the
-  network does not work under v90d, or no cable is in for three starts in
-  a row, the box goes back to the stock firmware by itself. Once v90d runs,
-  its Firmware page takes only the HT801 file (the HT802 one is refused),
-  and the update check fetches the HT801 file by itself. Please open an
-  issue and say how it went.
+- **An HT801 or HT813, or any board other than the HT802 V2.5A.** Upload the
+  box's own file, renamed to `ht801fw.bin` or `ht813fw.bin` if the stock page
+  refuses the name. On these boards a start only counts as good once the box
+  has also received something on its network port, because they have not
+  been run on as many units. So plug the network cable in before the power:
+  if the network does not work under v90d, or no cable is in for three starts
+  in a row, the box goes back to the stock firmware by itself. Once v90d runs,
+  its Firmware page takes only the file for that box (the HT802 file is
+  refused on an HT801, for example), and the update check fetches that file
+  by itself. Please open an issue and say how it went.
+- **An HT813.** The same install as above. Its LINE (FXO) jack is a dial-out
+  modem, and it stays off until you turn it on under Phone Lines > Modem
+  (FXO); the README has the details ("The dial-out modem (HT813)"). Its phone
+  relay is switched on by the box itself at start.
 - **A different board revision.** The loader knows boards by their part
   number. On any other it does not start v90d and gives the box back to the
   stock firmware, so trying is safe. See [BOARDS.md](BOARDS.md), and please
