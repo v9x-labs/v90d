@@ -19,6 +19,7 @@ enum {
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
+    F_TXLEVEL,                      /* the Modem page: the transmit level */
     F_COUNT,
     F_USER = 100, F_PASS = 200,     /* plus the row */
     F_SVC = 300                     /* plus 100 * the S_ column, plus the row */
@@ -48,6 +49,7 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "radius_require_message_authenticator", "radius" },
     { "v42", "modem" }, { "v42bis", "modem" }, { "mod_bell103", "modem" }, { "mod_bell212a", "modem" },
     { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" }, { "v8", "modem" },
+    { "tx_level", "modem" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -466,6 +468,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "V.92 rides on V.90, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.23 and HST are experimental");
     in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s, 300 to 56000");
     in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, 300 to 48000");
+    in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0, -30 to -6");
     in_select(&b, "V.8", F_V8, c->v8, n_v92, t_v8, 2);
     in_select(&b, "V.42", F_V42, c->v42, n_v92, t_v42, 2);
     in_select(&b, "MNP", F_MNP, c->mnp, n_v92, t_mnp, 2);
@@ -847,10 +850,30 @@ static int get_num(const char *v, int *out)
     return 0;
 }
 
+/* a number that may be below zero (the transmit level, in dBm0): an
+ * optional '-' straight before the digits */
+static int get_snum(const char *v, int *out)
+{
+    int neg = 0;
+    while (*v == ' ') v++;
+    if (*v == '-') { neg = 1; v++; }
+    if (*v < '0' || *v > '9') return -1;        /* "- 5", "--5": not a number */
+    if (get_num(v, out)) return -1;
+    if (neg) *out = -*out;
+    return 0;
+}
+
 static void set_num(form_t *f, int fi, int *field, const char *v)
 {
     char sv[41];
     if (get_num(v, field))
+        fail(f, "[%s] %s: '%s' is not a number", sec_of(f, fi), key_of(f, fi), safe(v, sv));
+}
+
+static void set_snum(form_t *f, int fi, int *field, const char *v)
+{
+    char sv[41];
+    if (get_snum(v, field))
         fail(f, "[%s] %s: '%s' is not a number", sec_of(f, fi), key_of(f, fi), safe(v, sv));
 }
 
@@ -965,6 +988,7 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
             memcpy(f->rad_secret, v, len + 1);
         break;
     case F_UP:      set_num(f, fi, &c->max_up, v); break;
+    case F_TXLEVEL: set_snum(f, fi, &c->tx_level, v); break;
     case F_PORT:
         /* the pass before took port 2 from the literal pair "port=2" only:
          * the field must say the same however it was written */

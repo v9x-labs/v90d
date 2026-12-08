@@ -171,6 +171,8 @@ static void test_page(void)
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_v21\" value=\"1\" checked>"));
     CHECK(has(html, "name=\"max_downstream\" size=\"6\" maxlength=\"5\" value=\"56000\">"));
     CHECK(has(html, "name=\"max_upstream\" size=\"6\" maxlength=\"5\" value=\"33600\">"));
+    CHECK(has(html, "name=\"tx_level\" size=\"6\" maxlength=\"5\" value=\"-12\">"));
+    CHECK(has(html, "<small>dBm0, -30 to -6</small>"));
     CHECK(has(html, "<small>bit/s, 300 to 48000</small>")); CHECK(!has(html, "300 to 33600"));
     /* V.92: a switch, on unless switched off */
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_v92\" value=\"1\" checked> V.92</label>"));
@@ -339,7 +341,7 @@ static void worst(cfg_t *c)
     }
     memset(c->line_number, '"', CFG_NUMBER_MAX);
     c->rings = c->busy_chance = c->drop_mean_min = c->session_limit_min = -2147483647 - 1;
-    c->idle_timeout_min = c->max_down = c->max_up = -2147483647 - 1;
+    c->idle_timeout_min = c->max_down = c->max_up = c->tx_level = -2147483647 - 1;
     memset(c->admin_password, 'p', CFG_SECRET_MAX);
 }
 
@@ -885,6 +887,17 @@ static void test_port2(void)
     CHECK_EQ_I(out.port2.max_up, 48000); CHECK_EQ_I(out.max_up, 33600);
     CHECK_EQ_I(apply(&c, "port=2&max_upstream=48001", &out), SETTINGS_INVALID);
     CHECK(strcmp(err, "[modem2] max_upstream: 48001 is out of range 300..48000") == 0);
+    /* the transmit level per port: -30 to -6 dBm0 */
+    CHECK_EQ_I(apply(&c, "port=2&tx_level=-6", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.port2.tx_level, -6); CHECK_EQ_I(out.tx_level, -12);
+    CHECK(settings_render_page(&out, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"tx_level\" size=\"6\" maxlength=\"5\" value=\"-6\">"));
+    CHECK_EQ_I(apply(&c, "tx_level=-30", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.tx_level, -30); CHECK_EQ_I(out.port2.tx_level, -12);
+    CHECK_EQ_I(apply(&c, "port=2&tx_level=-5", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[modem2] tx_level: -5 is out of range -30..-6") == 0);
+    CHECK_EQ_I(apply(&c, "tx_level=-31", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "tx_level=loud", &out), SETTINGS_INVALID);
 
     /* a post with port=2 changes port 2 and nothing of port 1 */
     CHECK_EQ_I(apply(&c, "port=2&number=777&rings=4&tones=us", &out), SETTINGS_OK);
@@ -1348,7 +1361,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, update_check, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, update_check, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1370,7 +1383,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* the three users; + the Modem page's seven */     /* + update_check, x2, k56, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* the three users; + the Modem page's seven, and tx_level */     /* + update_check, x2, k56, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1378,7 +1391,7 @@ static void test_round_trip(void)
      * every name and password at full length, every octet as %HH */
     worst(&c);
     c.rings = 10; c.busy_chance = 100; c.drop_mean_min = c.session_limit_min = 10080;
-    c.idle_timeout_min = 10080; c.max_down = 56000; c.max_up = 48000;
+    c.idle_timeout_min = 10080; c.max_down = 56000; c.max_up = 48000; c.tx_level = -30;
     memset(c.line_number, '#', CFG_NUMBER_MAX);
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_OK);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
