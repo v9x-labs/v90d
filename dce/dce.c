@@ -19,7 +19,12 @@
 #define LINGER_BITS      128
 #define LINGER_PER_S     20         /* 1/20 s */
 #define LINGER_MS        6000
-#define CLEARDOWN_MS     600     /* for a V.90 cleardown to go out (it takes about 130 ms) */
+/* A backstop only: after v90m_cleardown() returns V90M_OK the modem ends the
+ * call itself (V90M_END_CLEARDOWN_OURS, after_sample), V.90 in about 130 ms,
+ * HST in about 230, V.FC in about 700 (its carrier held for the far modem's
+ * decoder), V.92 answering up to 3.5 s for a caller that does not
+ * acknowledge; this only stops a modem that never ends. */
+#define CLEARDOWN_MS     4000
 #define ODP_BYPASS_MS    5000    /* T400 when the caller bypasses ODP / ADP (V.92 9.3.1) */
 
 static int linger_bits(const dce_t *d)
@@ -193,10 +198,12 @@ void dce_init(dce_t *d, const dce_cfg_t *cfg)
         d->end_reason = DCE_END_NO_CARRIER;
         return;
     }
-    /* HST (answering): the modem offers it only to an MNP endpoint linked
+    /* HST, either role: the modem offers it only to an MNP endpoint linked
      * before the first sample (libv90modem docs/error-control.md). A link
-     * the library refuses (MNP off) leaves the call as without HST. */
-    if ((cfg->modulations & V90M_MOD_HST) && !cfg->originate && d->cfg.v42.mnp.enable)
+     * the library refuses (MNP off) leaves the call as without HST
+     * answering; calling, the modem itself refuses HST without it
+     * (V90M_ENOTSUP), so the owner (srv.c) offers it only with MNP on. */
+    if ((cfg->modulations & V90M_MOD_HST) && d->cfg.v42.mnp.enable)
         (void)v90m_ec_link_hst(d->v42, d->modem);
 
     ppp_setup(d);

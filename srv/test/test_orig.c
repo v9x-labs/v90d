@@ -60,9 +60,93 @@ static void call(unsigned modes, int want_st, int want_ans, const char *what)
     CHECK_EQ_I(A.used_v8, 1);
 }
 
+/* terbo = on, the box calling: it offers V.32terbo too. The far end is
+ * libv90modem's answerer (public API, V.32bis and terbo, no V.34), back to
+ * back; want = the rate both ways */
+static v90m_async_t *ta;
+static int  t_get(void *u) { (void)u; return v90m_async_getbit(ta); }
+static void t_put(void *u, int b) { (void)u; v90m_async_putbit(ta, b); }
+static void terbo_call(int terbo, int want)
+{
+    cfg_t c; v90m_cfg ac; v90m_t *am; int err;
+    int16_t rx = 0, atx = 0; long n, connected_at = -1;
+    cfg_default(&c);
+    if (terbo) c.opts |= CFG_OPT(CFG_OPT_TERBO);
+    memset(&S, 0, sizeof S);
+    srv_init(&S, &c, 3, lan_rx, NULL);
+    srv_set_originate(&S, 1);
+    ta = v90m_async_create(&err);
+    v90m_cfg_default(&ac);
+    ac.role = V90M_ROLE_ANSWER;
+    ac.modulations = V90M_MOD_V32BIS | V90M_MOD_V32TERBO | V90M_MOD_V22 | V90M_MOD_V21;
+    ac.getbit = t_get; ac.putbit = t_put;
+    am = v90m_create(&ac, &err);
+    CHECK(am != NULL && ta != NULL);
+    if (!am || !ta) return;
+    for (n = 0; n < MS(30000); n++) {
+        uint8_t tx = srv_tick_lin(&S, 1, rx);
+        int16_t lin = v90m_g711_decode(0, tx);
+        v90m_process_linear(am, &lin, &atx, 1);
+        rx = atx;
+        if (connected_at < 0 && S.status.line == ST_LINE_CONNECTED) connected_at = n;
+        if (connected_at >= 0 && n > connected_at + MS(500)) break;
+    }
+    printf("  terbo = %s, calling a terbo answerer: offered %s, connected at %.2f s, modulation %d, %u / %u bit/s\n",
+           terbo ? "on" : "off", S.dce.cfg.modulations & V90M_MOD_V32TERBO ? "terbo" : "no terbo", connected_at / (double)FS,
+           S.status.modulation, S.status.down_bps, S.status.up_bps);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_V32TERBO), terbo ? (int)V90M_MOD_V32TERBO : 0);
+    CHECK(connected_at > 0);
+    CHECK_EQ_I(S.status.modulation, ST_MOD_V32BIS);
+    CHECK_EQ_I((int)S.status.down_bps, want); CHECK_EQ_I((int)S.status.up_bps, want);
+    v90m_destroy(am); v90m_async_destroy(ta);
+}
+
+/* the calling mask with the port's switches: vfc, terbo, hst (each in it
+ * with its switch on, nothing else changed); returns .modulations, and the
+ * options in *opts */
+static uint32_t orig_mask(unsigned opts_on, int hst, uint32_t mods, uint32_t *opts)
+{
+    cfg_t c; long n; int16_t rx = 0;
+    cfg_default(&c);
+    c.opts |= opts_on; c.hst = hst;
+    if (mods) c.modulations = mods;
+    memset(&S, 0, sizeof S);
+    srv_init(&S, &c, 3, lan_rx, NULL);
+    srv_set_originate(&S, 1);
+    for (n = 0; n < MS(5000) && !S.dce.cfg.originate; n++) (void)srv_tick_lin(&S, 1, rx);
+    CHECK_EQ_I(S.dce.cfg.originate, 1);
+    if (opts) *opts = S.dce.cfg.options;
+    return S.dce.cfg.modulations;
+}
+static void test_orig_masks(void)
+{
+    uint32_t o, off = orig_mask(0, 0, 0, NULL), m;
+    m = orig_mask(CFG_OPT(CFG_OPT_VFC), 0, 0, NULL);
+    CHECK_EQ_I((int)m, (int)(off | V90M_MOD_VFC));
+    m = orig_mask(CFG_OPT(CFG_OPT_TERBO), 0, 0, NULL);
+    CHECK_EQ_I((int)m, (int)(off | V90M_MOD_V32TERBO));
+    /* HST calling: with MNP on and the endpoint linked; no HST_XID (answering's) */
+    m = orig_mask(0, 1, 0, &o);
+    CHECK_EQ_I((int)m, (int)(off | V90M_MOD_HST));
+    CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 1);
+    CHECK_EQ_I((int)(o & V90M_OPT_HST_XID), 0);
+    /* without V.22 the modem would refuse it: not offered */
+    m = orig_mask(0, 1, CFG_MOD_V34 | CFG_MOD_V32BIS | CFG_MOD_V21, NULL);
+    CHECK_EQ_I((int)(m & V90M_MOD_HST), 0);
+    CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 0);
+    /* the calling-only options reach the calling modem */
+    m = orig_mask(CFG_OPT(CFG_OPT_V90_SLIP) | CFG_OPT(CFG_OPT_CLICK_RENEG), 0, 0, &o);
+    CHECK_EQ_I((int)m, (int)off);
+    CHECK_EQ_I((int)(o & (V90M_OPT_V90_SLIP_REPAIR | V90M_OPT_CLICK_RENEG)), (int)(V90M_OPT_V90_SLIP_REPAIR | V90M_OPT_CLICK_RENEG));
+    printf("  calling masks: %08x; vfc, terbo, hst each add its bit\n", off);
+}
+
 int main(void)
 {
+    test_orig_masks();
     call(V8_MOD_V22 | V8_MOD_V21, ST_MOD_V22BIS, ANS_MOD_V22BIS, "a V.22bis answerer");
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, ST_MOD_V34, ANS_MOD_V34, "a V.34 answerer");
+    terbo_call(1, 19200);
+    terbo_call(0, 14400);
     T_REPORT("srv_orig");
 }

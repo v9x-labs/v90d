@@ -271,6 +271,9 @@ int     srv_login_how(const srv_t *s);
 
 /* transmit level: dBm0 to the RMS the modem wants (16-bit sample units) */
 int     srv_level_rms(int dbm0);
+/* a port's further modem switches (cfg_t.opts) as libv90modem's options
+ * (V90M_OPT_*, for v90m_cfg.options) */
+uint32_t srv_lib_options(const cfg_t *c);
 
 /* For a call's line of history (also the dial-out modem's, dialout.h):
  * the library's modulation bits (V90M_MOD_*) as st_neg_t.offered; a
