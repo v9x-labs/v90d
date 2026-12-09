@@ -3895,3 +3895,38 @@ not looked into.
 - Bench: HT802 + USR 56K, PPP over V.92 with MNP on and off; LAPM callers
   are served as before. V.23 and HST were not run live (no such modem on
   the bench).
+
+## 0.18.0: every libv90modem 0.8.9 option on the Modem page; V.FC, V.32terbo, HST calling
+
+- **libv90modem 0.8.9** (from 0.8.2): everything built for 0.9.0 so far.
+  Options go in a field of their own, `v90m_cfg.options`; `dce_cfg_t.options`
+  carries every one of them and `.modulations` the modulations alone.
+- **Modulations row**: V.FC and V.32terbo boxes (keys `vfc`, `terbo`; off,
+  experimental), between V.34 and V.32bis. Both roles; terbo only with
+  V.32bis; neither on a console port. A V.32bis call above 14400 is named
+  V.32terbo in the call lists and the log.
+- **Three new sections** on the Modem page, an on / off select each:
+  Line repair (`echo_search` on, `v32_slip`, `up_slip`, `v90_slip`,
+  `retrain_clean`, `v92_rate_up`, `click_reneg`), V.92, V.34, x2 and K56flex
+  (`quick_connect` and `v34_3429` on, `x2_retrain`, `x2_alaw`, `x2_up31200`,
+  `k56_v1`, `k56_v2_only`, `k56_real`, `k56_alaw`), and HST and V.23
+  (`hst_adapt`, `hst_full_level`, `hst_fwd_full`, `v23_half`,
+  `v23_caller_fwd`). Defaults are the library's. Rules: terbo needs v32bis;
+  k56_v1 is refused with k56_v2_only; max_upstream under 2400 is refused
+  with x2 or k56 on.
+- **HST calling** (the bench's calling port): as a Courier calls a Courier,
+  only with V.22 offered; MNP on and the endpoint linked in either role.
+- **The V.8 switch** per port (`v8`, from the cherry-picked work after
+  0.17.3), the transmit level per port (`tx_level`), and HST's
+  Courier-to-Courier start (V90M_OPT_HST_XID) answering.
+- **Decisions**: each thing the modem decides about the line (a slip
+  mended, a rate up or down, a retrain, the echo search armed) is a
+  "decision" line in the System Log; what a rule would have done, at debug.
+- The cleardown backstop is 4 s (was 600 ms), so V.FC's (about 700 ms)
+  and V.92's (up to 3.5 s) are not cut short.
+- Not handed to the modem: `V90M_OPT_ECHO_SEARCH` (a no-op since the search
+  is on by default), `V90M_OPT_K56_58_60` (private tables) and
+  `V90M_OPT_K56_V1_NO_TRN1B` (a live WebTV test only). The dial-out modem
+  (HT813 FXO) keeps its own set: none of these.
+- Host-tested (cfg, dce, srv, srv_orig with a call to the library's terbo
+  answerer at 19200). Not yet run on the bench through v90d.
