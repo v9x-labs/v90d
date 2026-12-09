@@ -121,10 +121,10 @@ yet.
 ### What you need
 
 - **An OBi200 that takes firmware the maker did not sign.** `v90d-obi200.fw`
-  is the community firmware (arrynrob13, from obifirmware.com) with v90d in
+  is the community firmware (arrynrob14, from obifirmware.com) with v90d in
   it, so it goes on wherever that firmware goes, by the community's route.
   Follow their install instructions and upload `v90d-obi200.fw` where they
-  say arrynrob13. In short:
+  say arrynrob14. In short:
   - **stock before build 5853:** upload it directly;
   - **5853 to 6258:** install their `bypass-uboot-mod` first;
   - **6259 and later:** install stock 5921EX, then `bypass-uboot-mod`, then
@@ -133,8 +133,8 @@ yet.
 
   A box already on the community firmware is ready. That is the path tested
   here; the stock routes have not been tried with v90d yet.
-- **The community firmware file** (`OBi2xx-3-2-2-8680EX-arrynrob13.fw`, md5
-  `b438e5161220e1e7c161e005de1d6bb6`). Keep it: it is your way back.
+- **The community firmware file** (`OBi2xx-3-2-2-8680EX-arrynrob14.fw`, md5
+  `0efaa028e9b7acf341953e77afd5649e`). Keep it: it is your way back.
 
 ### Install
 

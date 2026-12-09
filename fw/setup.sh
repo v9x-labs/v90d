@@ -34,11 +34,12 @@ get https://toolchains.bootlin.com/downloads/releases/toolchains/armv5-eabi/tarb
     "$top/toolchain/$TC.tar.bz2" b8e4a8426819eb226d30facf93288855b7710165b5aecc2224b65936b64bc3ad
 get https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz \
     "$fw/dl/linux-$KVER.tar.xz" d1054ab4803413efe2850f50f1a84349c091631ec50a1cf9e891d1b1f9061835
-# busybox.net does not always answer GitHub's runners; Buildroot's source
-# mirror keeps the same tarball
-get https://busybox.net/downloads/$BB.tar.bz2 \
+# busybox.net often does not answer GitHub's runners (four 30 s timeouts
+# before the mirror in v0.18.0's build); Buildroot's source mirror keeps the
+# same tarball, so it goes first and busybox.net is the fallback
+get https://sources.buildroot.net/busybox/$BB.tar.bz2 \
     "$fw/dl/$BB.tar.bz2" b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314 \
-    https://sources.buildroot.net/busybox/$BB.tar.bz2
+    https://busybox.net/downloads/$BB.tar.bz2
 get https://swupdate.openvpn.org/community/releases/openvpn-2.6.12.tar.gz \
     "$fw/dl/openvpn-2.6.12.tar.gz" 1c610fddeb686e34f1367c347e027e418e07523a10f4d8ce4a2c2af2f61a1929
 get https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-2.28.9/mbedtls-2.28.9.tar.bz2 \
