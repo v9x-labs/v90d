@@ -2374,10 +2374,10 @@ static void test_legacy_mods(void)
     c.v23 = 0; c.mnp = 0; c.hst = 1;
     mods_call(&c);
     CHECK((S.dce.cfg.modulations & V90M_MOD_HST) != 0);
-    CHECK((S.dce.cfg.modulations & V90M_OPT_HST_XID) != 0);    /* the Courier-to-Courier start too */
+    CHECK((S.dce.cfg.options & V90M_OPT_HST_XID) != 0);    /* the Courier-to-Courier start too */
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & 0xFFFF0000u), 0);    /* options in .options only */
     CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 1);
     hang_up();
-#ifdef V90M_OPT_NO_V8
     /* V.8 on: no option; off: the plain answer tone (in .options, never .modulations) */
     CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_NO_V8), 0);
     c.hst = 0; c.v8 = 0;
@@ -2386,7 +2386,6 @@ static void test_legacy_mods(void)
     CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_OPT_NO_V8), 0);
     hang_up();
     c.v8 = 1;
-#endif
     /* Bell 212A rides on V.22: without V.22 / V.22bis it is not offered */
     c.hst = 0; c.bell212a = 1; c.modulations = CFG_MOD_V21;
     mods_call(&c);
@@ -2431,7 +2430,8 @@ static void test_webtv(void)
     CHECK((S.dce.cfg.modulations & V90M_MOD_V34) != 0);
     CHECK_EQ_I(S.heavy_held, 0); CHECK_EQ_I(slot, 0);
     /* V.34 towards a box no faster than its own line probe said */
-    CHECK((S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK((S.dce.cfg.options & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & 0xFFFF0000u), 0);    /* options in .options only */
     /* a box's own login, nobody's on this port: connected */
     hang_up();
     webtv_call(&c, &slot, "8009328800");
@@ -2448,7 +2448,7 @@ static void test_webtv(void)
     CHECK_EQ_I(srv_webtv(&S), 1);
     CHECK_EQ_I((int)(S.dce.cfg.modulations & fast), 0);
     CHECK((S.dce.cfg.modulations & V90M_MOD_V34) != 0);
-    CHECK((S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK((S.dce.cfg.options & V90M_OPT_V34_TX_CAP) != 0);
     CHECK_EQ_I(S.heavy_held, 0); CHECK_EQ_I(slot, 0);
     hang_up();
     webtv_call(&c, &slot, "8006138199");
@@ -2476,7 +2476,7 @@ static void test_webtv(void)
     c.service = CFG_SERVICE_INTERNET;
     webtv_call(&c, NULL, "18009328800");
     CHECK_EQ_I(srv_webtv(&S), 0);
-    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP), 0);
+    CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_V34_TX_CAP), 0);
     hang_up();
     c.service = CFG_SERVICE_ARCHIVE;
     webtv_call(&c, NULL, "5551234");

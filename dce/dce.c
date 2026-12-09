@@ -152,6 +152,7 @@ static void modem_event(void *user, v90m_event ev)
 {
     dce_t *d = user;
     if (ev == V90M_EV_NEGOTIATION) d->neg_changed = 1;
+    else if (ev == V90M_EV_DECISION) d->dec_pending = 1;
 }
 
 void dce_init(dce_t *d, const dce_cfg_t *cfg)
@@ -169,8 +170,12 @@ void dce_init(dce_t *d, const dce_cfg_t *cfg)
     v90m_cfg_default(&mc);
     if (cfg->originate) mc.role = V90M_ROLE_ORIGINATE;
     mc.tx_level = cfg->tx_level;
-    mc.modulations = cfg->modulations | V90M_OPT_NEG_EVENTS;
-    mc.options = cfg->options;
+    /* the modulations alone in .modulations, every option in .options (in
+     * .modulations an option bit under 0x10000 is a modulation's): the
+     * negotiation's and the decisions' events always, for neg_record and
+     * dce_take_decision */
+    mc.modulations = cfg->modulations;
+    mc.options = cfg->options | V90M_OPT_NEG_EVENTS | V90M_OPT_DECISION_EVENTS;
     mc.alaw = d->cfg.alaw;
     mc.codec_linear_rx = cfg->rx_linear != 0;
     mc.max_tx_code = cfg->max_tx_code;
@@ -324,6 +329,23 @@ static void ppp_snapshot_ip(dce_t *d)
     ppp_status_t ps;
     ppp_get_status(&d->ppp, &ps);
     if (ps.ip_up) { d->peer_ip = ps.peer_ip; if (!d->ip_ms) d->ip_ms = d->call_ms ? d->call_ms : 1; }
+}
+
+void dce_note_decision(dce_t *d, const v90m_decision *r)
+{
+    if (d->dec_n == DCE_DEC_RING) {
+        d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--; d->dec_lost++;
+    }
+    d->dec[(d->dec_head + d->dec_n) % DCE_DEC_RING] = *r;
+    d->dec_n++;
+}
+
+int dce_take_decision(dce_t *d, v90m_decision *r)
+{
+    if (!d->dec_n) return 0;
+    *r = d->dec[d->dec_head];
+    d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--;
+    return 1;
 }
 
 unsigned dce_last_stop(const dce_t *d, dce_stop_t *k)
@@ -628,6 +650,11 @@ static int after_sample(dce_t *d)
     v90m_state ms;
     v90m_get_state(d->modem, &ms);
     if (d->neg_changed) { d->neg_changed = 0; neg_record(d, ms.used_v8); }
+    if (d->dec_pending) {
+        v90m_decision r;
+        d->dec_pending = 0;
+        while (v90m_get_decision(d->modem, &r, sizeof r) > 0) dce_note_decision(d, &r);
+    }
     if (ms.end != V90M_END_NONE) {
         end_now(d, ms.end == V90M_END_X2_FAILED ? DCE_END_X2_FAILED
                  : ms.end == V90M_END_K56_FAILED ? DCE_END_K56_FAILED
