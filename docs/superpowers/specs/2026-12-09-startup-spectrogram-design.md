@@ -71,8 +71,9 @@ room noise. A member who can screenshot their call page saves us the guesswork.
 ## Order
 
 After v0.18.1-rc1 (the WebTV V.FC fix). v90d starts with the page and the
-storage against a stub of the helper's API; the library version that ships
-the helper decides the release.
+storage against a stub of the helper's API. The helper ships in libv90modem
+0.8.11 (George, 2026-12-09), so the v90d release that pins 0.8.11 carries
+this page.
 
 ## Left to the builder
 
