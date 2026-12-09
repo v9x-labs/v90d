@@ -339,8 +339,10 @@ static void test_values(void)
 static void test_enums(void)
 {
     static const char *const lines[] = { "idle", "ringing", "negotiating", "connected", "hanging up" };
-    static const char *const mods[] = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a" };
-    static const char *const modh[] = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A" };
+    static const char *const mods[] = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a",
+                                        "x2", "k56flex", "v23", "hst", "vfc", "v32terbo" };
+    static const char *const modh[] = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A",
+                                        "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
     static const char *const v42s[] = { "off", "detect", "lapm", "async" };
     static const char *const ppps[] = { "dead", "establish", "authenticate", "network", "running", "terminate" };
     status_t s;
@@ -356,7 +358,8 @@ static void test_enums(void)
         CHECK(has(html, want));
     }
     CHECK_EQ_I(ST_MOD_V21, 6); CHECK_EQ_I(ST_MOD_V92, 7); CHECK_EQ_I(ST_MOD_BELL103, 8); CHECK_EQ_I(ST_MOD_BELL212A, 9);      /* appended: the old values stay */
-    for (i = 0; i < 10; i++) {
+    CHECK_EQ_I(ST_MOD_HST, 13); CHECK_EQ_I(ST_MOD_VFC, 14); CHECK_EQ_I(ST_MOD_V32TERBO, 15);
+    for (i = 0; i <= ST_MOD_V32TERBO; i++) {
         st_call_t call;
         status_init(&s); s.modulation = (st_mod_t)i;
         CHECK(status_render_json(&s, json, sizeof json) > 0);
@@ -368,14 +371,14 @@ static void test_enums(void)
         /* and in a row of the call history */
         status_init(&s);
         memset(&call, 0, sizeof call);
-        call.modulation = (st_mod_t)i; call.down_bps = 50000; call.up_bps = 40000;
+        call.modulation = (st_mod_t)i; call.down_bps = 14400; call.up_bps = 12000;   /* rates any of them can have (V.32bis above 14400 is V.32terbo) */
         status_add_call(&s, &call);
         CHECK(status_render_json(&s, json, sizeof json) > 0);
         CHECK(json_ok(json));
-        snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":50000,\"up_bps\":40000,", mods[i]);
+        snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":14400,\"up_bps\":12000,", mods[i]);
         CHECK(has(json, want));
         CHECK(calls_html(&s) > 0);
-        snprintf(want, sizeof want, "<td>answered</td><td>%s</td><td>50000</td><td>40000</td>", modh[i]);
+        snprintf(want, sizeof want, "<td>answered</td><td>%s</td><td>14400</td><td>12000</td>", modh[i]);
         CHECK(has(html, want));
     }
     /* a V.92 call as the page shows it */
@@ -383,7 +386,7 @@ static void test_enums(void)
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Modulation</th><td>V.92</td></tr>"));
     CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>52000 / 44000 bit/s</td></tr>"));
-    s.modulation = (st_mod_t)(ST_MOD_HST + 1);
+    s.modulation = (st_mod_t)(ST_MOD_V32TERBO + 1);
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"modulation\":\"unknown\""));
     status_init(&s); s.line = ST_LINE_CONNECTED; s.modulation = ST_MOD_V34;
@@ -1076,8 +1079,57 @@ static void test_call_log(void)
     CHECK(n > 0 && n < STATUS_JSON_MAX && json_ok(json));
 }
 
+/* V.32terbo is V.32bis with two more rates: named V.32terbo above 14400 in
+ * the call lists (and in the daemon's log, status_mod_name), V.32bis at or
+ * below, and as v32bis in JSON either way. V.FC and V.32terbo offered: in
+ * the call's log, fastest first */
+static void test_terbo_name(void)
+{
+    static status_t p;
+    const status_t *one[STATUS_PORTS] = { &p, NULL, NULL };
+    st_call_t c;
+    status_init(&p);
+    memset(&c, 0, sizeof c);
+    c.start_time = 1700002000u; c.duration_s = 60; c.end = ST_END_CALLER_HANGUP; c.tel_result = ST_TEL_ANSWERED;
+    c.modulation = ST_MOD_V32BIS; c.down_bps = c.up_bps = 19200;
+    status_add_call(&p, &c);
+    CHECK(status_render_calls(one, html, sizeof html) > 0);
+    CHECK(has(html, "<td>V.32terbo</td><td>19200</td>"));
+    CHECK(!has(html, "V.32bis</td>"));
+    CHECK(status_render_html(&p, html, sizeof html) > 0);
+    CHECK(has(html, "V.32terbo"));                          /* the recent calls on the status page */
+    c.start_time++; c.down_bps = c.up_bps = 14400;
+    status_add_call(&p, &c);
+    CHECK(status_render_calls(one, html, sizeof html) > 0);
+    CHECK(has(html, "<td>V.32bis</td><td>14400</td>"));
+    CHECK(has(html, "<td>V.32terbo</td><td>19200</td>"));
+    CHECK(status_render_json(&p, html, sizeof html) > 0);
+    CHECK(!has(html, "terbo"));
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V32BIS, 16800), "V.32terbo"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V32BIS, 14400), "V.32bis"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V34, 33600), "V.34"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_VFC, 28800), "V.FC"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V90, 50000), "V.90"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_NONE, 0), "none"), 0);
+    CHECK_EQ_I(strcmp(status_mod_name(99, 0), "unknown"), 0);
+
+    /* what was offered, V.FC and V.32terbo between V.34 and V.32bis */
+    status_init(&p);
+    c.start_time++; c.modulation = ST_MOD_VFC; c.down_bps = c.up_bps = 28800;
+    c.neg.valid = 1; c.neg.stage = "data"; c.neg.modulation = "V.FC";
+    c.neg.offered = (1u << ST_MOD_V34) | (1u << ST_MOD_VFC) | (1u << ST_MOD_V32TERBO) | (1u << ST_MOD_V32BIS);
+    status_add_call(&p, &c);
+    CHECK(status_render_call_log(one, 1, 1, 0, html, sizeof html) > 0);
+    CHECK(has(html, "\nOffered: V.34, V.FC, V.32terbo, V.32bis\n"));
+    CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0);
+    CHECK(has(json, "\"offered\":[\"v34\",\"vfc\",\"v32terbo\",\"v32bis\"]"));
+    CHECK(status_render_calls(one, html, sizeof html) > 0);
+    CHECK(has(html, "<td>V.FC</td><td>28800</td>"));
+}
+
 int main(void)
 {
+    test_terbo_name();
     test_call_log();
     test_ports();
     test_history();
