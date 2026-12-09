@@ -28,6 +28,7 @@ static struct {
 
 static struct term {
     int       on, started, dialing, wake;
+    int       ppp_logged;               /* the call's going over to PPP is in the log */
     uint32_t  online_at, key_at;
     tmenu_t   m;
     uint8_t   pend[512]; size_t pn;    /* taken from the menu, not yet by the line */
@@ -121,6 +122,7 @@ static const char *mod_name(int m, int dotted)
     case V90M_CONN_BELL103: return dotted ? "Bell 103" : "B103";
     case V90M_CONN_V23: return dotted ? "V.23" : "V23";
     case V90M_CONN_HST: return "HST";
+    case V90M_CONN_VFC: return dotted ? "V.FC" : "VFC";
     default: return "";
     }
 }
@@ -259,8 +261,14 @@ void termsvc_poll(uint32_t now)
             if (t->on) { t->on = 0; t->started = 0; t->dialing = 0; }
             continue;
         }
-        if (!t->on) { t->on = 1; t->started = 0; t->dialing = 0; t->wake = 0; t->online_at = now; t->pn = 0; }
+        if (!t->on) { t->on = 1; t->started = 0; t->dialing = 0; t->wake = 0; t->online_at = now; t->pn = 0; t->ppp_logged = 0; }
         if (!online) { t->online_at = now; continue; }
+        if (t->started && !t->ppp_logged && srv_in_ppp(&S[k])) {
+            /* the watch found a PPP frame's start in what the caller sent
+             * (dce.c, raw_in): the menu's call is PPP's from here */
+            t->ppp_logged = 1;
+            logf_(CFG_LOG_INFO, "port %d: menu: a PPP frame came, PPP from here", k + 1);
+        }
         if (!t->started) {
             /* Dial-Up Networking's first frame takes the call to PPP well within
              * this; a key from a terminal program starts the menu at once */
@@ -288,7 +296,7 @@ void termsvc_poll(uint32_t now)
         if (t->pn) continue;
         act = tmenu_action(&t->m, &board);
         if (act == TM_ACT_PPP) {
-            if (srv_start_ppp(&S[k]) == 0) logf_(CFG_LOG_INFO, "port %d: menu: Start PPP", k + 1);
+            if (srv_start_ppp(&S[k]) == 0) { logf_(CFG_LOG_INFO, "port %d: menu: Start PPP", k + 1); t->ppp_logged = 1; }
         } else if (act == TM_ACT_HANGUP) {
             srv_hangup(&S[k]);
         } else if (act == TM_ACT_DIAL) {

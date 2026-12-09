@@ -45,7 +45,7 @@ static void call(unsigned modulations, int realistic, const char *what)
     v32line_init(L, &lc);
     dce_cfg_default(&oc); dce_cfg_default(&ac);
     oc.originate = 1; oc.modulations = modulations; oc.raw_rx = rx_orig; oc.raw_ec = 1;
-    ac.modulations = V90M_MOD_V22 | V90M_MOD_V21; ac.raw_rx = rx_ans; ac.raw_ec = 1;
+    ac.modulations = modulations; ac.raw_rx = rx_ans; ac.raw_ec = 1;
     memset(&O, 0, sizeof O); memset(&A, 0, sizeof A);
     dce_init(&O, &oc); dce_init(&A, &ac); a_alive = 1;
     for (n = 0; n < MS(30000); n++) {
@@ -70,9 +70,47 @@ static void call(unsigned modulations, int realistic, const char *what)
     CHECK(s_ans.n == sizeof up - 1 && !memcmp(s_ans.got, up, sizeof up - 1));
 }
 
+/* the decision records kept for the owner, oldest first, the oldest
+ * dropped (and counted) when the ring is full */
+static void decision_ring(void)
+{
+    static dce_t d;
+    v90m_decision r;
+    unsigned i;
+    memset(&d, 0, sizeof d);
+    CHECK_EQ_I(dce_take_decision(&d, &r), 0);
+    for (i = 1; i <= DCE_DEC_RING + 3; i++) {
+        memset(&r, 0, sizeof r);
+        r.seq = i;
+        dce_note_decision(&d, &r);
+    }
+    CHECK_EQ_I((int)d.dec_lost, 3);
+    for (i = 4; i <= DCE_DEC_RING + 3; i++) {
+        CHECK_EQ_I(dce_take_decision(&d, &r), 1);
+        CHECK_EQ_I((int)r.seq, (int)i);
+    }
+    CHECK_EQ_I(dce_take_decision(&d, &r), 0);
+}
+
+/* the modem's own decisions reach the ring: a V.34 call reaching data mode
+ * with the echo search on (the library's default) records "armed" at each
+ * end, which dce_take_decision hands over */
+static int armed(dce_t *d)
+{
+    v90m_decision r;
+    int n = 0;
+    while (dce_take_decision(d, &r)) if (r.rule == V90M_RULE_ECHO_ARMED && !r.shadow) n++;
+    return n;
+}
+
 int main(void)
 {
+    decision_ring();
     call(V90M_MOD_V22 | V90M_MOD_V21, 0, "V.22bis, clean line");
     call(V90M_MOD_V22 | V90M_MOD_V21, 1, "V.22bis, loss, echoes, noise");
+    call(V90M_MOD_V34 | V90M_MOD_V22 | V90M_MOD_V21, 0, "V.34, clean line");
+    CHECK_EQ_I(O.modulation, V90M_CONN_V34);
+    CHECK_EQ_I(armed(&O), 1);
+    CHECK_EQ_I(armed(&A), 1);
     T_REPORT("dce_orig");
 }

@@ -18,7 +18,9 @@ enum {
     F_SVCNET, F_ADD, F_SVCMENU, F_DNSRELAY, F_IPV6, F_WTV, F_WTVADDR,
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
-    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST,    /* the Modem page: error control and the older modulations */
+    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
+    F_TXLEVEL,                      /* the Modem page: the transmit level */
+    F_OPT, F_OPT_LAST = F_OPT + CFG_OPT_COUNT - 1,     /* the Modem page: the further switches, CFG_OPT_* (names: cfg_opt_key) */
     F_COUNT,
     F_USER = 100, F_PASS = 200,     /* plus the row */
     F_SVC = 300                     /* plus 100 * the S_ column, plus the row */
@@ -27,7 +29,7 @@ enum {
 enum { S_NUM, S_HOST, S_PORT, S_MODE, S_NAME, S_COLS };
 static const char *const svc_col[S_COLS] = { "snum", "shost", "sport", "smode", "sname" };
 /* name on the wire, and the config section for messages */
-typedef char fields_fit_the_seen_bits[F_COUNT <= 64 ? 1 : -1];
+typedef char fields_fit_the_seen_bits[F_COUNT <= 128 ? 1 : -1];
 static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "number", "line" }, { "tones", "line" }, { "rings", "modem" }, { "busy_chance", "line" },
     { "drop_mean", "line" }, { "session_limit", "line" }, { "idle_timeout", "line" },
@@ -47,7 +49,8 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "radius_secret", "radius" }, { "radius_timeout", "radius" }, { "radius_tries", "radius" },
     { "radius_require_message_authenticator", "radius" },
     { "v42", "modem" }, { "v42bis", "modem" }, { "mod_bell103", "modem" }, { "mod_bell212a", "modem" },
-    { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" },
+    { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" }, { "v8", "modem" },
+    { "tx_level", "modem" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -66,6 +69,8 @@ static const char *const t_dcupnp[] = { "Off", "On: ask the router to send the g
 static const char *const t_dciwango[] = { "Off", "On: reach the IWANGO games' servers through the VPN (needs a profile, below)" };
 static const char *const t_satmatch[] = { "Off: direct only (dial 0 to wait, #a*b*c*d# to call an address)",
                                           "On: pair players through saturn.dreampipe.net (dial #0NN# and #NN)" };
+static const char *const t_v8[]       = { "Off: plain answer tone; callers start as without V.8 (HST, V.32bis and slower only)",
+                                          "On: V.8 picks the best modulation both modems have" };
 static const char *const t_v42[]      = { "Off: no error control, characters as they come",
                                           "On: V.42 error control (LAPM) for a caller that does it" };
 static const char *const t_mnp[]      = { "Off: LAPM only",
@@ -133,6 +138,22 @@ static void row_open(sbuf_t *b, const char *label)
     sb_puts(b, "<tr><th>"); sb_puts(b, label); sb_puts(b, "</th><td>");
 }
 
+/* the two further switches that are modulations: checkboxes of the
+ * Modulations row (posted 1 / 0, named as its other boxes); the rest are
+ * on / off selects named by their config keys */
+#define OPT_CHECKBOX(i) ((i) == CFG_OPT_VFC || (i) == CFG_OPT_TERBO)
+/* a field's name on the wire and its section */
+static const char *fname(int f)
+{
+    if (f == F_OPT + CFG_OPT_VFC) return "mod_vfc";
+    if (f == F_OPT + CFG_OPT_TERBO) return "mod_terbo";
+    return f >= F_OPT && f <= F_OPT_LAST ? cfg_opt_key(f - F_OPT) : fields[f].name;
+}
+static const char *fsec(int f)
+{
+    return f >= F_OPT && f <= F_OPT_LAST ? "modem" : fields[f].sec;
+}
+
 /* the modulations with a config key of their own (not in the modulations
  * list), each a checkbox of the Modulations row */
 static int *own_field(cfg_t *c, int f)
@@ -151,6 +172,7 @@ static int *own_field(cfg_t *c, int f)
 static int own_switch(const cfg_t *c, int f)
 {
     int *p = own_field((cfg_t *)c, f);
+    if (f >= F_OPT && f <= F_OPT_LAST) return CFG_ON(c, f - F_OPT);
     return p && *p == 1;
 }
 
@@ -201,7 +223,7 @@ static void in_password(sbuf_t *b, const char *name, int row)
 
 static void in_check(sbuf_t *b, int f, int on, const char *text)
 {
-    sb_puts(b, "<label><input type=\"checkbox\" name=\""); sb_puts(b, fields[f].name);
+    sb_puts(b, "<label><input type=\"checkbox\" name=\""); sb_puts(b, fname(f));
     sb_puts(b, on ? "\" value=\"1\" checked> " : "\" value=\"1\"> ");
     sb_puts(b, text); sb_puts(b, "</label>");
 }
@@ -211,7 +233,7 @@ static void in_select(sbuf_t *b, const char *label, int f, int v, const char *co
 {
     int i;
     row_open(b, label);
-    sb_puts(b, "<select name=\""); sb_puts(b, fields[f].name); sb_puts(b, "\">");
+    sb_puts(b, "<select name=\""); sb_puts(b, fname(f)); sb_puts(b, "\">");
     for (i = 0; i < count; i++) {
         sb_puts(b, "<option value=\""); sb_puts(b, names[i]);
         sb_puts(b, i == v ? "\" selected>" : "\">");
@@ -219,6 +241,58 @@ static void in_select(sbuf_t *b, const char *label, int f, int v, const char *co
     }
     sb_puts(b, "</select>");
     row_close(b, "");
+}
+
+/* the further switches on the Modem page: on / off selects, a section of
+ * them at a time (V.FC and V.32terbo are in the Modulations row) */
+typedef struct { signed char opt; const char *label; const char *t[2]; } opt_row_t;
+static const opt_row_t opt_repair[] = {
+    { CFG_OPT_ECHO_SEARCH, "Echo search", { "Off: an echo the network moved costs a lower rate or a retrain",
+                                            "On: V.34 finds where the network moved its echo and keeps the rate" } },
+    { CFG_OPT_V32_SLIP, "V.32bis slips", { "Off", "On: V.32bis and V.32terbo step back in time at a slip" } },
+    { CFG_OPT_UP_SLIP, "Upstream slips", { "Off", "On: the same for V.34, and the V.90 and V.92 upstream" } },
+    { CFG_OPT_V90_SLIP, "Downstream slips", { "Off", "On: the same for the V.90 and V.92 downstream (calling)" } },
+    { CFG_OPT_RETRAIN_CLEAN, "Retrain on a clean line", { "Off",
+                                            "On: a V.34 start-up trained in a burst of noise is trained again once the line is quiet" } },
+    { CFG_OPT_V92_RATE_UP, "V.92 rate up", { "Off: an upstream step lost stays lost for the call",
+                                            "On: V.92's PCM upstream goes back up after a drop, once the line is good again" } },
+    { CFG_OPT_CLICK_RENEG, "Click recovery", { "Off: a click on the line costs a retrain",
+                                            "On: a short renegotiation at the same rate (V.90 and V.92, calling)" } },
+};
+static const opt_row_t opt_56k[] = {
+    { CFG_OPT_QC, "V.92 Quick Connect", { "Off: every V.92 caller starts with V.8",
+                                          "On: a V.92 caller that asks for it gets the short start-up" } },
+    { CFG_OPT_V34_3429, "V.34 at 3429 baud", { "Off: 3200 baud at most (31200), as before",
+                                               "On: 3429 baud (33600) where both modems and the line allow" } },
+    { CFG_OPT_X2_RETRAIN, "x2 retrain", { "Off: an x2 call whose upstream is lost ends",
+                                          "On: the box retrains it instead" } },
+    { CFG_OPT_X2_ALAW, "x2 on A-law", { "Off", "On: offer x2 on an A-law line too (experimental)" } },
+    { CFG_OPT_X2_UP31200, "x2 upstream", { "Off: up to 28800", "On: up to 31200" } },
+    { CFG_OPT_K56_V1, "K56flex version 1", { "Off: a version 1 client goes on with V.8",
+                                             "On: accept it, the WebTV Plus for one (experimental)" } },
+    { CFG_OPT_K56_V2_ONLY, "K56flex version 2 only", { "Off: offer versions 1 and 2",
+                                                       "On: offer version 2 alone, as 0.7.1 did" } },
+    { CFG_OPT_K56_REAL, "K56flex training", { "Off: SM56's", "On: as real servers send it (experimental)" } },
+    { CFG_OPT_K56_ALAW, "K56flex on A-law", { "Off", "On: offer K56flex on an A-law line too (experimental)" } },
+};
+static const opt_row_t opt_hst[] = {
+    { CFG_OPT_HST_ADAPT, "HST rate and level", { "Off: fixed (the next two)",
+                                                 "On: our forward rate and level follow how the far modem takes our frames" } },
+    { CFG_OPT_HST_FULL_LEVEL, "HST level", { "Off: 6 dB under the transmit level", "On: at the transmit level" } },
+    { CFG_OPT_HST_FWD_FULL, "HST forward rate", { "Off: 9600 at most when we send forward", "On: up to 14400 (experimental)" } },
+    { CFG_OPT_V23_HALF, "V.23 half duplex", { "Off: 1200 one way and 75 the other at once",
+                                              "On: 1200 both ways, one at a time" } },
+    { CFG_OPT_V23_CALLER_FWD, "V.23 direction", { "Off: the box sends the 1200 (Minitel, Prestel)",
+                                                  "On: the caller sends the 1200" } },
+};
+static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
+{
+    int i;
+    sb_puts(b, "<section><h2>"); sb_puts(b, title); sb_puts(b, "</h2>\n<table>\n");
+    for (i = 0; i < n; i++)
+        in_select(b, rows[i].label, F_OPT + rows[i].opt, CFG_ON(c, rows[i].opt), n_v92, rows[i].t, 2);
+    sb_puts(b, "</table>\n");
+    sb_puts(b, text);
 }
 
 static const struct { const char *path, *title; } pages[SETTINGS_PAGES] = {
@@ -450,10 +524,12 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     sb_puts(&b, "\" value=\"1\">");
     {
         /* every modulation in one row, fastest first: the six of the
-         * modulations list and the seven with switches of their own */
-        static const signed char order[] = { -F_V92, 0, -F_X2, -F_K56, 1, 2, 3, 4, -F_BELL212A, -F_V23, 5, -F_BELL103, -F_HST };
+         * modulations list and the nine with switches of their own */
+        static const signed char order[] = { -F_V92, 0, -F_X2, -F_K56, 1, -(F_OPT + CFG_OPT_VFC), -(F_OPT + CFG_OPT_TERBO), 2, 3, 4,
+                                             -F_BELL212A, -F_V23, 5, -F_BELL103, -F_HST };
         static const char *const t_own[F_COUNT] = { [F_V92] = "V.92", [F_X2] = "x2", [F_K56] = "K56flex",
-            [F_BELL212A] = "Bell 212A", [F_V23] = "V.23", [F_BELL103] = "Bell 103", [F_HST] = "HST" };
+            [F_BELL212A] = "Bell 212A", [F_V23] = "V.23", [F_BELL103] = "Bell 103", [F_HST] = "HST",
+            [F_OPT + CFG_OPT_VFC] = "V.FC", [F_OPT + CFG_OPT_TERBO] = "V.32terbo" };
         for (i = 0; i < (int)(sizeof order / sizeof order[0]); i++) {
             int o = order[i];
             if (i) sb_putc(&b, ' ');
@@ -461,9 +537,11 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
             else in_check(&b, -o, own_switch(c, -o), t_own[-o]);
         }
     }
-    row_close(&b, "V.92 rides on V.90, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.23 and HST are experimental");
+    row_close(&b, "V.92 rides on V.90, V.32terbo on V.32bis, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.FC and V.32terbo are experimental; V.23 is untested against real modems");
     in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s, 300 to 56000");
     in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, 300 to 48000");
+    in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0, -30 to -6");
+    in_select(&b, "V.8", F_V8, c->v8, n_v92, t_v8, 2);
     in_select(&b, "V.42", F_V42, c->v42, n_v92, t_v42, 2);
     in_select(&b, "MNP", F_MNP, c->mnp, n_v92, t_mnp, 2);
     in_select(&b, "Modem compression", F_V42BIS, c->v42bis, n_v92, t_v42bis, 2);
@@ -476,11 +554,35 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " \"require data encryption\", for one) gets MPPE; any other is served in the clear. Either login"
                 " offers MS-CHAP, which encryption needs (MS-CHAPv2; v1 to Windows 98, which needs it), and a"
                 " caller that cannot do it gets CHAP or PAP as before. Bell 103 and Bell 212A answer the"
-                " old US modems; V.23 and HST are experimental and off unless turned on (a caller without V.8"
+                " old US modems. V.FC, V.32terbo, V.23 and HST are off unless turned on; V.FC and V.32terbo are"
+                " experimental, and V.23 is untested against real modems (a caller without V.8"
                 " reaches V.23 only after the V.22 and V.21 waits, some 28 seconds, unless both are off)."
+                " With V.FC on, every caller hears V.FC's signal under the answer tone, 11 dB down; a"
+                " Courier that hears it starts V.FC (14400 to 28800). V.32terbo adds 16800 and 19200 to V.32bis."
                 " With V.42 off, every call is characters as they come, with no error control or modem"
                 " compression.</p></section>\n");
 
+    /* the further switches: on the Modem page itself (not the all-in-one
+     * page of scripts, whose post leaves them as they are) */
+    if (page == SETTINGS_MODEM) {
+    opt_section(&b, c, "Line repair", opt_repair, (int)(sizeof opt_repair / sizeof opt_repair[0]),
+                "<p>Between the box and the far modem the call crosses a network that may drop or repeat"
+                " a sample now and then (a jitter buffer's slip); the slip switches mend such a step"
+                " where it happens instead of losing the rate. Echo search is on unless turned off; the"
+                " rest are off unless turned on. Downstream slips and Click recovery act only when the"
+                " port calls (the bench's v90d -o); a port that answers ignores them. Each thing the modem"
+                " decides about the line is a \"decision\" line in the System Log.</p></section>\n");
+    opt_section(&b, c, "V.92, V.34, x2 and K56flex", opt_56k, (int)(sizeof opt_56k / sizeof opt_56k[0]),
+                "<p>Quick Connect and 3429 baud are on unless turned off, for a caller or a line that"
+                " misbehaves with them. The x2 and K56flex switches act only on a port that offers x2 or"
+                " K56flex; A-law, K56flex version 1 and its real training are experimental. K56flex"
+                " version 1 and version 2 only cannot both be on.</p></section>\n");
+    opt_section(&b, c, "HST and V.23", opt_hst, (int)(sizeof opt_hst / sizeof opt_hst[0]),
+                "<p>These act only on a port that offers HST or V.23. HST is sent 6 dB under the"
+                " transmit level and forward at 9600 at most unless turned up here: a USR Courier on the"
+                " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
+                " agree its direction: both ends must be set the same.</p></section>\n");
+    }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
     sb_puts(&b, "<section><h2>Modem (FXO)</h2>\n<table>\n");
@@ -697,7 +799,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
 
 typedef struct {
     cfg_t      *out;
-    uint64_t    seen;                       /* bit per fixed field (F_COUNT of them: at most 64) */
+    uint64_t    seen[2];                    /* bit per fixed field (F_COUNT of them: at most 128) */
     unsigned    user_seen, pass_seen;       /* bit per row */
     cfg_user_t  row[CFG_MAX_USERS];         /* names and passwords as posted */
     unsigned    svc_seen[S_COLS];           /* bit per service row */
@@ -716,7 +818,7 @@ typedef struct {
 /* the config section a field belongs to, for messages */
 static const char *sec_of(const form_t *f, int fi)
 {
-    const char *s = fields[fi].sec;
+    const char *s = fsec(fi);
     if (!f->port2) return s;
     if (strcmp(s, "line") == 0) return "line2";
     if (strcmp(s, "modem") == 0) return "modem2";
@@ -731,7 +833,7 @@ static const char *key_of(const form_t *f, int fi)
     /* the RADIUS page's fields carry the section in their names */
     if (fi == F_RADON) return "enabled";
     if (fi > F_RADON && fi <= F_RADREQMA) return fields[fi].name + 7;
-    return fields[fi].name;
+    return fname(fi);
 }
 
 /* note the first thing that is wrong with a value */
@@ -812,7 +914,7 @@ static int field_of(const char *p, size_t n)
 {
     int f, k;
     for (f = 0; f < F_COUNT; f++)
-        if (strlen(fields[f].name) == n && memcmp(fields[f].name, p, n) == 0) return f;
+        if (strlen(fname(f)) == n && memcmp(fname(f), p, n) == 0) return f;
     for (k = 0; k < S_COLS; k++)
         if ((f = row_of(p, n, svc_col[k], CFG_MAX_SERVICES)) >= 0) return F_SVC + 100 * k + f;
     if (n >= 5 && n <= 6 && (memcmp(p, "user", 4) == 0 || memcmp(p, "pass", 4) == 0)) {
@@ -844,10 +946,30 @@ static int get_num(const char *v, int *out)
     return 0;
 }
 
+/* a number that may be below zero (the transmit level, in dBm0): an
+ * optional '-' straight before the digits */
+static int get_snum(const char *v, int *out)
+{
+    int neg = 0;
+    while (*v == ' ') v++;
+    if (*v == '-') { neg = 1; v++; }
+    if (*v < '0' || *v > '9') return -1;        /* "- 5", "--5": not a number */
+    if (get_num(v, out)) return -1;
+    if (neg) *out = -*out;
+    return 0;
+}
+
 static void set_num(form_t *f, int fi, int *field, const char *v)
 {
     char sv[41];
     if (get_num(v, field))
+        fail(f, "[%s] %s: '%s' is not a number", sec_of(f, fi), key_of(f, fi), safe(v, sv));
+}
+
+static void set_snum(form_t *f, int fi, int *field, const char *v)
+{
+    char sv[41];
+    if (get_snum(v, field))
         fail(f, "[%s] %s: '%s' is not a number", sec_of(f, fi), key_of(f, fi), safe(v, sv));
 }
 
@@ -905,6 +1027,13 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
             memcpy(f->row[fi - F_USER].name, v, len + 1);
         return;
     }
+    if (fi >= F_OPT && fi <= F_OPT_LAST && !OPT_CHECKBOX(fi - F_OPT)) {
+        /* a further switch's select: on or off */
+        int on = CFG_ON(c, fi - F_OPT);
+        set_enum(f, fi, &on, v, n_v92, 2, "on, off");
+        c->opts = on ? c->opts | CFG_OPT(fi - F_OPT) : c->opts & ~CFG_OPT(fi - F_OPT);
+        return;
+    }
     switch (fi) {
     case F_NUMBER:
         if (len > CFG_NUMBER_MAX) {
@@ -921,6 +1050,7 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
     case F_V42:     set_enum(f, fi, &c->v42, v, n_v92, 2, "on, off"); break;
     case F_V42BIS:  set_enum(f, fi, &c->v42bis, v, n_v92, 2, "on, off"); break;
     case F_MNP:     set_enum(f, fi, &c->mnp, v, n_v92, 2, "on, off"); break;
+    case F_V8:      set_enum(f, fi, &c->v8, v, n_v92, 2, "on, off"); break;
     case F_DCNOW:   set_enum(f, fi, &c->dc_now, v, n_v92, 2, "on, off"); break;
     case F_DCLAN:   set_enum(f, fi, &c->dc_lan, v, n_v92, 2, "on, off"); break;
     case F_DCUPNP:  set_enum(f, fi, &c->dc_upnp, v, n_v92, 2, "on, off"); break;
@@ -961,6 +1091,7 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
             memcpy(f->rad_secret, v, len + 1);
         break;
     case F_UP:      set_num(f, fi, &c->max_up, v); break;
+    case F_TXLEVEL: set_snum(f, fi, &c->tx_level, v); break;
     case F_PORT:
         /* the pass before took port 2 from the literal pair "port=2" only:
          * the field must say the same however it was written */
@@ -1139,8 +1270,8 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
             if ((f.user_seen >> (fi - F_USER)) & 1u) goto bad;
             f.user_seen |= 1u << (fi - F_USER);
         } else {
-            if ((f.seen >> fi) & 1u) goto bad;
-            f.seen |= (uint64_t)1 << fi;
+            if ((f.seen[fi / 64] >> (fi % 64)) & 1u) goto bad;
+            f.seen[fi / 64] |= (uint64_t)1 << (fi % 64);
         }
         if (decode(eq + 1, pl - (size_t)(eq + 1 - pair), val, &vlen)) goto bad;
         set_field(&f, fi, val, vlen);
@@ -1163,6 +1294,12 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
             if (f.sw[own[i]] == 1) *p = 1;
             else if (f.sw[own[i]] == 0 || f.sw[F_MODS] == 1) *p = 0;
         }
+        /* and the two further switches that are modulations, the same way */
+        for (i = 0; i < CFG_OPT_COUNT; i++) {
+            if (!OPT_CHECKBOX(i)) continue;
+            if (f.sw[F_OPT + i] == 1) out->opts |= CFG_OPT(i);
+            else if (f.sw[F_OPT + i] == 0 || f.sw[F_MODS] == 1) out->opts &= ~CFG_OPT(i);
+        }
     }
 
     if (f.sw[F_ADMINCLR] == 1 && f.admin_pw[0])
@@ -1178,9 +1315,9 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
     /* the WebTV server: the address counts only for Other (and then must be
      * one it can use); a bad one is named as the server's, the key it is
      * saved under */
-    if ((f.seen >> F_WTV) & 1u) {
+    if ((f.seen[F_WTV / 64] >> (F_WTV % 64)) & 1u) {
         if (out->webtv_server != CFG_WTV_OTHER) out->webtv_addr = 0;
-        else if ((f.seen >> F_WTVADDR) & 1u) {
+        else if ((f.seen[F_WTVADDR / 64] >> (F_WTVADDR % 64)) & 1u) {
             const char *v = f.wtv_addr; char t[16], sv[41]; size_t n; uint32_t a = 0;
             while (*v == ' ') v++;
             n = strlen(v);

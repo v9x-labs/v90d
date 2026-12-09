@@ -19,7 +19,12 @@
 #define LINGER_BITS      128
 #define LINGER_PER_S     20         /* 1/20 s */
 #define LINGER_MS        6000
-#define CLEARDOWN_MS     600     /* for a V.90 cleardown to go out (it takes about 130 ms) */
+/* A backstop only: after v90m_cleardown() returns V90M_OK the modem ends the
+ * call itself (V90M_END_CLEARDOWN_OURS, after_sample), V.90 in about 130 ms,
+ * HST in about 230, V.FC in about 700 (its carrier held for the far modem's
+ * decoder), V.92 answering up to 3.5 s for a caller that does not
+ * acknowledge; this only stops a modem that never ends. */
+#define CLEARDOWN_MS     4000
 #define ODP_BYPASS_MS    5000    /* T400 when the caller bypasses ODP / ADP (V.92 9.3.1) */
 
 static int linger_bits(const dce_t *d)
@@ -152,6 +157,7 @@ static void modem_event(void *user, v90m_event ev)
 {
     dce_t *d = user;
     if (ev == V90M_EV_NEGOTIATION) d->neg_changed = 1;
+    else if (ev == V90M_EV_DECISION) d->dec_pending = 1;
 }
 
 void dce_init(dce_t *d, const dce_cfg_t *cfg)
@@ -169,7 +175,12 @@ void dce_init(dce_t *d, const dce_cfg_t *cfg)
     v90m_cfg_default(&mc);
     if (cfg->originate) mc.role = V90M_ROLE_ORIGINATE;
     mc.tx_level = cfg->tx_level;
-    mc.modulations = cfg->modulations | V90M_OPT_NEG_EVENTS;
+    /* the modulations alone in .modulations, every option in .options (in
+     * .modulations an option bit under 0x10000 is a modulation's): the
+     * negotiation's and the decisions' events always, for neg_record and
+     * dce_take_decision */
+    mc.modulations = cfg->modulations;
+    mc.options = cfg->options | V90M_OPT_NEG_EVENTS | V90M_OPT_DECISION_EVENTS;
     mc.alaw = d->cfg.alaw;
     mc.codec_linear_rx = cfg->rx_linear != 0;
     mc.max_tx_code = cfg->max_tx_code;
@@ -187,10 +198,12 @@ void dce_init(dce_t *d, const dce_cfg_t *cfg)
         d->end_reason = DCE_END_NO_CARRIER;
         return;
     }
-    /* HST (answering): the modem offers it only to an MNP endpoint linked
+    /* HST, either role: the modem offers it only to an MNP endpoint linked
      * before the first sample (libv90modem docs/error-control.md). A link
-     * the library refuses (MNP off) leaves the call as without HST. */
-    if ((cfg->modulations & V90M_MOD_HST) && !cfg->originate && d->cfg.v42.mnp.enable)
+     * the library refuses (MNP off) leaves the call as without HST
+     * answering; calling, the modem itself refuses HST without it
+     * (V90M_ENOTSUP), so the owner (srv.c) offers it only with MNP on. */
+    if ((cfg->modulations & V90M_MOD_HST) && d->cfg.v42.mnp.enable)
         (void)v90m_ec_link_hst(d->v42, d->modem);
 
     ppp_setup(d);
@@ -323,6 +336,23 @@ static void ppp_snapshot_ip(dce_t *d)
     ppp_status_t ps;
     ppp_get_status(&d->ppp, &ps);
     if (ps.ip_up) { d->peer_ip = ps.peer_ip; if (!d->ip_ms) d->ip_ms = d->call_ms ? d->call_ms : 1; }
+}
+
+void dce_note_decision(dce_t *d, const v90m_decision *r)
+{
+    if (d->dec_n == DCE_DEC_RING) {
+        d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--; d->dec_lost++;
+    }
+    d->dec[(d->dec_head + d->dec_n) % DCE_DEC_RING] = *r;
+    d->dec_n++;
+}
+
+int dce_take_decision(dce_t *d, v90m_decision *r)
+{
+    if (!d->dec_n) return 0;
+    *r = d->dec[d->dec_head];
+    d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--;
+    return 1;
 }
 
 unsigned dce_last_stop(const dce_t *d, dce_stop_t *k)
@@ -627,6 +657,11 @@ static int after_sample(dce_t *d)
     v90m_state ms;
     v90m_get_state(d->modem, &ms);
     if (d->neg_changed) { d->neg_changed = 0; neg_record(d, ms.used_v8); }
+    if (d->dec_pending) {
+        v90m_decision r;
+        d->dec_pending = 0;
+        while (v90m_get_decision(d->modem, &r, sizeof r) > 0) dce_note_decision(d, &r);
+    }
     if (ms.end != V90M_END_NONE) {
         end_now(d, ms.end == V90M_END_X2_FAILED ? DCE_END_X2_FAILED
                  : ms.end == V90M_END_K56_FAILED ? DCE_END_K56_FAILED
@@ -838,3 +873,4 @@ const char *dce_end_name(dce_end_t why)
     }
     return "?";
 }
+int dce_octet_mode(const dce_t *d) { return d->raw; }

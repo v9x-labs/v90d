@@ -16,8 +16,9 @@ char page_mark[9];          /* page.h; httpd_init */
 
 /* names: machine form for JSON, display form for HTML */
 static const char *const line_names[]  = { "idle", "ringing", "negotiating", "connected", "hanging up" };
-static const char *const mod_json[]    = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a", "x2", "k56flex", "v23", "hst" };
-static const char *const mod_html[]    = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST" };
+static const char *const mod_json[]    = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a", "x2", "k56flex", "v23", "hst", "vfc", "v32terbo" };
+static const char *const mod_html[]    = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
+typedef char mod_names_whole[COUNT(mod_json) == ST_MOD_V32TERBO + 1 && COUNT(mod_html) == ST_MOD_V32TERBO + 1 ? 1 : -1];
 static const char *const v42_json[]    = { "off", "detect", "lapm", "async" };
 static const char *const v42_html[]    = { "off", "detecting", "LAPM", "async fallback" };
 static const char *const ppp_names[]   = { "dead", "establish", "authenticate", "network",
@@ -44,6 +45,12 @@ static const char *const login_json[ST_LOGIN_COUNT] = {
 static const char *name_of(const char *const *names, int count, long v)
 {
     return (v >= 0 && v < count) ? names[v] : "unknown";
+}
+
+const char *status_mod_name(int modulation, uint32_t bps)
+{
+    if (modulation == ST_MOD_V32BIS && bps > 14400) return "V.32terbo";
+    return name_of(mod_html, COUNT(mod_html), (long)modulation);
 }
 
 void status_init(status_t *s)
@@ -312,7 +319,7 @@ static void put_call(sbuf_t *b, const st_call_t *c, int port)
     sb_puts(b, "</td><td>");
     sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
     sb_puts(b, "</td><td>");
-    sb_puts(b, name_of(mod_html, COUNT(mod_html), (long)c->modulation));
+    sb_puts(b, status_mod_name(c->modulation, c->down_bps));
     sb_puts(b, "</td><td>");
     sb_u64(b, c->down_bps);
     sb_puts(b, "</td><td>");
@@ -506,8 +513,8 @@ static const char *known(const char *name) { return name ? name : "unknown"; }
 /* the names of what was offered, fastest first */
 static void offered_list(sbuf_t *b, uint32_t offered, int json)
 {
-    static const st_mod_t order[] = { ST_MOD_V92, ST_MOD_V90, ST_MOD_X2, ST_MOD_K56FLEX, ST_MOD_V34, ST_MOD_V32BIS,
-                                      ST_MOD_HST, ST_MOD_V22BIS, ST_MOD_V22, ST_MOD_BELL212A, ST_MOD_V23, ST_MOD_V21, ST_MOD_BELL103 };
+    static const st_mod_t order[] = { ST_MOD_V92, ST_MOD_V90, ST_MOD_X2, ST_MOD_K56FLEX, ST_MOD_V34, ST_MOD_VFC,
+                                      ST_MOD_V32TERBO, ST_MOD_V32BIS, ST_MOD_HST, ST_MOD_V22BIS, ST_MOD_V22, ST_MOD_BELL212A, ST_MOD_V23, ST_MOD_V21, ST_MOD_BELL103 };
     int i, n = 0;
     for (i = 0; i < COUNT(order); i++) {
         if (!(offered & (1u << order[i]))) continue;
@@ -768,7 +775,7 @@ static void recent(sbuf_t *b, const status_t *const *ports, const status_t *s)
             sb_pad(b, sod / 3600u, 2); sb_putc(b, ':'); sb_pad(b, sod / 60u % 60u, 2);
         } else sb_putc(b, '-');
         sb_puts(b, "</td><td>"); sb_u64(b, (uint64_t)(k + 1));
-        sb_puts(b, "</td><td>"); sb_puts(b, name_of(mod_html, COUNT(mod_html), (long)c->modulation));
+        sb_puts(b, "</td><td>"); sb_puts(b, status_mod_name(c->modulation, c->down_bps));
         sb_puts(b, "</td><td>"); sb_u64(b, c->down_bps); sb_puts(b, " / "); sb_u64(b, c->up_bps);
         sb_puts(b, "</td><td>"); put_hms(b, c->duration_s, 0);
         sb_puts(b, "</td><td>");

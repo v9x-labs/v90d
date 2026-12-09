@@ -140,8 +140,8 @@ static void test_port2(void)
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
     CHECK(strstr(text, "\nppp_peer = 10.64.64.2\nppp_peer2 = 10.64.64.9\n") != NULL);
     CHECK(strstr(text, "\n[modem2]\nmodulations = v22bis\nmax_downstream = 2400\nmax_upstream = 1200\n"
-                       "tx_level = -15\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 3\nlaw = alaw\n") != NULL);
-    CHECK(strstr(text, "\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 2\n") != NULL);          /* port 1 */
+                       "tx_level = -15\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 3\nlaw = alaw\n") != NULL);
+    CHECK(strstr(text, "\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 2\n") != NULL);          /* port 1 */
     CHECK(strstr(text, "\ncompression = on\nuser = ") != NULL);          /* no encryption keys (0.14) */
     CHECK(strstr(text, "\n[line2]\nnumber = 5559999\ntones = eu\nbusy_chance = 10\ndrop_mean = 5\n"
                        "session_limit = 60\nidle_timeout = 7\n") != NULL);
@@ -255,7 +255,7 @@ static void test_defaults(void)
         CHECK_EQ_I(parse(&c, "[modem]\nx2 = on\n"), CFG_OK);   /* default modulations carry v34 */
         CHECK_EQ_I(c.x2, 1); CHECK_EQ_I(c.port2.x2, 0);
         CHECK(cfg_write(&c, 1, t2, sizeof t2) > 0);
-        CHECK(strstr(t2, "\nv92 = on\nx2 = on\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 1\n") != NULL);
+        CHECK(strstr(t2, "\nv92 = on\nx2 = on\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
         CHECK_EQ_I(cfg_parse(&d, "t", t2, strlen(t2), err, sizeof err), CFG_OK);
         CHECK(memcmp(&c, &d, sizeof c) == 0);
         /* x2 may be on for both ports: the daemon serves one heavy call at a time */
@@ -269,7 +269,7 @@ static void test_defaults(void)
         CHECK_EQ_I(parse(&c, "[modem]\nk56 = on\n"), CFG_OK);   /* default modulations carry v34 */
         CHECK_EQ_I(c.k56, 1); CHECK_EQ_I(c.port2.k56, 0);
         CHECK(cfg_write(&c, 1, t2, sizeof t2) > 0);
-        CHECK(strstr(t2, "\nv92 = on\nx2 = off\nk56 = on\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 1\n") != NULL);
+        CHECK(strstr(t2, "\nv92 = on\nx2 = off\nk56 = on\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
         CHECK_EQ_I(cfg_parse(&d, "t", t2, strlen(t2), err, sizeof err), CFG_OK);
         CHECK(memcmp(&c, &d, sizeof c) == 0);
         /* x2 and K56flex may both be on, on both ports: the daemon serves one
@@ -480,6 +480,7 @@ static const struct { const char *text; int line; const char *what; } bad[] = {
     { "[modem2]\nmodulations = v90\nk56 = on\n", 3, "[modem2] k56 = on needs v34 in modulations" },
     { "[modem]\nv42 = off\nv42bis = off\nmnp = on\n", 4, "[modem] mnp = on needs v42 = on" },
     { "[modem2]\nv42 = off\nv42bis = off\nhst = on\n", 4, "[modem2] hst = on needs v42 = on" },
+    { "[modem]\nmodulations = v90, v34\nbell103 = off\nv8 = off\n", 4, "[modem] v8 = off needs a modulation that answers without it (v32bis, v22bis, v22, v21, bell103, v23 or hst)" },
     { "[modem]\nv23 = maybe\n", 2, "v23: 'maybe' is not one of: on, off" },
     { "[modem]\nbell212a = 1\n", 2, "bell212a: '1' is not one of: on, off" },
     /* users */
@@ -768,9 +769,9 @@ static void test_write(void)
     CHECK(strstr(a, "modulations = v90, v34, v32bis, v22bis, v22, v21\n") != NULL);
     CHECK(strstr(a, "tx_level = -12\n") != NULL);
     CHECK(strstr(a, "\n[modem]\nmodulations = v90, v34, v32bis, v22bis, v22, v21\nmax_downstream = 56000\n"
-                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 1\n") != NULL);
+                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
     CHECK(strstr(a, "\n[modem2]\nmodulations = v90, v34, v32bis, v22bis, v22, v21\nmax_downstream = 56000\n"
-                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 1\n") != NULL);
+                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
     CHECK(strstr(a, "\n[log]\nlevel = info\n") != NULL);
     CHECK(strstr(a, "\n[line]\nnumber = any\ntones = us\nbusy_chance = 0\ndrop_mean = 0\n"
                     "session_limit = 0\nidle_timeout = 0\nservice = internet\ndreamcast_now = off\ndreamcast_lan = off\ndreamcast_upnp = off\ndreamcast_iwango = off\nsaturn_matchmaking = off\n\n[modem2]\n") != NULL);
@@ -790,13 +791,13 @@ static void test_write(void)
     n = cfg_write(&c, 1, a, sizeof a);
     CHECK(n > 0);
     CHECK(strstr(a, "dns2 = none\n") != NULL);
-    CHECK(strstr(a, "\nv42bis = off\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 10\n") != NULL);
+    CHECK(strstr(a, "\nv42bis = off\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 10\n") != NULL);
     /* PPP compression is written with the rest of [ppp] */
     CHECK(strstr(a, "\necho_interval = 0\ncompression = off\nuser = ") != NULL);
     /* V.92 upstream rates: up to 48000 goes through a write and a parse */
     c.max_up = 48000; c.v92 = 0;
     CHECK(cfg_write(&c, 1, a, sizeof a) > 0);
-    CHECK(strstr(a, "\nmax_upstream = 48000\n") != NULL && strstr(a, "\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nrings = 10\n") != NULL);
+    CHECK(strstr(a, "\nmax_upstream = 48000\n") != NULL && strstr(a, "\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 10\n") != NULL);
     CHECK_EQ_I(parse(&d, a), CFG_OK);
     CHECK_EQ_I(d.max_up, 48000); CHECK_EQ_I(d.v92, 0);
     CHECK_EQ_I(parse(&c, full), CFG_OK);
@@ -1050,6 +1051,83 @@ static void test_console_switches(void)
     CHECK_EQ_S(err, "t.conf:2: [line] dreamcast_now: 'maybe' is not one of: on, off");
     cfg_default(&c); c.port2.dc_upnp = 2;
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+}
+
+/* the further switches of [modem] and [modem2]: defaults, each key on and
+ * off, per port, the write-back, and the rules between them */
+static void test_options(void)
+{
+    static char text[CFG_TEXT_MAX], src[256];
+    cfg_t c, d, v;
+    int i;
+
+    cfg_default(&c);
+    CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS);
+    CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS);
+    CHECK(CFG_ON(&c, CFG_OPT_ECHO_SEARCH) && CFG_ON(&c, CFG_OPT_QC) && CFG_ON(&c, CFG_OPT_V34_3429));
+    CHECK(!CFG_ON(&c, CFG_OPT_VFC) && !CFG_ON(&c, CFG_OPT_TERBO));
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "\nlaw = ulaw\nvfc = off\nterbo = off\necho_search = on\nv32_slip = off\nup_slip = off\nv90_slip = off\n"
+                       "retrain_clean = off\nv92_rate_up = off\nclick_reneg = off\nquick_connect = on\nv34_3429 = on\n"
+                       "x2_retrain = off\nx2_alaw = off\nx2_up31200 = off\nk56_v1 = off\nk56_v2_only = off\nk56_real = off\n"
+                       "k56_alaw = off\nv23_half = off\nv23_caller_fwd = off\nhst_adapt = off\nhst_full_level = off\n"
+                       "hst_fwd_full = off\n") != NULL);
+    CHECK_EQ_S(cfg_opt_key(0), "vfc");
+    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "hst_fwd_full");
+    CHECK(cfg_opt_key(-1) == NULL && cfg_opt_key(CFG_OPT_COUNT) == NULL);
+
+    /* each key turns its own bit, and only it, from the default either way */
+    for (i = 0; i < CFG_OPT_COUNT; i++) {
+        int on = !((CFG_OPT_DEFAULTS >> i) & 1u);
+        const char *k = cfg_opt_key(i);
+        /* terbo needs v32bis, which the defaults have */
+        snprintf(src, sizeof src, "[modem2]\n%s = %s\n", k, on ? "on" : "off");
+        if (parse(&c, src) != CFG_OK) { printf("    %s: %s\n", k, err); CHECK(0); continue; }
+        CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS);
+        CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS ^ CFG_OPT(i));
+        cfg_for_port(&c, 1, &v);
+        CHECK_EQ_I(CFG_ON(&v, i), on);
+        CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+        CHECK_EQ_I(parse(&d, text), CFG_OK);
+        CHECK(memcmp(&c, &d, sizeof c) == 0);
+        snprintf(src, sizeof src, "[modem]\n%s = %s\n", k, on ? "on" : "off");
+        CHECK_EQ_I(parse(&c, src), CFG_OK);
+        CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS ^ CFG_OPT(i));
+        CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS);
+    }
+    CHECK_EQ_I(parse(&c, "[modem]\nvfc = maybe\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] vfc: 'maybe' is not one of: on, off");
+    CHECK_EQ_I(parse(&c, "[modem2]\nhst_fwd_full = 1\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem2] hst_fwd_full: '1' is not one of: on, off");
+
+    /* the rules: V.32terbo rides on V.32bis */
+    CHECK_EQ_I(parse(&c, "[modem]\nmodulations = v90, v34, v22bis\nterbo = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:3: [modem] terbo = on needs v32bis in modulations");
+    CHECK_EQ_I(parse(&c, "[modem2]\nterbo = on\nmodulations = v34\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem2] terbo = on needs v32bis in modulations");
+    CHECK_EQ_I(parse(&c, "[modem]\nmodulations = v32bis\nterbo = on\nvfc = on\n"), CFG_OK);
+    CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_VFC));
+    /* K56flex version 1 is never taken with version 2 alone offered */
+    CHECK_EQ_I(parse(&c, "[modem]\nk56_v1 = on\nk56_v2_only = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] k56_v1 = on does nothing with k56_v2_only = on (set one of them off)");
+    /* x2's and K56flex's upstream starts at 2400 */
+    CHECK_EQ_I(parse(&c, "[modem]\nmax_upstream = 1200\nx2 = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] max_upstream under 2400 with x2 = on (its upstream starts at 2400)");
+    CHECK_EQ_I(parse(&c, "[modem2]\nk56 = on\nmax_upstream = 300\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:3: [modem2] max_upstream under 2400 with k56 = on (its upstream starts at 2400)");
+    CHECK_EQ_I(parse(&c, "[modem]\nmax_upstream = 2400\nx2 = on\nk56 = on\n"), CFG_OK);
+
+    /* the struct: unknown bits refused, and the rules there too */
+    cfg_default(&c); c.opts |= CFG_OPT(CFG_OPT_COUNT);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    CHECK(strstr(err, "unknown switch bits") != NULL);
+    cfg_default(&c); c.port2.opts = 0x80000000u;
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    cfg_default(&c); c.port2.opts |= CFG_OPT(CFG_OPT_TERBO); c.port2.modulations = CFG_MOD_V34;
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    CHECK(strstr(err, "[modem2] terbo = on needs v32bis") != NULL);
+    cfg_default(&c); c.opts = CFG_OPT_ALL & ~CFG_OPT(CFG_OPT_K56_V1);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_OK);
 }
 
 static void test_service(void)
@@ -1352,6 +1430,7 @@ int main(void)
     test_service();
     test_services();
     test_console_switches();
+    test_options();
     test_full();
     test_errors();
     test_limits();

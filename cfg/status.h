@@ -40,7 +40,10 @@ typedef enum {
     ST_MOD_X2,          /* appended: x2 (U.S. Robotics' 56k of 1997) */
     ST_MOD_K56FLEX,     /* appended: K56flex (the 1996 56k, experimental) */
     ST_MOD_V23,         /* appended: V.23 (1200 / 75) */
-    ST_MOD_HST          /* appended: U.S. Robotics HST */
+    ST_MOD_HST,         /* appended: U.S. Robotics HST */
+    ST_MOD_VFC,         /* appended: V.FC (Rockwell's V.Fast Class, experimental) */
+    ST_MOD_V32TERBO     /* appended, offered only: V.32terbo. A call on it is
+                         * ST_MOD_V32BIS (status_mod_name says which) */
 } st_mod_t;
 
 typedef enum {
@@ -226,6 +229,9 @@ void status_model(const char *model);
 #define STATUS_PORTS    3
 #define STATUS_PORT_FXO 3
 int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, size_t cap);
+/* a modulation's name for people (ST_MOD_*), at the rate bps: V.32bis above
+ * 14400 is V.32terbo (V.32bis with its two more rates, 16800 and 19200) */
+const char *status_mod_name(int modulation, uint32_t bps);
 /* The BBS page: what to dial for the bulletin boards, and the boards, in
  * pages of STATUS_BBS_PAGE with a search. rows writes the boards that
  * answer the search q (letters in lower case and digits, "" = all) as <tr>

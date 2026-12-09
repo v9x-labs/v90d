@@ -76,6 +76,7 @@ static const char *conn_name(int m)
     case V90M_CONN_X2: return "X2";
     case V90M_CONN_K56FLEX: return "K56";
     case V90M_CONN_HST: return "HST";
+    case V90M_CONN_VFC: return "VFC";
     default: return NULL;
     }
 }

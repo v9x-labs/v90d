@@ -391,7 +391,8 @@ static int on_save(void *ctx, const cfg_t *n)
 }
 
 static const char *const tel_name[] = { "answered", "busy", "wrong number", "abandoned", "line dropped", "session limit", "idle timeout", "dialed" };
-static const char *const mod_name[] = { "no carrier", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST" };
+static const char *const mod_name[] = { "no carrier", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
+typedef char mod_names_whole[sizeof mod_name / sizeof mod_name[0] == ST_MOD_V32TERBO + 1 ? 1 : -1];
 
 /* each PPP control packet of a call, at debug level (set the log level to
  * debug to see a call's LCP, authentication, IPCP and CCP exchange) */
@@ -485,9 +486,10 @@ static void log_stops(int port)
 {
     static unsigned seen[PORTS];
     dce_stop_t k;
+    dce_status_t ds;
     char who[12] = "", since[40] = "";
     unsigned n = dce_last_stop(&S[port].dce, &k);
-    const char *whose;
+    const char *whose, *mb = "", *ma = "";
     if (n == seen[port]) return;
     seen[port] = n;
     if (n == 0) return;                 /* a new call */
@@ -497,10 +499,54 @@ static void log_stops(int port)
                  (long)k.since_ip_ms / 1000, (long)k.since_ip_ms % 1000 / 100);
     /* who began it, as libv90modem tells (v90m_get_restarts) */
     whose = srv_retrain_whose(k.cause);
-    logf_(CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %d/%d -> %d/%d bit/s",
+    /* V.32terbo is V.32bis with two more rates: named on either side of a
+     * stop that has one of them (other stops read as they always did) */
+    dce_get_status(&S[port].dce, &ds);
+    if (ds.modulation == V90M_CONN_V32BIS && (k.tx_before > 14400 || k.tx_after > 14400)) {
+        mb = k.tx_before > 14400 ? "V.32terbo " : "V.32bis ";
+        ma = k.tx_after > 14400 ? "V.32terbo " : "V.32bis ";
+    }
+    logf_(CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %s%d/%d -> %s%d/%d bit/s",
           who, (unsigned long)k.dur_ms / 1000, (unsigned long)k.dur_ms % 1000 / 10, since,
           k.retrain ? "a retrain" : "a rate renegotiation", whose,
-          k.tx_before, k.rx_before, k.tx_after, k.rx_after);
+          mb, k.tx_before, k.rx_before, ma, k.tx_after, k.rx_after);
+}
+
+/* a 0.1 dB figure for the log, "-" where the modulation does not measure it */
+static const char *db10(char *b, size_t n, int v)
+{
+    if (v == V90M_NA) snprintf(b, n, "-");
+    else snprintf(b, n, "%s%d.%d", v < 0 ? "-" : "", abs(v) / 10, abs(v) % 10);
+    return b;
+}
+
+/* the modem's decisions (dce_take_decision): a renegotiation, a retrain, a
+ * slip mended, a rate up or down, each with what it saw; one at info
+ * level, a shadow (what a rule would have done, not done) at debug */
+static void log_decisions(int port)
+{
+    v90m_decision r;
+    char who[12] = "", snr[16], avg[16], mg[16], st[16], lv[16];
+    dce_t *d = &S[port].dce;
+    if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
+    if (d->dec_lost) {
+        logf_(CFG_LOG_INFO, "%s  decisions: %u not logged (more than %d at once)", who, d->dec_lost, DCE_DEC_RING);
+        d->dec_lost = 0;
+    }
+    while (dce_take_decision(d, &r)) {
+        char to[32] = "";
+        if (r.rx_bps_to) snprintf(to, sizeof to, ", rx to %d", r.rx_bps_to);
+        logf_(r.shadow ? CFG_LOG_DEBUG : CFG_LOG_INFO,
+              "%s  decision %lu%s at %lu.%03lu s: %s -> %s, %s %d/%d bit/s%s, "
+              "snr %s avg %s margin %s step %s level %s dB, evid 0x%04x, echo_move %d",
+              who, (unsigned long)r.seq, r.shadow ? " (shadow)" : "",
+              (unsigned long)r.ms / 1000, (unsigned long)r.ms % 1000,
+              v90m_rule_name(r.rule), v90m_action_name(r.action), v90m_conn_name(r.modulation),
+              r.tx_bps, r.rx_bps, to,
+              db10(snr, sizeof snr, r.snr_db10), db10(avg, sizeof avg, r.avg_db10),
+              db10(mg, sizeof mg, r.margin_db10), db10(st, sizeof st, r.step_db10),
+              db10(lv, sizeof lv, r.level_db10), (unsigned)r.evid, r.echo_move);
+    }
 }
 
 static void log_last_call(int port)
@@ -511,7 +557,8 @@ static void log_last_call(int port)
     if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
     logf_(CFG_LOG_INFO, "%scall to \"%s\": %s; %s %u/%u bit/s, %u s",
           who, h->dialed, (unsigned)h->tel_result < 8 ? tel_name[h->tel_result] : "?",
-          (unsigned)h->modulation < sizeof mod_name / sizeof mod_name[0] ? mod_name[h->modulation] : "?",
+          h->modulation == ST_MOD_V32BIS && h->down_bps > 14400 ? status_mod_name(h->modulation, h->down_bps)
+          : (unsigned)h->modulation < sizeof mod_name / sizeof mod_name[0] ? mod_name[h->modulation] : "?",
           (unsigned)h->down_bps, (unsigned)h->up_bps, (unsigned)h->duration_s);
     if (h->neg.valid)
         logf_(CFG_LOG_INFO, "%s  negotiation: V.8 %s, reached %s, chose %s, last on %s%s, error %s (log: /calls/log?port=%d&call=%lu)",
@@ -830,6 +877,7 @@ int main(int argc, char **argv)
             if (is_lin) for (i = 0; i < LINE_BLOCK; i++) tx[i] = srv_tick_lin(&S[p], offhook, lin[i]);
             else for (i = 0; i < LINE_BLOCK; i++) tx[i] = srv_tick(&S[p], offhook, rx[i]);
             log_stops(p);
+            log_decisions(p);
             if (p == cap_port && cap_path) {
                 /* 80 codewords heard, then the 80 sent in answer, per block; 8 MB at most */
                 if (offhook && cap_fd < 0 && cap_n == 0) {

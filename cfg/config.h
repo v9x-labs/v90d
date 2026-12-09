@@ -87,14 +87,52 @@
  *                             way, 75 the other; Minitel, Prestel), we send
  *                             the 1200. A caller without V.8 gets it only
  *                             after the V.22 and V.21 waits (some 28 s)
- *                             unless both are off. Experimental.
+ *                             unless both are off. Untested against real modems.
  *   mnp = off                 on | off (default off): MNP error control
  *                             (V.42 Annex A) for a caller that asks for it
  *                             with an LR; needs v42 = on
- *   hst = off                 on | off (default off): answer U.S. Robotics
- *                             HST callers (9600 and up one way, 450 or 300
- *                             back, MNP). Answering only, needs v42 = on;
- *                             turns MNP on for the call. Experimental.
+ *   hst = off                 on | off (default off): U.S. Robotics HST
+ *                             (9600 and up one way, 450 or 300 back, MNP):
+ *                             answering, and calling when the port calls
+ *                             with v22 on. Needs v42 = on; turns MNP on for
+ *                             the call.
+ *   v8 = on                   on | off (default on): answer with V.8. Off: a
+ *                             plain answer tone, so a caller starts as it
+ *                             would without V.8 (a USR Courier then tries
+ *                             HST); V.34, V.90, V.92, x2 and K56flex need
+ *                             V.8 and do not connect. Needs a modulation
+ *                             that answers without V.8.
+ *   The further switches, each on | off (cfg/README.md says what each does;
+ *   the default in brackets):
+ *   vfc [off]                 V.FC (Rockwell's V.Fast Class, 14400..28800),
+ *                             both roles. Experimental.
+ *   terbo [off]               V.32terbo (16800, 19200) with V.32bis, both
+ *                             roles; needs v32bis in modulations. Experimental.
+ *   echo_search [on]          V.34's echo search
+ *   v32_slip [off]            V.32bis's slip watch
+ *   up_slip [off]             the upstream's slip watch (V.34, V.90, V.92)
+ *   v90_slip [off]            V.90's downstream slip watch (calling only)
+ *   retrain_clean [off]       retrain once a noisy training's line is clean
+ *   v92_rate_up [off]         V.92's PCM upstream back up after a drop
+ *   click_reneg [off]         V.90's downstream back from a click (calling only)
+ *   quick_connect [on]        V.92 Quick Connect
+ *   v34_3429 [on]             V.34 at 3429 baud (33600)
+ *   x2_retrain [off]          x2: our retrain when the upstream is lost
+ *   x2_alaw [off]             x2 on an A-law line. Experimental.
+ *   x2_up31200 [off]          x2: the upstream up to 31200
+ *   k56_v1 [off]              K56flex version 1 (the WebTV Plus). Experimental;
+ *                             not with k56_v2_only = on.
+ *   k56_v2_only [off]         K56flex: offer version 2 alone (as 0.7.1)
+ *   k56_real [off]            K56flex's training as real servers send it.
+ *                             Experimental.
+ *   k56_alaw [off]            K56flex on an A-law line. Experimental.
+ *   v23_half [off]            V.23 half duplex
+ *   v23_caller_fwd [off]      V.23 with the caller sending the 1200
+ *   hst_adapt [off]           HST: the forward ceiling and level from how
+ *                             the far end takes our frames
+ *   hst_full_level [off]      HST at tx_level, not 6 dB under it
+ *   hst_fwd_full [off]        HST: our forward channel up to 14400, not 9600.
+ *                             Experimental.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -216,8 +254,8 @@
 #define CFG_ERR_MAX     200    /* an error buffer of this size never truncates
                                   for file names up to 60 characters */
 /* cfg_write output never exceeds these (including the NUL) */
-#define CFG_TEXT_MAX          13312  /* with secrets */
-#define CFG_TEXT_REDACTED_MAX 9216   /* secrets redacted */
+#define CFG_TEXT_MAX          14336  /* with secrets */
+#define CFG_TEXT_REDACTED_MAX 10240  /* secrets redacted */
 
 /* return values */
 #define CFG_OK        0
@@ -234,6 +272,44 @@
 #define CFG_MOD_V21    32u
 #define CFG_MOD_ALL    63u
 #define CFG_MOD_COUNT   6
+
+/* The modem's further switches, each an on | off key of [modem] (and
+ * [modem2]) in this order, one bit each of cfg_t.opts: bit CFG_OPT_x is
+ * the key cfg_opt_key(CFG_OPT_x). Each is libv90modem's own modulation
+ * or option of that name (v90modem.h), for the port's calls. */
+enum {
+    CFG_OPT_VFC,            /* vfc: V.FC, both roles (experimental) */
+    CFG_OPT_TERBO,          /* terbo: V.32terbo with V.32bis, both roles (experimental) */
+    CFG_OPT_ECHO_SEARCH,    /* echo_search: V.34's echo search (default on) */
+    CFG_OPT_V32_SLIP,       /* v32_slip: V.32bis's slip watch */
+    CFG_OPT_UP_SLIP,        /* up_slip: V.34's, V.90's and V.92's upstream slip watch */
+    CFG_OPT_V90_SLIP,       /* v90_slip: V.90's and V.92's downstream slip watch (calling) */
+    CFG_OPT_RETRAIN_CLEAN,  /* retrain_clean: a retrain trained in noise, again on a clean line */
+    CFG_OPT_V92_RATE_UP,    /* v92_rate_up: V.92's PCM upstream raised again after a drop */
+    CFG_OPT_CLICK_RENEG,    /* click_reneg: V.90's downstream back from a click (calling) */
+    CFG_OPT_QC,             /* quick_connect: V.92 Quick Connect (default on) */
+    CFG_OPT_V34_3429,       /* v34_3429: V.34 at 3429 symbols a second (default on) */
+    CFG_OPT_X2_RETRAIN,     /* x2_retrain: our retrain when the x2 upstream is lost */
+    CFG_OPT_X2_ALAW,        /* x2_alaw: x2 on an A-law line (experimental) */
+    CFG_OPT_X2_UP31200,     /* x2_up31200: the x2 client's upstream up to 31200 */
+    CFG_OPT_K56_V1,         /* k56_v1: K56flex version 1 clients (experimental) */
+    CFG_OPT_K56_V2_ONLY,    /* k56_v2_only: K56flex version 2 alone, as 0.7.1 offered it */
+    CFG_OPT_K56_REAL,       /* k56_real: K56flex's training as real servers send it (experimental) */
+    CFG_OPT_K56_ALAW,       /* k56_alaw: K56flex on an A-law line (experimental) */
+    CFG_OPT_V23_HALF,       /* v23_half: V.23 half duplex */
+    CFG_OPT_V23_CALLER_FWD, /* v23_caller_fwd: V.23 with the caller sending the 1200 */
+    CFG_OPT_HST_ADAPT,      /* hst_adapt: HST's forward ceiling and level from the line */
+    CFG_OPT_HST_FULL_LEVEL, /* hst_full_level: HST at the transmit level, not 6 dB under */
+    CFG_OPT_HST_FWD_FULL,   /* hst_fwd_full: HST's forward channel up to 14400 (experimental) */
+    CFG_OPT_COUNT
+};
+#define CFG_OPT(i)         (1u << (i))
+#define CFG_OPT_ALL        (CFG_OPT(CFG_OPT_COUNT) - 1u)
+#define CFG_OPT_DEFAULTS   (CFG_OPT(CFG_OPT_ECHO_SEARCH) | CFG_OPT(CFG_OPT_QC) | CFG_OPT(CFG_OPT_V34_3429))
+/* is switch i of a cfg_t (or cfg_port_t) on */
+#define CFG_ON(c, i)       ((int)(((c)->opts >> (i)) & 1u))
+/* the key of switch i ("vfc", ...); NULL outside 0..CFG_OPT_COUNT-1 */
+const char *cfg_opt_key(int i);
 
 enum { CFG_AUTH_NONE = 0, CFG_AUTH_PAP = 1, CFG_AUTH_CHAP = 2 }; /* = PPP_AUTH_* */
 enum { CFG_LAW_ULAW = 0, CFG_LAW_ALAW = 1 };
@@ -279,7 +355,8 @@ typedef struct {
     uint32_t   ppp_peer;
     unsigned   modulations;
     int        max_down, max_up, tx_level, v42, v42bis, v92, x2, k56, rings, law;
-    int        bell103, bell212a, v23, mnp, hst;
+    int        bell103, bell212a, v23, mnp, hst, v8;
+    unsigned   opts;
     char       line_number[CFG_NUMBER_MAX + 1];
     int        line_tones, busy_chance, drop_mean_min, session_limit_min, idle_timeout_min;
     int        service;
@@ -326,9 +403,11 @@ typedef struct {
     int        k56;             /* 1 = offer K56flex (the 1996 56k, experimental) to callers whose modem does it (answering only, needs v34 in modulations; shares the one heavy call at a time with x2) */
     int        bell103;         /* 1 = answer Bell 103 callers (default 1) */
     int        bell212a;        /* 1 = answer Bell 212A callers (default 1; only with V.22 / V.22bis on) */
-    int        v23;             /* 1 = offer V.23 (default 0, experimental) */
+    int        v23;             /* 1 = offer V.23 (default 0; untested against real modems) */
     int        mnp;             /* 1 = MNP error control for a caller's LR (default 0; needs v42) */
-    int        hst;             /* 1 = answer HST callers (default 0, experimental; needs v42; MNP on for the call) */
+    int        hst;             /* 1 = HST (default 0; needs v42; MNP on for the call): answering, and calling when the port calls with V.22 on */
+    int        v8;              /* 1 = answer with V.8 (default 1); 0 = plain ANS: no V.34, V.90, V.92, x2 or K56flex (needs a no-V.8 modulation) */
+    unsigned   opts;            /* the further switches: CFG_OPT(CFG_OPT_*) bits (default CFG_OPT_DEFAULTS) */
     int        rings;
     int        law;             /* CFG_LAW_* */
     /* [line] */

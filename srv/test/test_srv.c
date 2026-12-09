@@ -2374,12 +2374,106 @@ static void test_legacy_mods(void)
     c.v23 = 0; c.mnp = 0; c.hst = 1;
     mods_call(&c);
     CHECK((S.dce.cfg.modulations & V90M_MOD_HST) != 0);
+    CHECK((S.dce.cfg.options & V90M_OPT_HST_XID) != 0);    /* the Courier-to-Courier start too */
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & 0xFFFF0000u), 0);    /* options in .options only */
     CHECK_EQ_I(S.dce.cfg.v42.mnp.enable, 1);
     hang_up();
+    /* V.8 on: no option; off: the plain answer tone (in .options, never .modulations) */
+    CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_NO_V8), 0);
+    c.hst = 0; c.v8 = 0;
+    mods_call(&c);
+    CHECK((S.dce.cfg.options & V90M_OPT_NO_V8) != 0);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_OPT_NO_V8), 0);
+    hang_up();
+    c.v8 = 1;
     /* Bell 212A rides on V.22: without V.22 / V.22bis it is not offered */
     c.hst = 0; c.bell212a = 1; c.modulations = CFG_MOD_V21;
     mods_call(&c);
     CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_BELL212A), 0);
+    hang_up();
+}
+/* the Modem page's further switches (cfg_t.opts): each its own bit of
+ * libv90modem's options, in .options only, none by default; vfc and terbo
+ * modulations, each only where the library takes it */
+static void test_further_switches(void)
+{
+    static const struct { int opt; uint32_t bit; } on[] = {
+        { CFG_OPT_V32_SLIP, V90M_OPT_V32_SLIP_REPAIR }, { CFG_OPT_UP_SLIP, V90M_OPT_UP_SLIP_REPAIR },
+        { CFG_OPT_V90_SLIP, V90M_OPT_V90_SLIP_REPAIR }, { CFG_OPT_RETRAIN_CLEAN, V90M_OPT_RETRAIN_CLEAN },
+        { CFG_OPT_V92_RATE_UP, V90M_OPT_V92_RATE_UP }, { CFG_OPT_CLICK_RENEG, V90M_OPT_CLICK_RENEG },
+        { CFG_OPT_X2_RETRAIN, V90M_OPT_X2_SERVER_RETRAIN }, { CFG_OPT_X2_ALAW, V90M_OPT_X2_ALAW },
+        { CFG_OPT_X2_UP31200, V90M_OPT_X2_UP31200 }, { CFG_OPT_K56_V1, V90M_OPT_K56_V1 },
+        { CFG_OPT_K56_V2_ONLY, V90M_OPT_K56_V2_ONLY }, { CFG_OPT_K56_REAL, V90M_OPT_K56_REAL },
+        { CFG_OPT_K56_ALAW, V90M_OPT_K56_ALAW }, { CFG_OPT_V23_HALF, V90M_OPT_V23_HALF },
+        { CFG_OPT_V23_CALLER_FWD, V90M_OPT_V23_CALLER_FWD }, { CFG_OPT_HST_ADAPT, V90M_OPT_HST_ADAPT },
+        { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL }, { CFG_OPT_HST_FWD_FULL, V90M_OPT_HST_FWD_FULL },
+    };
+    static const struct { int opt; uint32_t bit; } off[] = {
+        { CFG_OPT_ECHO_SEARCH, V90M_OPT_NO_ECHO_SEARCH }, { CFG_OPT_QC, V90M_OPT_NO_QC },
+        { CFG_OPT_V34_3429, V90M_OPT_V34_NO_3429 },
+    };
+    cfg_t c;
+    uint32_t base_opts, base_mods;
+    size_t i;
+    base_cfg(&c);
+    CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS);
+    CHECK_EQ_I((int)srv_lib_options(&c), 0);
+    mods_call(&c);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    base_opts = S.dce.cfg.options; base_mods = S.dce.cfg.modulations;
+    CHECK_EQ_I((int)(base_opts & V90M_OPT_ECHO_SEARCH), 0);     /* the no-op of before #69: never */
+    CHECK_EQ_I((int)(base_mods & (V90M_MOD_VFC | V90M_MOD_V32TERBO)), 0);
+    hang_up();
+    /* each one on: its bit, and nothing else changes */
+    for (i = 0; i < sizeof on / sizeof on[0]; i++) {
+        base_cfg(&c); c.opts |= CFG_OPT(on[i].opt);
+        CHECK_EQ_I((int)srv_lib_options(&c), (int)on[i].bit);
+        mods_call(&c);
+        CHECK_EQ_I((int)S.dce.cfg.options, (int)(base_opts | on[i].bit));
+        CHECK_EQ_I((int)S.dce.cfg.modulations, (int)base_mods);
+        hang_up();
+    }
+    /* the three on by default: off sets the bit that turns them off */
+    for (i = 0; i < sizeof off / sizeof off[0]; i++) {
+        base_cfg(&c); c.opts &= ~CFG_OPT(off[i].opt);
+        mods_call(&c);
+        CHECK_EQ_I((int)S.dce.cfg.options, (int)(base_opts | off[i].bit));
+        CHECK_EQ_I((int)S.dce.cfg.modulations, (int)base_mods);
+        hang_up();
+    }
+    /* echo search off: V90M_OPT_NO_ECHO_SEARCH (0x0002) in .options, never
+     * the same value in .modulations (V.22's) from it */
+    base_cfg(&c); c.opts = 0; c.modulations = CFG_MOD_V90 | CFG_MOD_V34;
+    mods_call(&c);
+    CHECK((S.dce.cfg.options & (V90M_OPT_NO_ECHO_SEARCH | V90M_OPT_NO_QC | V90M_OPT_V34_NO_3429))
+          == (V90M_OPT_NO_ECHO_SEARCH | V90M_OPT_NO_QC | V90M_OPT_V34_NO_3429));
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_V22), 0);
+    hang_up();
+    /* every switch at once: all in .options, the modulations only V.FC and V.32terbo more */
+    base_cfg(&c); c.opts = CFG_OPT_ALL & ~CFG_OPT(CFG_OPT_K56_V1);
+    mods_call(&c);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & 0xFFFF0000u), 0);
+    CHECK_EQ_I((int)S.dce.cfg.modulations, (int)(base_mods | V90M_MOD_VFC));   /* (no V.32bis here: no terbo) */
+    hang_up();
+    /* V.32terbo only with V.32bis */
+    base_cfg(&c); c.opts |= CFG_OPT(CFG_OPT_TERBO);
+    mods_call(&c);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & (V90M_MOD_V32TERBO | V90M_MOD_V32BIS)), 0);
+    hang_up();
+    c.modulations |= CFG_MOD_V32BIS;
+    mods_call(&c);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & (V90M_MOD_V32TERBO | V90M_MOD_V32BIS)), (int)(V90M_MOD_V32TERBO | V90M_MOD_V32BIS));
+    CHECK_EQ_I((int)(S.neg_offered & ((1u << ST_MOD_V32TERBO) | (1u << ST_MOD_V32BIS))), (int)((1u << ST_MOD_V32TERBO) | (1u << ST_MOD_V32BIS)));
+    hang_up();
+    base_cfg(&c); c.opts |= CFG_OPT(CFG_OPT_VFC);
+    mods_call(&c);
+    CHECK((S.neg_offered & (1u << ST_MOD_VFC)) != 0);
+    CHECK_EQ_I(srv_mod_of(V90M_CONN_VFC), ST_MOD_VFC);
+    hang_up();
+    /* a console port runs its fixed set: neither experimental modulation */
+    base_cfg(&c); c.opts |= CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_VFC); c.service = CFG_SERVICE_DREAMCAST;
+    mods_call(&c);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & (V90M_MOD_V32TERBO | V90M_MOD_VFC)), 0);
     hang_up();
 }
 /* a WebTV port ([line] service = webtv, srv.h srv_webtv): every call is the
@@ -2420,7 +2514,8 @@ static void test_webtv(void)
     CHECK((S.dce.cfg.modulations & V90M_MOD_V34) != 0);
     CHECK_EQ_I(S.heavy_held, 0); CHECK_EQ_I(slot, 0);
     /* V.34 towards a box no faster than its own line probe said */
-    CHECK((S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK((S.dce.cfg.options & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & 0xFFFF0000u), 0);    /* options in .options only */
     /* a box's own login, nobody's on this port: connected */
     hang_up();
     webtv_call(&c, &slot, "8009328800");
@@ -2437,7 +2532,7 @@ static void test_webtv(void)
     CHECK_EQ_I(srv_webtv(&S), 1);
     CHECK_EQ_I((int)(S.dce.cfg.modulations & fast), 0);
     CHECK((S.dce.cfg.modulations & V90M_MOD_V34) != 0);
-    CHECK((S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP) != 0);
+    CHECK((S.dce.cfg.options & V90M_OPT_V34_TX_CAP) != 0);
     CHECK_EQ_I(S.heavy_held, 0); CHECK_EQ_I(slot, 0);
     hang_up();
     webtv_call(&c, &slot, "8006138199");
@@ -2465,7 +2560,7 @@ static void test_webtv(void)
     c.service = CFG_SERVICE_INTERNET;
     webtv_call(&c, NULL, "18009328800");
     CHECK_EQ_I(srv_webtv(&S), 0);
-    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_OPT_V34_TX_CAP), 0);
+    CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_V34_TX_CAP), 0);
     hang_up();
     c.service = CFG_SERVICE_ARCHIVE;
     webtv_call(&c, NULL, "5551234");
@@ -2545,6 +2640,7 @@ int main(void)
     test_lin_scale();
     test_webtv();
     test_legacy_mods();
+    test_further_switches();
     test_svc_list();
     test_line_dev();
     test_level();

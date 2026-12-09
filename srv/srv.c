@@ -355,6 +355,11 @@ void srv_ppp_watch(srv_t *s, int on)
     if (s->in_call && s->link == SRV_LINK_MENU) dce_ppp_watch(&s->dce, on);
 }
 
+int srv_in_ppp(const srv_t *s)
+{
+    return s->in_call && s->dce.state == DCE_ONLINE && !dce_octet_mode(&s->dce);
+}
+
 int srv_start_ppp(srv_t *s)
 {
     if (!s->in_call || s->link != SRV_LINK_MENU || dce_start_ppp(&s->dce) < 0) return -1;
@@ -523,6 +528,45 @@ static int own_number(const cfg_t *c, const char *dialed)
     return strlen(c->line_number) == 10 && c->line_number[0] != '1' && dialed[0] == '1' && strcmp(dialed + 1, c->line_number) == 0;
 }
 
+/* The port's further switches as libv90modem's options (v90m_cfg.options):
+ * each on sets its bit; echo_search, quick_connect and v34_3429 are on by
+ * default in the library, so theirs set the bit that turns them off. vfc
+ * and terbo are modulations (call_start). Not here: V90M_OPT_ECHO_SEARCH
+ * (changes nothing since the search is on by default), V90M_OPT_K56_58_60
+ * (private tables no other modem has: never on a line real clients call)
+ * and V90M_OPT_K56_V1_NO_TRN1B (a live WebTV test only); NEG_EVENTS and
+ * DECISION_EVENTS are dce.c's, HST_XID, V34_TX_CAP and NO_V8 call_start's. */
+uint32_t srv_lib_options(const cfg_t *c)
+{
+    static const struct { int opt; uint32_t on, off; } t[] = {
+        { CFG_OPT_ECHO_SEARCH,    0,                          V90M_OPT_NO_ECHO_SEARCH },
+        { CFG_OPT_V32_SLIP,       V90M_OPT_V32_SLIP_REPAIR,   0 },
+        { CFG_OPT_UP_SLIP,        V90M_OPT_UP_SLIP_REPAIR,    0 },
+        { CFG_OPT_V90_SLIP,       V90M_OPT_V90_SLIP_REPAIR,   0 },
+        { CFG_OPT_RETRAIN_CLEAN,  V90M_OPT_RETRAIN_CLEAN,     0 },
+        { CFG_OPT_V92_RATE_UP,    V90M_OPT_V92_RATE_UP,       0 },
+        { CFG_OPT_CLICK_RENEG,    V90M_OPT_CLICK_RENEG,       0 },
+        { CFG_OPT_QC,             0,                          V90M_OPT_NO_QC },
+        { CFG_OPT_V34_3429,       0,                          V90M_OPT_V34_NO_3429 },
+        { CFG_OPT_X2_RETRAIN,     V90M_OPT_X2_SERVER_RETRAIN, 0 },
+        { CFG_OPT_X2_ALAW,        V90M_OPT_X2_ALAW,           0 },
+        { CFG_OPT_X2_UP31200,     V90M_OPT_X2_UP31200,        0 },
+        { CFG_OPT_K56_V1,         V90M_OPT_K56_V1,            0 },
+        { CFG_OPT_K56_V2_ONLY,    V90M_OPT_K56_V2_ONLY,       0 },
+        { CFG_OPT_K56_REAL,       V90M_OPT_K56_REAL,          0 },
+        { CFG_OPT_K56_ALAW,       V90M_OPT_K56_ALAW,          0 },
+        { CFG_OPT_V23_HALF,       V90M_OPT_V23_HALF,          0 },
+        { CFG_OPT_V23_CALLER_FWD, V90M_OPT_V23_CALLER_FWD,    0 },
+        { CFG_OPT_HST_ADAPT,      V90M_OPT_HST_ADAPT,         0 },
+        { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL,    0 },
+        { CFG_OPT_HST_FWD_FULL,   V90M_OPT_HST_FWD_FULL,      0 },
+    };
+    uint32_t o = 0;
+    size_t i;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) o |= CFG_ON(c, t[i].opt) ? t[i].on : t[i].off;
+    return o;
+}
+
 /* the library's modulation bits as the status page's */
 uint32_t srv_offered_of(unsigned m)
 {
@@ -532,7 +576,8 @@ uint32_t srv_offered_of(unsigned m)
         { V90M_MOD_V32BIS, 1u << ST_MOD_V32BIS }, { V90M_MOD_V22, (1u << ST_MOD_V22BIS) | (1u << ST_MOD_V22) },
         { V90M_MOD_BELL212A, 1u << ST_MOD_BELL212A }, { V90M_MOD_V21, 1u << ST_MOD_V21 },
         { V90M_MOD_BELL103, 1u << ST_MOD_BELL103 }, { V90M_MOD_V23, 1u << ST_MOD_V23 },
-        { V90M_MOD_HST, 1u << ST_MOD_HST }
+        { V90M_MOD_HST, 1u << ST_MOD_HST }, { V90M_MOD_VFC, 1u << ST_MOD_VFC },
+        { V90M_MOD_V32TERBO, 1u << ST_MOD_V32TERBO }
     };
     uint32_t o = 0;
     size_t i;
@@ -582,7 +627,7 @@ static void call_start(srv_t *s)
 {
     dce_cfg_t d;
     const cfg_t *c = &s->cfg;
-    int bbs, svc, acts, enc, webtv_tf, other; char board[BBS_NUMBER_LEN + 1];
+    int bbs, svc, acts, enc, webtv_tf, other, hst; char board[BBS_NUMBER_LEN + 1];
     s->link = SATURN_NONE;
     s->neg_offered = 0;                 /* until a modem runs for this call */
     s->call_start = s->clock; s->call_s = 0; s->ppp_up_once = 0; s->ppp_from_s = 0;
@@ -629,6 +674,13 @@ static void call_start(srv_t *s)
     if ((c->modulations & CFG_MOD_V90) && c->v92 && c->v42 && full_options(c, bbs)) d.modulations |= V90M_MOD_V92;
     if (c->modulations & CFG_MOD_V34) d.modulations |= V90M_MOD_V34;
     if (c->modulations & CFG_MOD_V32BIS) d.modulations |= V90M_MOD_V32BIS;
+    /* V.FC (Rockwell's V.Fast Class) and V.32terbo (V.32bis's 16800 and
+     * 19200; the library takes it only with V.32bis): experimental, off
+     * unless the owner turned them on, both roles (the originate mask below
+     * keeps them); not on a console port, which runs a fixed set */
+    if (CFG_ON(c, CFG_OPT_VFC) && full_options(c, bbs)) d.modulations |= V90M_MOD_VFC;
+    if (CFG_ON(c, CFG_OPT_TERBO) && (c->modulations & CFG_MOD_V32BIS) && full_options(c, bbs))
+        d.modulations |= V90M_MOD_V32TERBO;
     /* 1200 bit/s: V.22 and, behind a 2225 Hz answer tone, Bell 212A (the
      * library offers 212A only with V.22) */
     if (c->modulations & (CFG_MOD_V22BIS | CFG_MOD_V22)) {
@@ -638,17 +690,32 @@ static void call_start(srv_t *s)
     /* 300 bit/s: V.21, and Bell 103 for a caller that turns out to be one */
     if (c->modulations & CFG_MOD_V21) d.modulations |= V90M_MOD_V21;
     if (c->bell103) d.modulations |= V90M_MOD_BELL103;
-    /* V.23 (1200 / 75, we send the 1200), and HST (answering only): each
-     * off unless the owner turned it on. HST runs on MNP error control, so
-     * MNP is on for a call that offers it (config: hst needs v42) */
+    /* V.23 (1200 / 75, we send the 1200 unless v23_caller_fwd), and HST:
+     * each off unless the owner turned it on. HST runs on MNP error
+     * control, so MNP is on for a call that offers it (config: hst needs
+     * v42) */
     if (c->v23) d.modulations |= V90M_MOD_V23;
-    if (c->hst && !s->originate) d.modulations |= V90M_MOD_HST;
-    if (c->v42 && (c->mnp || (c->hst && !s->originate))) d.v42.mnp.enable = 1;
+    /* HST two ways: a caller with no V.8 that sends HST's back channel, and
+     * a Courier as it calls a Courier, V.22bis at 2400 then a USR "HST" set
+     * in its V.42 XID (V90M_OPT_HST_XID; a caller without the set gets LAPM
+     * as before). Calling (libv90modem 0.9.0) only as a Courier calls a
+     * Courier, through the XID of a V.22bis call: with V.22 offered (else
+     * the modem refuses it) */
+    hst = c->hst && c->v42 && (!s->originate || (d.modulations & V90M_MOD_V22));
+    if (hst) d.modulations |= V90M_MOD_HST;
+    if (hst && !s->originate) d.options |= V90M_OPT_HST_XID;
+    if (c->v42 && (c->mnp || hst)) d.v42.mnp.enable = 1;
+    /* the further switches: the line repairs and the rest (srv_lib_options) */
+    d.options |= srv_lib_options(c);
+    /* V.8 off (answering): a plain answer tone, the caller starts as
+     * without V.8 (V90M_OPT_NO_V8) */
+    if (!c->v8 && !s->originate) d.options |= V90M_OPT_NO_V8;
     /* x2 (U.S. Robotics' 56k of 1997) and K56flex (the 1996 56k, experimental):
      * each offered alongside V.34 when the owner turned it on for this line.
      * The library needs V.34 with either (without it V90M_ENOTSUP), offers
-     * neither on an A-law line, and never in the calling role (both are
-     * answering only). Either may be on for both ports, but only one heavy
+     * neither on an A-law line (unless x2_alaw or k56_alaw), and never in
+     * the calling role (both are answering only). Either may be on for
+     * both ports, but only one heavy
      * call runs at a time: two heavy data-mode calls do not fit the CPU, so a
      * line offers x2 or K56flex only while the shared slot is free, and holds
      * it for this call. Only one modulation can connect per call, so a call
@@ -670,13 +737,14 @@ static void call_start(srv_t *s)
     if (s->originate) {
         /* what the calling side can do so far */
         d.originate = 1;
-        d.modulations &= V90M_MOD_V34 | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21;
+        d.modulations &= V90M_MOD_V34 | V90M_MOD_VFC | V90M_MOD_V32BIS | V90M_MOD_V32TERBO | V90M_MOD_V22 | V90M_MOD_V21
+                         | V90M_MOD_HST;
     }
     if (webtv_tf) d.modulations &= ~(V90M_MOD_V90 | V90M_MOD_V92);      /* (x2 and K56flex: not offered above) */
     /* a WebTV box's modem asks V.34 for more than its own line probe
      * projected and then fails error control: our transmit kept to the
      * box's projection (libv90modem's V.34 transmit cap; answering only) */
-    if (s->webtv) d.modulations |= V90M_OPT_V34_TX_CAP;
+    if (s->webtv) d.options |= V90M_OPT_V34_TX_CAP;
     if (!c->v42) { d.v42.detect = 1; d.v42.fallback = 1; d.v42.t400_ms = 1; }  /* straight to start-stop */
     if (acts) {
         /* ACTS's terms: up to 9600 bit/s and on (V.32bis here; no V.34 or
@@ -759,6 +827,20 @@ static void call_start(srv_t *s)
         s->link = SRV_LINK_MENU;
         d.raw_rx = raw_from_caller; d.raw_ec = 1; d.ppp_detect = 1;
     }
+    /* what the modem refuses (V90M_ENOTSUP) once the call took some of the
+     * owner's away (ACTS, a WebTV number): V.32terbo without V.32bis, and
+     * HST calling without V.22 or MNP */
+    if (!(d.modulations & V90M_MOD_V32BIS)) d.modulations &= ~V90M_MOD_V32TERBO;
+    if (d.originate && (!(d.modulations & V90M_MOD_V22) || !d.v42.mnp.enable)) d.modulations &= ~V90M_MOD_HST;
+    /* what the modem refuses (V90M_ENOTSUP) once the call took some of the
+     * owner's away (ACTS): V.32terbo without V.32bis, and HST calling
+     * without V.22 or MNP */
+    if (!(d.modulations & V90M_MOD_V32BIS)) d.modulations &= ~V90M_MOD_V32TERBO;
+    if (d.originate && (!(d.modulations & V90M_MOD_V22) || !d.v42.mnp.enable)) d.modulations &= ~V90M_MOD_HST;
+    /* V.8 off needs a modulation that answers without it: what the call
+     * kept of the owner's (ACTS, a WebTV number) may have none left */
+    if (!(d.modulations & (V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21 | V90M_MOD_BELL103 | V90M_MOD_V23 | V90M_MOD_HST)))
+        d.options &= ~V90M_OPT_NO_V8;
     dce_init(&s->dce, &d);
     s->neg_offered = srv_offered_of(d.modulations);
     dce_get_status(&s->dce, &s->ds);
@@ -781,6 +863,7 @@ st_mod_t srv_mod_of(int m)
     case V90M_CONN_BELL212A: return ST_MOD_BELL212A;
     case V90M_CONN_V23: return ST_MOD_V23;
     case V90M_CONN_HST: return ST_MOD_HST;
+    case V90M_CONN_VFC: return ST_MOD_VFC;
     default: return ST_MOD_NONE;
     }
 }

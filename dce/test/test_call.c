@@ -428,6 +428,7 @@ static void test_detect_watch(void)
     CHECK(run_until(p_cr_seen, 40000) > 0);
     CHECK_EQ_I(raw_up[0], '\r');                     /* a terminal's start: the owner's */
     CHECK_EQ_I(status()->raw, 1);
+    CHECK_EQ_I(dce_octet_mode(&D), 1);              /* what srv_in_ppp, and the menu's log of the switch, read */
     caller_to_ppp(&C);
     t = run_until(p_ip_up, 60000);
     printf("    CR, then PPP: IP up %.2f s later; %d octets reached raw_rx\n", t / 1000.0, (int)raw_up_n);
@@ -435,6 +436,7 @@ static void test_detect_watch(void)
     CHECK_EQ_I(status()->raw, 0);
     CHECK_EQ_I(status()->authenticated, 1);
     CHECK(raw_up_n <= 5);                           /* the CR and at most the frame's start */
+    CHECK_EQ_I(dce_octet_mode(&D), 0);
     dce_hangup(&D);
     CHECK(run_until(p_ended, 10000) >= 0);
 

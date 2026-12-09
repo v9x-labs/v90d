@@ -54,6 +54,10 @@
 #include "v90modem.h"
 #include "ppp.h"
 
+/* the modem's decision records kept until dce_take_decision (the library
+ * keeps four; a host that reads them once a block never loses one) */
+#define DCE_DEC_RING 16
+
 typedef enum {
     DCE_TRAINING = 0,
     DCE_NEGOTIATING,
@@ -86,6 +90,10 @@ typedef struct {
     /* modem */
     int      tx_level;         /* transmit RMS, 16-bit sample units */
     unsigned modulations;      /* what we offer: V90M_MOD_* */
+    uint32_t options;          /* every V90M_OPT_* (v90m_cfg.options); 0 = none. modulations
+                                  carries V90M_MOD_* only: there the same values are other
+                                  modulations (0x0002 V.22, 0x0400 HST). dce_init adds
+                                  V90M_OPT_NEG_EVENTS and V90M_OPT_DECISION_EVENTS */
     int      alaw;             /* G.711 law of the codec: 0 = mu-law, 1 = A-law */
     int      echo_delay;       /* V.90: samples until the echo of a codeword we send
                                   starts to come back (line driver buffering);
@@ -252,6 +260,10 @@ typedef struct dce {
     int         bitrate, rx_bitrate;   /* transmit, receive */
     dce_neg_t   neg;           /* the events only: the rest is read when asked */
     int         neg_changed;   /* V90M_EV_NEGOTIATION since the last line */
+    v90m_decision dec[DCE_DEC_RING];   /* the modem's decisions, until dce_take_decision */
+    unsigned    dec_head, dec_n;
+    unsigned    dec_lost;      /* dropped from a full ring, oldest first; the owner clears it */
+    int         dec_pending;   /* V90M_EV_DECISION since the last sample */
     uint32_t    peer_ip;
     uint32_t    ip_ms;         /* call_ms when PPP's IP was first seen up; 0 = not yet */
     unsigned    stops;         /* stops finished in this call */
@@ -283,6 +295,16 @@ void dce_cfg_default(dce_cfg_t *cfg);
 /* How many data stops have ended in this call (0 = none), and the last
  * one in *k (zeroed, since_ip_ms -1, while there is none). */
 unsigned dce_last_stop(const dce_t *d, dce_stop_t *k);
+
+/* The modem's decisions about the line (libv90modem's link supervisor: a
+ * renegotiation, a retrain, a slip mended, a rate up or down, giving up,
+ * or not to), oldest first: 1 and the record in *r, or 0 when none is
+ * waiting. Each is taken from the modem at its V90M_EV_DECISION and kept
+ * until read; DCE_DEC_RING of them, then the oldest goes and dec_lost
+ * counts it (the owner sets it back to 0 once it has said so). */
+int dce_take_decision(dce_t *d, v90m_decision *r);
+/* keep a record in that ring (dce.c, and the tests) */
+void dce_note_decision(dce_t *d, const v90m_decision *r);
 
 /* Start a call: the line has just been answered. cfg is copied; what
  * cfg->ppp points to (strings, user table, callbacks) must stay valid. */
@@ -331,6 +353,8 @@ int dce_start_ppp(dce_t *d);
  * once. Off while the caller's octets are for something else whose data
  * may hold those octets (a file sent to a board), on again after. */
 void dce_ppp_watch(dce_t *d, int on);
+/* 1 while an online call carries octets (the menu, a board), 0 once it is PPP's */
+int dce_octet_mode(const dce_t *d);
 /* End the call from our side, in order: PPP Terminate, LAPM release, then
  * DCE_ENDED with DCE_END_LOCAL. Takes effect in the following ticks. */
 void dce_hangup(dce_t *d);
