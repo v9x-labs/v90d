@@ -16,7 +16,9 @@ static const char *const sec_names[S_COUNT] = { "network", "ppp", "modem", "line
 enum {
     K_LAN, K_ADDRESS, K_NETMASK, K_GATEWAY, K_PPP_LOCAL, K_PPP_PEER, K_DNS1, K_DNS2, K_NAT,
     K_AUTH, K_MRU, K_ECHO, K_USER,
-    K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8, K_RINGS, K_LAW,
+    K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8,
+    K_OPT, K_OPT_LAST = K_OPT + CFG_OPT_COUNT - 1,     /* the further switches, CFG_OPT_* */
+    K_RINGS, K_LAW,
     K_NUMBER, K_TONES, K_BUSY, K_DROP, K_SESSION, K_IDLE, K_SERVICE, K_DCNOW, K_DCLAN, K_DCUPNP, K_DCIWANGO, K_SATMATCH,
     K_LISTEN, K_PORT, K_ADMINPW,
     K_LEVEL,
@@ -25,12 +27,22 @@ enum {
     K_DO_RAW, K_DO_RFC2217,         /* [dialout] */
     K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA,   /* [radius] */
     /* port 2: the keys of [modem] and [line] again, in the same order */
-    K2_MODS, K2_MAXDOWN, K2_MAXUP, K2_TXLEVEL, K2_V42, K2_V42BIS, K2_V92, K2_X2, K2_K56, K2_BELL103, K2_BELL212A, K2_V23, K2_MNP, K2_HST, K2_V8, K2_RINGS, K2_LAW,
+    K2_MODS, K2_MAXDOWN, K2_MAXUP, K2_TXLEVEL, K2_V42, K2_V42BIS, K2_V92, K2_X2, K2_K56, K2_BELL103, K2_BELL212A, K2_V23, K2_MNP, K2_HST, K2_V8,
+    K2_OPT, K2_OPT_LAST = K2_OPT + CFG_OPT_COUNT - 1,
+    K2_RINGS, K2_LAW,
     K2_NUMBER, K2_TONES, K2_BUSY, K2_DROP, K2_SESSION, K2_IDLE, K2_SERVICE, K2_DCNOW, K2_DCLAN, K2_DCUPNP, K2_DCIWANGO, K2_SATMATCH,
     K_COUNT
 };
 #define K2_OFF (K2_MODS - K_MODS)
-static const struct { int sec; const char *name; } keydefs[K_COUNT] = {
+/* the further switches' keys in CFG_OPT_* order, for [modem] and [modem2] */
+#define OPT_KEYS(s) \
+    { s, "vfc" }, { s, "terbo" }, { s, "echo_search" }, { s, "v32_slip" }, { s, "up_slip" }, { s, "v90_slip" }, \
+    { s, "retrain_clean" }, { s, "v92_rate_up" }, { s, "click_reneg" }, { s, "quick_connect" }, { s, "v34_3429" }, \
+    { s, "x2_retrain" }, { s, "x2_alaw" }, { s, "x2_up31200" }, { s, "k56_v1" }, { s, "k56_v2_only" }, \
+    { s, "k56_real" }, { s, "k56_alaw" }, { s, "v23_half" }, { s, "v23_caller_fwd" }, \
+    { s, "hst_adapt" }, { s, "hst_full_level" }, { s, "hst_fwd_full" }
+typedef struct { int sec; const char *name; } keydef_t;
+static const keydef_t keydefs[K_COUNT] = {
     { S_NETWORK, "lan" }, { S_NETWORK, "address" }, { S_NETWORK, "netmask" }, { S_NETWORK, "gateway" },
     { S_NETWORK, "ppp_local" }, { S_NETWORK, "ppp_peer" },
     { S_NETWORK, "dns1" }, { S_NETWORK, "dns2" }, { S_NETWORK, "nat" },
@@ -38,6 +50,7 @@ static const struct { int sec; const char *name; } keydefs[K_COUNT] = {
     { S_MODEM, "modulations" }, { S_MODEM, "max_downstream" }, { S_MODEM, "max_upstream" },
     { S_MODEM, "tx_level" }, { S_MODEM, "v42" }, { S_MODEM, "v42bis" }, { S_MODEM, "v92" }, { S_MODEM, "x2" }, { S_MODEM, "k56" },
     { S_MODEM, "bell103" }, { S_MODEM, "bell212a" }, { S_MODEM, "v23" }, { S_MODEM, "mnp" }, { S_MODEM, "hst" }, { S_MODEM, "v8" },
+    OPT_KEYS(S_MODEM),
     { S_MODEM, "rings" }, { S_MODEM, "law" },
     { S_LINE, "number" }, { S_LINE, "tones" }, { S_LINE, "busy_chance" },
     { S_LINE, "drop_mean" }, { S_LINE, "session_limit" }, { S_LINE, "idle_timeout" },
@@ -52,6 +65,7 @@ static const struct { int sec; const char *name; } keydefs[K_COUNT] = {
     { S_MODEM2, "modulations" }, { S_MODEM2, "max_downstream" }, { S_MODEM2, "max_upstream" },
     { S_MODEM2, "tx_level" }, { S_MODEM2, "v42" }, { S_MODEM2, "v42bis" }, { S_MODEM2, "v92" }, { S_MODEM2, "x2" }, { S_MODEM2, "k56" },
     { S_MODEM2, "bell103" }, { S_MODEM2, "bell212a" }, { S_MODEM2, "v23" }, { S_MODEM2, "mnp" }, { S_MODEM2, "hst" }, { S_MODEM2, "v8" },
+    OPT_KEYS(S_MODEM2),
     { S_MODEM2, "rings" }, { S_MODEM2, "law" },
     { S_LINE2, "number" }, { S_LINE2, "tones" }, { S_LINE2, "busy_chance" },
     { S_LINE2, "drop_mean" }, { S_LINE2, "session_limit" }, { S_LINE2, "idle_timeout" },
@@ -85,7 +99,7 @@ static void port_take(cfg_port_t *p, const cfg_t *c)
     p->ppp_peer = c->ppp_peer;
     p->modulations = c->modulations; p->max_down = c->max_down; p->max_up = c->max_up;
     p->tx_level = c->tx_level; p->v42 = c->v42; p->v42bis = c->v42bis; p->v92 = c->v92; p->x2 = c->x2; p->k56 = c->k56;
-    p->bell103 = c->bell103; p->bell212a = c->bell212a; p->v23 = c->v23; p->mnp = c->mnp; p->hst = c->hst; p->v8 = c->v8;
+    p->bell103 = c->bell103; p->bell212a = c->bell212a; p->v23 = c->v23; p->mnp = c->mnp; p->hst = c->hst; p->v8 = c->v8; p->opts = c->opts;
     p->rings = c->rings; p->law = c->law;
     memcpy(p->line_number, c->line_number, sizeof p->line_number);
     p->line_tones = c->line_tones; p->busy_chance = c->busy_chance; p->drop_mean_min = c->drop_mean_min;
@@ -98,13 +112,21 @@ static void port_give(const cfg_port_t *p, cfg_t *c)
     c->ppp_peer = p->ppp_peer;
     c->modulations = p->modulations; c->max_down = p->max_down; c->max_up = p->max_up;
     c->tx_level = p->tx_level; c->v42 = p->v42; c->v42bis = p->v42bis; c->v92 = p->v92; c->x2 = p->x2; c->k56 = p->k56;
-    c->bell103 = p->bell103; c->bell212a = p->bell212a; c->v23 = p->v23; c->mnp = p->mnp; c->hst = p->hst; c->v8 = p->v8;
+    c->bell103 = p->bell103; c->bell212a = p->bell212a; c->v23 = p->v23; c->mnp = p->mnp; c->hst = p->hst; c->v8 = p->v8; c->opts = p->opts;
     c->rings = p->rings; c->law = p->law;
     memcpy(c->line_number, p->line_number, sizeof c->line_number);
     c->line_tones = p->line_tones; c->busy_chance = p->busy_chance; c->drop_mean_min = p->drop_mean_min;
     c->session_limit_min = p->session_limit_min; c->idle_timeout_min = p->idle_timeout_min;
     c->service = p->service; c->dc_now = p->dc_now; c->dc_lan = p->dc_lan; c->dc_upnp = p->dc_upnp; c->dc_iwango = p->dc_iwango; c->sat_match = p->sat_match;
 }
+
+const char *cfg_opt_key(int i)
+{
+    return i >= 0 && i < CFG_OPT_COUNT ? keydefs[K_OPT + i].name : NULL;
+}
+/* every switch's key is in the table, and its bit fits cfg_t.opts */
+typedef char opt_keys_whole[(sizeof (keydef_t[]){ OPT_KEYS(0) } / sizeof (keydef_t) == CFG_OPT_COUNT
+                             && CFG_OPT_COUNT <= 32) ? 1 : -1];
 
 void cfg_for_port(const cfg_t *c, int port, cfg_t *out)
 {
@@ -146,6 +168,7 @@ void cfg_default(cfg_t *c)
     c->bell103       = 1;
     c->bell212a      = 1;
     c->v8            = 1;
+    c->opts          = CFG_OPT_DEFAULTS;
     c->rings         = 1;
     c->law           = CFG_LAW_ULAW;
     c->line_tones    = CFG_TONES_US;    /* number "" = any; no busy, no drops */
@@ -328,6 +351,7 @@ static int validate_port(const cfg_t *c, int o, char *msg, int *k1)
     *k1 = K_MNP + o;       if (en(msg, K_MNP + o, c->mnp, 2)) return -1;
     *k1 = K_HST + o;       if (en(msg, K_HST + o, c->hst, 2)) return -1;
     *k1 = K_V8 + o;        if (en(msg, K_V8 + o, c->v8, 2)) return -1;
+    *k1 = K_OPT + o;       if (c->opts & ~CFG_OPT_ALL) return kerr(msg, K_OPT + o, "unknown switch bits");
     *k1 = K_RINGS + o;     if (rng(msg, K_RINGS + o, c->rings, 1, 10)) return -1;
     *k1 = K_LAW + o;       if (en(msg, K_LAW + o, c->law, 2)) return -1;
     *k1 = K_NUMBER + o;
@@ -385,6 +409,27 @@ static int modem_rules(const cfg_t *c, int o, char *msg, int *k1, int *k2)
     if (!c->v8 && !(c->modulations & (CFG_MOD_V32BIS | CFG_MOD_V22BIS | CFG_MOD_V22 | CFG_MOD_V21)) && !c->bell103 && !c->v23 && !c->hst) {
         *k1 = K_V8 + o; *k2 = K_MODS + o;
         snprintf(msg, MSG_MAX, "[%s] v8 = off needs a modulation that answers without it (v32bis, v22bis, v22, v21, bell103, v23 or hst)", sec);
+        return -1;
+    }
+    /* V.32terbo is V.32bis with two more rates: the modem takes it only
+     * with V.32bis */
+    if (CFG_ON(c, CFG_OPT_TERBO) && !(c->modulations & CFG_MOD_V32BIS)) {
+        *k1 = K_OPT + CFG_OPT_TERBO + o; *k2 = K_MODS + o;
+        snprintf(msg, MSG_MAX, "[%s] terbo = on needs v32bis in modulations", sec);
+        return -1;
+    }
+    /* with version 2 alone offered, as 0.7.1 did, a version 1 client is
+     * never acknowledged */
+    if (CFG_ON(c, CFG_OPT_K56_V1) && CFG_ON(c, CFG_OPT_K56_V2_ONLY)) {
+        *k1 = K_OPT + CFG_OPT_K56_V1 + o; *k2 = K_OPT + CFG_OPT_K56_V2_ONLY + o;
+        snprintf(msg, MSG_MAX, "[%s] k56_v1 = on does nothing with k56_v2_only = on (set one of them off)", sec);
+        return -1;
+    }
+    /* x2's and K56flex's V.34 upstream starts at 2400: the modem refuses a
+     * lower ceiling with either on offer */
+    if ((c->x2 || c->k56) && c->max_up < 2400) {
+        *k1 = K_MAXUP + o; *k2 = c->x2 ? K_X2 + o : K_K56 + o;
+        snprintf(msg, MSG_MAX, "[%s] max_upstream under 2400 with %s = on (its upstream starts at 2400)", sec, c->x2 ? "x2" : "k56");
         return -1;
     }
     return 0;
@@ -885,6 +930,11 @@ static int set_ip(uint32_t *field, int k, const char *v, int none_ok, char *msg)
 static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *v, char *msg)
 {
     if (k >= K2_MODS) return set_value(&px->two, px, k - K2_OFF, k, line, v, msg);
+    if (k >= K_OPT && k <= K_OPT_LAST) {
+        int on = 0, r = set_enum(&on, mk, v, n_onoff, 2, l_onoff, msg);
+        if (r == 0) c->opts = on ? c->opts | CFG_OPT(k - K_OPT) : c->opts & ~CFG_OPT(k - K_OPT);
+        return r;
+    }
     switch (k) {
     case K_PPP_PEER2: return set_ip(&px->two.ppp_peer, mk, v, 0, msg);
     case K_LAN:       return set_enum(&c->lan_dhcp, mk, v, n_lan, 2, l_lan, msg);
@@ -1198,6 +1248,7 @@ static void w_port(sbuf_t *s, const cfg_t *c, int o)
     w_str(s, K_V8 + o, nm(n_onoff, 2, c->v8));
     w_int(s, K_RINGS + o, c->rings);
     w_str(s, K_LAW + o, nm(n_law, 2, c->law));
+    for (i = 0; i < CFG_OPT_COUNT; i++) w_str(s, K_OPT + i + o, nm(n_onoff, 2, CFG_ON(c, i)));
 
     sb_puts(s, o ? "\n[line2]\n" : "\n[line]\n");
     w_key(s, K_NUMBER + o);

@@ -1053,6 +1053,83 @@ static void test_console_switches(void)
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
 }
 
+/* the further switches of [modem] and [modem2]: defaults, each key on and
+ * off, per port, the write-back, and the rules between them */
+static void test_options(void)
+{
+    static char text[CFG_TEXT_MAX], src[256];
+    cfg_t c, d, v;
+    int i;
+
+    cfg_default(&c);
+    CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS);
+    CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS);
+    CHECK(CFG_ON(&c, CFG_OPT_ECHO_SEARCH) && CFG_ON(&c, CFG_OPT_QC) && CFG_ON(&c, CFG_OPT_V34_3429));
+    CHECK(!CFG_ON(&c, CFG_OPT_VFC) && !CFG_ON(&c, CFG_OPT_TERBO));
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "\nlaw = ulaw\nvfc = off\nterbo = off\necho_search = on\nv32_slip = off\nup_slip = off\nv90_slip = off\n"
+                       "retrain_clean = off\nv92_rate_up = off\nclick_reneg = off\nquick_connect = on\nv34_3429 = on\n"
+                       "x2_retrain = off\nx2_alaw = off\nx2_up31200 = off\nk56_v1 = off\nk56_v2_only = off\nk56_real = off\n"
+                       "k56_alaw = off\nv23_half = off\nv23_caller_fwd = off\nhst_adapt = off\nhst_full_level = off\n"
+                       "hst_fwd_full = off\n") != NULL);
+    CHECK_EQ_S(cfg_opt_key(0), "vfc");
+    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "hst_fwd_full");
+    CHECK(cfg_opt_key(-1) == NULL && cfg_opt_key(CFG_OPT_COUNT) == NULL);
+
+    /* each key turns its own bit, and only it, from the default either way */
+    for (i = 0; i < CFG_OPT_COUNT; i++) {
+        int on = !((CFG_OPT_DEFAULTS >> i) & 1u);
+        const char *k = cfg_opt_key(i);
+        /* terbo needs v32bis, which the defaults have */
+        snprintf(src, sizeof src, "[modem2]\n%s = %s\n", k, on ? "on" : "off");
+        if (parse(&c, src) != CFG_OK) { printf("    %s: %s\n", k, err); CHECK(0); continue; }
+        CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS);
+        CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS ^ CFG_OPT(i));
+        cfg_for_port(&c, 1, &v);
+        CHECK_EQ_I(CFG_ON(&v, i), on);
+        CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+        CHECK_EQ_I(parse(&d, text), CFG_OK);
+        CHECK(memcmp(&c, &d, sizeof c) == 0);
+        snprintf(src, sizeof src, "[modem]\n%s = %s\n", k, on ? "on" : "off");
+        CHECK_EQ_I(parse(&c, src), CFG_OK);
+        CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS ^ CFG_OPT(i));
+        CHECK_EQ_I(c.port2.opts, CFG_OPT_DEFAULTS);
+    }
+    CHECK_EQ_I(parse(&c, "[modem]\nvfc = maybe\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] vfc: 'maybe' is not one of: on, off");
+    CHECK_EQ_I(parse(&c, "[modem2]\nhst_fwd_full = 1\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem2] hst_fwd_full: '1' is not one of: on, off");
+
+    /* the rules: V.32terbo rides on V.32bis */
+    CHECK_EQ_I(parse(&c, "[modem]\nmodulations = v90, v34, v22bis\nterbo = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:3: [modem] terbo = on needs v32bis in modulations");
+    CHECK_EQ_I(parse(&c, "[modem2]\nterbo = on\nmodulations = v34\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem2] terbo = on needs v32bis in modulations");
+    CHECK_EQ_I(parse(&c, "[modem]\nmodulations = v32bis\nterbo = on\nvfc = on\n"), CFG_OK);
+    CHECK_EQ_I(c.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_VFC));
+    /* K56flex version 1 is never taken with version 2 alone offered */
+    CHECK_EQ_I(parse(&c, "[modem]\nk56_v1 = on\nk56_v2_only = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] k56_v1 = on does nothing with k56_v2_only = on (set one of them off)");
+    /* x2's and K56flex's upstream starts at 2400 */
+    CHECK_EQ_I(parse(&c, "[modem]\nmax_upstream = 1200\nx2 = on\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [modem] max_upstream under 2400 with x2 = on (its upstream starts at 2400)");
+    CHECK_EQ_I(parse(&c, "[modem2]\nk56 = on\nmax_upstream = 300\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:3: [modem2] max_upstream under 2400 with k56 = on (its upstream starts at 2400)");
+    CHECK_EQ_I(parse(&c, "[modem]\nmax_upstream = 2400\nx2 = on\nk56 = on\n"), CFG_OK);
+
+    /* the struct: unknown bits refused, and the rules there too */
+    cfg_default(&c); c.opts |= CFG_OPT(CFG_OPT_COUNT);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    CHECK(strstr(err, "unknown switch bits") != NULL);
+    cfg_default(&c); c.port2.opts = 0x80000000u;
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    cfg_default(&c); c.port2.opts |= CFG_OPT(CFG_OPT_TERBO); c.port2.modulations = CFG_MOD_V34;
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    CHECK(strstr(err, "[modem2] terbo = on needs v32bis") != NULL);
+    cfg_default(&c); c.opts = CFG_OPT_ALL & ~CFG_OPT(CFG_OPT_K56_V1);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_OK);
+}
+
 static void test_service(void)
 {
     static char text[CFG_TEXT_MAX];
@@ -1353,6 +1430,7 @@ int main(void)
     test_service();
     test_services();
     test_console_switches();
+    test_options();
     test_full();
     test_errors();
     test_limits();

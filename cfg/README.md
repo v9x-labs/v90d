@@ -69,6 +69,37 @@ daemon's decision.
 | modem | `v42` | `on`, `off` | `on` |
 | modem | `v42bis` | `on`, `off` (on needs `v42 = on`) | `on` |
 | modem | `v92` | `on`, `off`: offer V.92 PCM upstream to callers whose modem asks for it (has an effect only with `v90` in `modulations` and `v42 = on`; the upstream goes above 33333 bit/s only with `max_upstream` raised, up to 48000; a caller that does not ask gets V.90) | `on` |
+| modem | `x2` | `on`, `off`: offer x2 (U.S. Robotics' 56k of 1997) to a caller whose modem does it; answering, needs `v34` in `modulations` | `off` |
+| modem | `k56` | `on`, `off`: offer K56flex (the 1996 56k) to a caller whose modem does it; answering, needs `v34` in `modulations`. Experimental | `off` |
+| modem | `bell103` | `on`, `off`: answer a Bell 103 caller (300 bit/s, no V.8) | `on` |
+| modem | `bell212a` | `on`, `off`: answer a Bell 212A caller (1200 bit/s); only with `v22` or `v22bis` in `modulations` | `on` |
+| modem | `v23` | `on`, `off`: V.23 (1200 bit/s one way, 75 the other; Minitel, Prestel). Experimental | `off` |
+| modem | `mnp` | `on`, `off`: MNP error control for a caller that asks for it; needs `v42 = on` | `off` |
+| modem | `hst` | `on`, `off`: U.S. Robotics HST (9600 and up one way, 450 or 300 back, MNP); answering, and calling when the port calls with `v22` on; needs `v42 = on`, turns MNP on for the call. Experimental | `off` |
+| modem | `v8` | `on`, `off`: answer with V.8; off is a plain answer tone, and needs a modulation that answers without V.8 (`v32bis`, `v22bis`, `v22`, `v21`, `bell103`, `v23` or `hst`) | `on` |
+| modem | `vfc` | `on`, `off`: V.FC (Rockwell's V.Fast Class, 14400 to 28800 bit/s), both roles. Experimental | `off` |
+| modem | `terbo` | `on`, `off`: V.32terbo (16800 and 19200 bit/s) on top of V.32bis, both roles; needs `v32bis` in `modulations`. Experimental | `off` |
+| modem | `echo_search` | `on`, `off`: V.34's echo search | `on` |
+| modem | `v32_slip` | `on`, `off`: V.32bis's slip watch | `off` |
+| modem | `up_slip` | `on`, `off`: the upstream's slip watch (V.34 either role; V.90's and V.92's upstream, answering) | `off` |
+| modem | `v90_slip` | `on`, `off`: V.90's and V.92's downstream slip watch (calling only) | `off` |
+| modem | `retrain_clean` | `on`, `off`: a V.34 start-up trained in noise, trained again once the line is clean | `off` |
+| modem | `v92_rate_up` | `on`, `off`: V.92's PCM upstream raised again after a drop | `off` |
+| modem | `click_reneg` | `on`, `off`: V.90's and V.92's downstream back from a click by a short renegotiation (calling only) | `off` |
+| modem | `quick_connect` | `on`, `off`: V.92 Quick Connect for a caller that asks for it | `on` |
+| modem | `v34_3429` | `on`, `off`: V.34 at 3429 baud (33600 bit/s), V.90's and V.92's V.34 upstream too | `on` |
+| modem | `x2_retrain` | `on`, `off`: with `x2`, our retrain when the upstream is lost, in place of ending the call | `off` |
+| modem | `x2_alaw` | `on`, `off`: with `x2`, offer it on an A-law line too. Experimental | `off` |
+| modem | `x2_up31200` | `on`, `off`: with `x2`, the client's upstream up to 31200 (not 28800) | `off` |
+| modem | `k56_v1` | `on`, `off`: with `k56`, accept a K56flex version 1 client (the WebTV Plus). Experimental; not with `k56_v2_only = on` | `off` |
+| modem | `k56_v2_only` | `on`, `off`: with `k56`, offer version 2 alone, as 0.7.1 did | `off` |
+| modem | `k56_real` | `on`, `off`: with `k56`, its training as real servers send it. Experimental | `off` |
+| modem | `k56_alaw` | `on`, `off`: with `k56`, offer it on an A-law line too. Experimental | `off` |
+| modem | `v23_half` | `on`, `off`: with `v23`, half duplex (1200 both ways, one end at a time) | `off` |
+| modem | `v23_caller_fwd` | `on`, `off`: with `v23`, the caller sends the 1200 and we the 75; both ends must agree | `off` |
+| modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
+| modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
+| modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600 | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -106,6 +137,53 @@ User names (1 to 63 octets) and secrets (0 to 64 octets) are bare words
 quotes the escapes are `\"`, `\\` and `\xHH` (two hex digits, not `00`), so
 any octet except NUL can be written. Names must be unique. `auth = pap` or
 `chap` needs at least one user, unless `[radius]` is on.
+
+The modem switches from `vfc` to `hst_fwd_full` are libv90modem's own
+options (`v90m_cfg.options`, and `V90M_MOD_VFC` and `V90M_MOD_V32TERBO`
+for the first two), one each; `srv/srv.c` hands each to the call as it is
+set. Their defaults are the library's. What they do:
+
+- `vfc` and `terbo` are modulations, and the Modulations row of the Modem
+  page has a box for each. With `vfc` on, every caller hears V.FC's signal
+  11 dB under our answer tone, and a V.FC caller (a USR Courier, for one)
+  starts V.FC; calling, we wait 1.44 s for an answerer's V.FC signal
+  before V.8. With `terbo` on V.32bis offers 16800 and 19200 as well; the
+  call shows as V.32terbo. The library's V.FC is verified against a
+  Courier on its makers' bench; its V.32terbo so far only in simulation
+  and against itself. Neither is tried through v90d yet.
+- `echo_search`: through a VoIP adapter a jitter buffer that grows or
+  shrinks moves our echo; with it V.34 finds where it went and keeps the
+  rate, in place of a renegotiation and a lower rate. Only V.34 chosen by
+  V.8. On unless turned off.
+- `v32_slip`, `up_slip`, `v90_slip`: a packet bearer whose clock runs apart
+  from ours drops or repeats a sample now and then (a slip). Each watch
+  mends such a step where it happens, in place of a lower rate or a
+  retrain: V.32bis's and V.32terbo's receiver, the upstream's (V.34 either
+  role, V.90's and V.92's upstream answering) and V.90's and V.92's
+  downstream (calling: a port that answers ignores it).
+- `retrain_clean`: a V.34 start-up that trained in a burst of noise leaves
+  the echo canceller with a model of that noise; with it, once the line is
+  clean for 10 s, the modem retrains, three times a call at most.
+- `v92_rate_up`: V.92's PCM upstream, dropped a step after the line got
+  worse, goes back up once the line is as good as at the start.
+- `click_reneg`: calling, V.90's and V.92's downstream lost to a click on
+  the line comes back by a short renegotiation at the same rate in place
+  of a retrain (some 1 to 5 s in place of 7 to 11 s).
+- `quick_connect`, `v34_3429`: on by default; off for a caller or a line
+  that misbehaves with them (the call then goes as 0.7.x's did).
+- `x2_*`, `k56_*`: act only with `x2 = on` or `k56 = on`, answering.
+- `v23_*`: act only with `v23 = on`, either role. V.23 has nothing to agree
+  the direction or duplex with: both ends must be set the same.
+- `hst_*`: act only with `hst = on`. From libv90modem 0.9.0 HST is sent 6
+  dB under `tx_level` and forward at 9600 at most, as a Courier on the
+  bench lost fewer of our frames that way; these turn either back up, or
+  (`hst_adapt`) let the line decide.
+
+Three rules hold between them: `terbo = on` needs `v32bis` in
+`modulations`, `k56_v1 = on` is refused with `k56_v2_only = on` (it would do
+nothing), and `max_upstream` may not be under 2400 with `x2` or `k56` on.
+Each thing the modem decides about the line (a slip mended, a rate
+raised, a retrain) is a `decision` line in the System Log.
 
 `[radius]`: with `enabled = on` every PPP login (PAP, CHAP-MD5, MS-CHAP v1
 and v2) is put to the RADIUS server first, as an Access-Request over UDP

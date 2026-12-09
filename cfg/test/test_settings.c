@@ -681,6 +681,83 @@ static void test_modem_switches(void)
     /* HST needs V.42: the config's rule refuses the pair */
     CHECK(settings_apply(&c, "v42=off&v42bis=off&mod_hst=1", 28, &out, err, sizeof err) != SETTINGS_OK);
     CHECK(has(err, "hst = on needs v42 = on"));
+
+    /* V.FC and V.32terbo: boxes of the same row, between V.34 and V.32bis */
+    p = strstr(html, "name=\"mod_v34\""); q = strstr(html, "name=\"mod_v32bis\"");
+    CHECK(p && q && strstr(p, "name=\"mod_vfc\"") < q && strstr(p, "name=\"mod_terbo\"") < q);
+    CHECK(has(html, "<input type=\"checkbox\" name=\"mod_vfc\" value=\"1\"> V.FC</label>"));
+    CHECK(has(html, "<input type=\"checkbox\" name=\"mod_terbo\" value=\"1\"> V.32terbo</label>"));
+    CHECK_EQ_I(settings_apply(&c, "mod_vfc=1&mod_terbo=1", 21, &out, err, sizeof err), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, c.opts | CFG_OPT(CFG_OPT_VFC) | CFG_OPT(CFG_OPT_TERBO));
+    CHECK_EQ_I(out.modulations, c.modulations);
+    {
+        cfg_t on = c;
+        on.opts |= CFG_OPT(CFG_OPT_VFC) | CFG_OPT(CFG_OPT_TERBO);
+        CHECK(settings_render_page(&on, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
+        CHECK(has(html, "name=\"mod_vfc\" value=\"1\" checked> V.FC</label>"));
+        CHECK(has(html, "name=\"mod_terbo\" value=\"1\" checked> V.32terbo</label>"));
+        /* the whole row posted without them: off */
+        CHECK_EQ_I(apply(&on, "mods=1&mod_v90=1&mod_v34=1&mod_v32bis=1", &out), SETTINGS_OK);
+        CHECK_EQ_I(out.opts, c.opts);
+        /* one box alone: the other kept */
+        CHECK_EQ_I(apply(&on, "mod_vfc=0", &out), SETTINGS_OK);
+        CHECK_EQ_I(out.opts, c.opts | CFG_OPT(CFG_OPT_TERBO));
+        /* V.32terbo rides on V.32bis */
+        CHECK_EQ_I(settings_apply(&on, "mod_v32bis=0", 12, &out, err, sizeof err), SETTINGS_INVALID);
+        CHECK(has(err, "terbo = on needs v32bis in modulations"));
+        CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
+    }
+
+    /* the further switches: an on / off select each, under the row's table */
+    {
+        int i, n = 0;
+        for (i = 0; i < CFG_OPT_COUNT; i++) {
+            char sel[64];
+            if (i == CFG_OPT_VFC || i == CFG_OPT_TERBO) {
+                snprintf(sel, sizeof sel, "<select name=\"%s\"", cfg_opt_key(i));
+                CHECK(!has(html, sel));
+                continue;
+            }
+            snprintf(sel, sizeof sel, "<select name=\"%s\"><option value=\"off\"%s>", cfg_opt_key(i),
+                     (CFG_OPT_DEFAULTS >> i) & 1u ? "" : " selected");
+            if (!has(html, sel)) printf("    no %s\n", sel);
+            CHECK(has(html, sel));
+            n++;
+        }
+        CHECK_EQ_I(n, CFG_OPT_COUNT - 2);
+    }
+    CHECK(has(html, "<section><h2>Line repair</h2>"));
+    CHECK(has(html, "<section><h2>V.92, V.34, x2 and K56flex</h2>"));
+    CHECK(has(html, "<section><h2>HST and V.23</h2>"));
+    CHECK_EQ_I(apply(&c, "echo_search=off&quick_connect=off&v34_3429=off&up_slip=on&v32_slip=on&v90_slip=on"
+                         "&retrain_clean=on&v92_rate_up=on&click_reneg=on", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, CFG_OPT(CFG_OPT_UP_SLIP) | CFG_OPT(CFG_OPT_V32_SLIP) | CFG_OPT(CFG_OPT_V90_SLIP)
+                         | CFG_OPT(CFG_OPT_RETRAIN_CLEAN) | CFG_OPT(CFG_OPT_V92_RATE_UP) | CFG_OPT(CFG_OPT_CLICK_RENEG));
+    CHECK_EQ_I(apply(&c, "x2_retrain=on&x2_alaw=on&x2_up31200=on&k56_v1=on&k56_real=on&k56_alaw=on"
+                         "&v23_half=on&v23_caller_fwd=on&hst_adapt=on&hst_full_level=on&hst_fwd_full=on", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_X2_RETRAIN) | CFG_OPT(CFG_OPT_X2_ALAW) | CFG_OPT(CFG_OPT_X2_UP31200)
+                         | CFG_OPT(CFG_OPT_K56_V1) | CFG_OPT(CFG_OPT_K56_REAL) | CFG_OPT(CFG_OPT_K56_ALAW)
+                         | CFG_OPT(CFG_OPT_V23_HALF) | CFG_OPT(CFG_OPT_V23_CALLER_FWD) | CFG_OPT(CFG_OPT_HST_ADAPT)
+                         | CFG_OPT(CFG_OPT_HST_FULL_LEVEL) | CFG_OPT(CFG_OPT_HST_FWD_FULL));
+    /* K56flex version 1 with version 2 alone: refused */
+    CHECK_EQ_I(settings_apply(&c, "k56_v1=on&k56_v2_only=on", 24, &out, err, sizeof err), SETTINGS_INVALID);
+    CHECK(has(err, "k56_v1 = on does nothing with k56_v2_only = on"));
+    /* each posted once at most */
+    CHECK_EQ_I(apply(&c, "echo_search=off&echo_search=on", &out), SETTINGS_BAD);
+    /* port 2's are its own */
+    CHECK_EQ_I(apply(&c, "port=2&hst_adapt=on&mod_vfc=1", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, c.opts);
+    CHECK_EQ_I(out.port2.opts, c.port2.opts | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_VFC));
+    /* the Modem page posted untouched gives the config back, switches and all */
+    c.opts = CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_V23_HALF);
+    CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
+    submit(html, body, sizeof body);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
+    CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* not on the all-in-one page of scripts, whose post leaves them be */
+    CHECK(settings_render_page(&c, SETTINGS_ALL, 0, NULL, html, sizeof html) > 0);
+    CHECK(!has(html, "name=\"echo_search\"") && !has(html, "Line repair"));
+    CHECK(has(html, "name=\"mod_terbo\" value=\"1\" checked>"));
 }
 static void test_radius_page(void)
 {
@@ -1248,6 +1325,10 @@ static void test_invalid(void)
         { "mod_v21=", "[modem] mod_v21: '' is not 0 or 1" },
         { "mods=yes", "[modem] mods: 'yes' is not 0 or 1" },
         { "admin_clear=2", "[status] admin_clear: '2' is not 0 or 1" },
+        { "mod_vfc=on", "[modem] mod_vfc: 'on' is not 0 or 1" },
+        { "mod_terbo=2", "[modem] mod_terbo: '2' is not 0 or 1" },
+        { "echo_search=1", "[modem] echo_search: '1' is not one of: on, off" },
+        { "hst_fwd_full=", "[modem] hst_fwd_full: '' is not one of: on, off" },
         /* the first problem is the one reported */
         { "rings=99&busy_chance=x", "[line] busy_chance: 'x' is not a number" },
         { "busy_chance=x&tones=uk", "[line] busy_chance: 'x' is not a number" },
