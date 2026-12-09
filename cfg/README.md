@@ -73,9 +73,9 @@ daemon's decision.
 | modem | `k56` | `on`, `off`: offer K56flex (the 1996 56k) to a caller whose modem does it; answering, needs `v34` in `modulations`. Experimental | `off` |
 | modem | `bell103` | `on`, `off`: answer a Bell 103 caller (300 bit/s, no V.8) | `on` |
 | modem | `bell212a` | `on`, `off`: answer a Bell 212A caller (1200 bit/s); only with `v22` or `v22bis` in `modulations` | `on` |
-| modem | `v23` | `on`, `off`: V.23 (1200 bit/s one way, 75 the other; Minitel, Prestel). Experimental | `off` |
+| modem | `v23` | `on`, `off`: V.23 (1200 bit/s one way, 75 the other; Minitel, Prestel). Untested against real modems | `off` |
 | modem | `mnp` | `on`, `off`: MNP error control for a caller that asks for it; needs `v42 = on` | `off` |
-| modem | `hst` | `on`, `off`: U.S. Robotics HST (9600 and up one way, 450 or 300 back, MNP); answering, and calling when the port calls with `v22` on; needs `v42 = on`, turns MNP on for the call. Experimental | `off` |
+| modem | `hst` | `on`, `off`: U.S. Robotics HST (9600 and up one way, 450 or 300 back, MNP); answering, and calling when the port calls with `v22` on; needs `v42 = on`, turns MNP on for the call | `off` |
 | modem | `v8` | `on`, `off`: answer with V.8; off is a plain answer tone, and needs a modulation that answers without V.8 (`v32bis`, `v22bis`, `v22`, `v21`, `bell103`, `v23` or `hst`) | `on` |
 | modem | `vfc` | `on`, `off`: V.FC (Rockwell's V.Fast Class, 14400 to 28800 bit/s), both roles. Experimental | `off` |
 | modem | `terbo` | `on`, `off`: V.32terbo (16800 and 19200 bit/s) on top of V.32bis, both roles; needs `v32bis` in `modulations`. Experimental | `off` |
@@ -99,7 +99,7 @@ daemon's decision.
 | modem | `v23_caller_fwd` | `on`, `off`: with `v23`, the caller sends the 1200 and we the 75; both ends must agree | `off` |
 | modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
 | modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
-| modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600 | `off` |
+| modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -174,7 +174,7 @@ set. Their defaults are the library's. What they do:
 - `x2_*`, `k56_*`: act only with `x2 = on` or `k56 = on`, answering.
 - `v23_*`: act only with `v23 = on`, either role. V.23 has nothing to agree
   the direction or duplex with: both ends must be set the same.
-- `hst_*`: act only with `hst = on`. From libv90modem 0.9.0 HST is sent 6
+- `hst_*`: act only with `hst = on`. From libv90modem 0.8.9 HST is sent 6
   dB under `tx_level` and forward at 9600 at most, as a Courier on the
   bench lost fewer of our frames that way; these turn either back up, or
   (`hst_adapt`) let the line decide.

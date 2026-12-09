@@ -87,7 +87,7 @@
  *                             way, 75 the other; Minitel, Prestel), we send
  *                             the 1200. A caller without V.8 gets it only
  *                             after the V.22 and V.21 waits (some 28 s)
- *                             unless both are off. Experimental.
+ *                             unless both are off. Untested against real modems.
  *   mnp = off                 on | off (default off): MNP error control
  *                             (V.42 Annex A) for a caller that asks for it
  *                             with an LR; needs v42 = on
@@ -95,7 +95,7 @@
  *                             (9600 and up one way, 450 or 300 back, MNP):
  *                             answering, and calling when the port calls
  *                             with v22 on. Needs v42 = on; turns MNP on for
- *                             the call. Experimental.
+ *                             the call.
  *   v8 = on                   on | off (default on): answer with V.8. Off: a
  *                             plain answer tone, so a caller starts as it
  *                             would without V.8 (a USR Courier then tries
@@ -131,7 +131,8 @@
  *   hst_adapt [off]           HST: the forward ceiling and level from how
  *                             the far end takes our frames
  *   hst_full_level [off]      HST at tx_level, not 6 dB under it
- *   hst_fwd_full [off]        HST: our forward channel up to 14400, not 9600
+ *   hst_fwd_full [off]        HST: our forward channel up to 14400, not 9600.
+ *                             Experimental.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -299,7 +300,7 @@ enum {
     CFG_OPT_V23_CALLER_FWD, /* v23_caller_fwd: V.23 with the caller sending the 1200 */
     CFG_OPT_HST_ADAPT,      /* hst_adapt: HST's forward ceiling and level from the line */
     CFG_OPT_HST_FULL_LEVEL, /* hst_full_level: HST at the transmit level, not 6 dB under */
-    CFG_OPT_HST_FWD_FULL,   /* hst_fwd_full: HST's forward channel up to 14400 */
+    CFG_OPT_HST_FWD_FULL,   /* hst_fwd_full: HST's forward channel up to 14400 (experimental) */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
@@ -402,9 +403,9 @@ typedef struct {
     int        k56;             /* 1 = offer K56flex (the 1996 56k, experimental) to callers whose modem does it (answering only, needs v34 in modulations; shares the one heavy call at a time with x2) */
     int        bell103;         /* 1 = answer Bell 103 callers (default 1) */
     int        bell212a;        /* 1 = answer Bell 212A callers (default 1; only with V.22 / V.22bis on) */
-    int        v23;             /* 1 = offer V.23 (default 0, experimental) */
+    int        v23;             /* 1 = offer V.23 (default 0; untested against real modems) */
     int        mnp;             /* 1 = MNP error control for a caller's LR (default 0; needs v42) */
-    int        hst;             /* 1 = HST (default 0, experimental; needs v42; MNP on for the call): answering, and calling when the port calls with V.22 on */
+    int        hst;             /* 1 = HST (default 0; needs v42; MNP on for the call): answering, and calling when the port calls with V.22 on */
     int        v8;              /* 1 = answer with V.8 (default 1); 0 = plain ANS: no V.34, V.90, V.92, x2 or K56flex (needs a no-V.8 modulation) */
     unsigned   opts;            /* the further switches: CFG_OPT(CFG_OPT_*) bits (default CFG_OPT_DEFAULTS) */
     int        rings;

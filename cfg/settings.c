@@ -279,7 +279,7 @@ static const opt_row_t opt_hst[] = {
     { CFG_OPT_HST_ADAPT, "HST rate and level", { "Off: fixed (the next two)",
                                                  "On: our forward rate and level follow how the far modem takes our frames" } },
     { CFG_OPT_HST_FULL_LEVEL, "HST level", { "Off: 6 dB under the transmit level", "On: at the transmit level" } },
-    { CFG_OPT_HST_FWD_FULL, "HST forward rate", { "Off: 9600 at most when we send forward", "On: up to 14400" } },
+    { CFG_OPT_HST_FWD_FULL, "HST forward rate", { "Off: 9600 at most when we send forward", "On: up to 14400 (experimental)" } },
     { CFG_OPT_V23_HALF, "V.23 half duplex", { "Off: 1200 one way and 75 the other at once",
                                               "On: 1200 both ways, one at a time" } },
     { CFG_OPT_V23_CALLER_FWD, "V.23 direction", { "Off: the box sends the 1200 (Minitel, Prestel)",
@@ -537,7 +537,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
             else in_check(&b, -o, own_switch(c, -o), t_own[-o]);
         }
     }
-    row_close(&b, "V.92 rides on V.90, V.32terbo on V.32bis, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.FC, V.32terbo, V.23 and HST are experimental");
+    row_close(&b, "V.92 rides on V.90, V.32terbo on V.32bis, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.FC and V.32terbo are experimental; V.23 is untested against real modems");
     in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s, 300 to 56000");
     in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, 300 to 48000");
     in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0, -30 to -6");
@@ -554,7 +554,8 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " \"require data encryption\", for one) gets MPPE; any other is served in the clear. Either login"
                 " offers MS-CHAP, which encryption needs (MS-CHAPv2; v1 to Windows 98, which needs it), and a"
                 " caller that cannot do it gets CHAP or PAP as before. Bell 103 and Bell 212A answer the"
-                " old US modems; V.FC, V.32terbo, V.23 and HST are experimental and off unless turned on (a caller without V.8"
+                " old US modems. V.FC, V.32terbo, V.23 and HST are off unless turned on; V.FC and V.32terbo are"
+                " experimental, and V.23 is untested against real modems (a caller without V.8"
                 " reaches V.23 only after the V.22 and V.21 waits, some 28 seconds, unless both are off)."
                 " With V.FC on, every caller hears V.FC's signal under the answer tone, 11 dB down; a"
                 " Courier that hears it starts V.FC (14400 to 28800). V.32terbo adds 16800 and 19200 to V.32bis."
@@ -579,8 +580,8 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     opt_section(&b, c, "HST and V.23", opt_hst, (int)(sizeof opt_hst / sizeof opt_hst[0]),
                 "<p>These act only on a port that offers HST or V.23. HST is sent 6 dB under the"
                 " transmit level and forward at 9600 at most unless turned up here: a USR Courier on the"
-                " bench lost fewer frames that way. V.23 has no way to agree its direction: both ends"
-                " must be set the same.</p></section>\n");
+                " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
+                " agree its direction: both ends must be set the same.</p></section>\n");
     }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
