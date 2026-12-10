@@ -13,9 +13,6 @@
  *   GET /bbs          the bulletin boards, with p= and q= (status.h)
  *   GET /calls, /log  the call history; the logs (by address only while no
  *                     password is set)
- *   GET /calls/log, /calls/log.txt, /calls/log.json with port=N&call=M
- *                     one call's log as a page (with its start-up picture,
- *                     drawn by /ui.js), as text, as JSON; 404 for none
  *   GET /calls/spec?port=N&call=M  that call's start-up picture, the file
  *                     the daemon keeps (srv/callspec.h), as
  *                     application/octet-stream: 400 without a port 1..3

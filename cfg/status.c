@@ -330,7 +330,7 @@ static void put_call(sbuf_t *b, const st_call_t *c, int port)
         sb_puts(b, "</td><td>");
         if (c->neg.valid) {
             sb_puts(b, "<a href=\"/calls/log?port="); sb_u64(b, (uint64_t)port);
-            sb_puts(b, "&amp;call="); sb_u64(b, c->number); sb_puts(b, "\">Log</a>");
+            sb_puts(b, "&amp;call="); sb_u64(b, c->number); sb_puts(b, "\" data-pop>Log</a>");
         } else sb_putc(b, '-');
     }
     sb_puts(b, "</td></tr>\n");
@@ -454,8 +454,24 @@ int status_render_bbs(status_bbs_rows rows, void *ctx, const char *query, size_t
 }
 
 /* The head of the page of calls: read again by the browser only without
- * script (with it, /ui.js does that) */
-#define CALLS_HEAD "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>\n"
+ * script (with it, /ui.js does that, and waits while a call's log is open),
+ * and the style of the window that log opens in. */
+#define CALLS_HEAD \
+    "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>\n" \
+    "<style>" \
+    ".ov{position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;padding:5vh 16px;" \
+    "background:rgba(10,14,22,.6);overflow:auto}" \
+    ".pop{max-width:760px;margin:0 auto;background:var(--pn);border:1px solid var(--ln);" \
+    "border-radius:2px;box-shadow:0 12px 40px rgba(0,0,0,.4);overflow:hidden}" \
+    ".pop textarea{display:block;width:100%;height:60vh;padding:12px 14px;border:0;resize:vertical;" \
+    "background:var(--pn);color:var(--fg);font:13px/1.5 ui-monospace,monospace;white-space:pre}" \
+    ".pop p{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:0;" \
+    "padding:12px 14px;border-top:1px solid var(--ln)}" \
+    ".pop p span{margin-right:auto;color:var(--mu)}" \
+    ".pop input[type=button]{padding:9px 26px;font-weight:700;letter-spacing:.08em;" \
+    "text-transform:uppercase;background:var(--lk);border:1px solid var(--hd);color:#fff;cursor:pointer}" \
+    ".pop input.no[type=button]{background:var(--sf);border-color:#7d8a94;color:var(--fg)}" \
+    "</style>\n"
 
 int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, size_t cap)
 {
@@ -672,53 +688,7 @@ const char *status_login_text(int login)
     return name_of(login_text, COUNT(login_text), (long)login);
 }
 
-/* "port=1&amp;call=7" for an address in a page */
-static void call_query_html(sbuf_t *b, const st_call_t *c, int port)
-{
-    sb_puts(b, "port="); sb_u64(b, (uint64_t)port); sb_puts(b, "&amp;call="); sb_u64(b, c->number);
-}
-
-/* The log of a call as a page: the text of call_log_text, then its
- * start-up picture, which /ui.js draws from /calls/spec into #sp. The
- * events go along in data-e as "ms:stage modulation;..." for its marks,
- * data-o says the call was ours (outgoing), so its strips are named so. */
-static char log_txt[4096];
-static void call_log_html(sbuf_t *b, const st_call_t *c, int port)
-{
-    const st_neg_t *g = &c->neg;
-    unsigned i, n = g->n_events > STATUS_NEG_EVENTS ? STATUS_NEG_EVENTS : g->n_events;
-    const char *z, *nl;
-    sbuf_t t;
-    int len;
-    sb_init(&t, log_txt, sizeof log_txt);
-    call_log_text(&t, c, port);
-    if ((len = sb_end(&t)) < 0) { b->ovf = 1; return; }
-    page_top(b, "call log", "", PAGE_TAB_CALLS, NULL);
-    sb_puts(b, "<section><h2>Call log<a href=\"/calls/log.txt?"); call_query_html(b, c, port);
-    sb_puts(b, "\">Text</a></h2>\n<pre class=\"log\">");
-    for (z = log_txt; *z; z = nl + 1) {     /* line by line: sb_html would show the newlines as \x0a */
-        if (!(nl = strchr(z, '\n'))) nl = z + strlen(z);
-        sb_html(b, z, (size_t)(nl - z), 0);
-        sb_putc(b, '\n');
-        if (!*nl) break;
-    }
-    sb_puts(b, "</pre></section>\n<section id=\"sp\" data-q=\""); call_query_html(b, c, port);
-    sb_puts(b, "\" data-o=\""); sb_putc(b, c->outgoing ? '1' : '0');
-    sb_puts(b, "\" data-e=\"");
-    for (i = 0; i < n; i++) {
-        const st_neg_event_t *e = &g->events[i];
-        const char *mod = e->modulation && strcmp(e->modulation, "none") != 0 ? e->modulation : e->trying;
-        sb_u64(b, e->at_ms); sb_putc(b, ':');
-        html_text(b, known(e->stage), 24);
-        if (mod) { sb_putc(b, ' '); html_text(b, mod, 24); }
-        sb_putc(b, ';');
-    }
-    /* the script puts the picture where the first <p> is: lines about the
-     * start-up that belong under the picture go after it, in this section */
-    sb_puts(b, "\"><h2>Start-up</h2>\n<p>The picture of the start-up needs the page's script.</p></section>\n" PAGE_END);
-}
-
-int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int form,
+int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int json,
                            char *buf, size_t cap)
 {
     const st_call_t *c = NULL;
@@ -728,9 +698,7 @@ int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, 
         for (i = 0; (c = status_call(ports[port - 1], i)) != NULL && c->number != number; i++) { }
     if (!c || !c->neg.valid) return STATUS_NO_CALL;
     sb_init(&b, buf, cap);
-    if (form == STATUS_LOG_JSON) call_log_json(&b, c, port);
-    else if (form == STATUS_LOG_HTML) call_log_html(&b, c, port);
-    else call_log_text(&b, c, port);
+    if (json) call_log_json(&b, c, port); else call_log_text(&b, c, port);
     return sb_end(&b);
 }
 

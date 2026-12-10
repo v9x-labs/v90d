@@ -905,11 +905,11 @@ static void test_call_log(void)
     CHECK_EQ_I(status_call(&p1, 0)->number, 2);
 
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, "<td>negotiation failed</td><td><a href=\"/calls/log?port=1&amp;call=2\">Log</a></td></tr>"));
-    /* the page is read again by the script, and by the browser itself only
-     * without script; a call's log is a page of its own (no pop-up) */
+    CHECK(has(html, "<td>negotiation failed</td><td><a href=\"/calls/log?port=1&amp;call=2\" data-pop>Log</a></td></tr>"));
+    /* the pop-up's style; the page is read again by the script, which waits
+     * while a log is open, and by the browser itself only without script */
     CHECK(has(html, "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>"));
-    CHECK(has(html, "<section id=\"calls\">") && !has(html, ".pop{") && !has(html, "data-pop") && !has(html, "<script>"));
+    CHECK(has(html, "<section id=\"calls\">") && has(html, ".pop{") && !has(html, "<script>"));
     CHECK(has(html, "<td>-</td></tr>"));
     CHECK(!has(html, "call=1\""));
     CHECK(status_render_json(&p1, json, sizeof json) > 0);
@@ -1028,7 +1028,7 @@ static void test_call_log(void)
         /* newest first: the FXO call began after port 1's */
         CHECK(has(html, "<tr><td>FXO</td><td>2023-11-14 22:15:00</td><td>0:00:40</td><td>5000</td><td>dialed</td>"
                         "<td>V.34</td><td>26400</td><td>28800</td><td>far end hung up</td>"
-                        "<td><a href=\"/calls/log?port=3&amp;call=1\">Log</a></td></tr>\n<tr><td>1</td>"));
+                        "<td><a href=\"/calls/log?port=3&amp;call=1\" data-pop>Log</a></td></tr>\n<tr><td>1</td>"));
         CHECK(has(html, "calls of the ports and of the dial-out modem (FXO), newest first. They are kept in memory"));
         CHECK(has(html, "empties the list.</p></section>\n") && has(html, "</body></html>\n"));
         CHECK(status_render_call_log(all, STATUS_PORT_FXO, 1, 0, html, sizeof html) > 0);
@@ -1042,30 +1042,10 @@ static void test_call_log(void)
         CHECK(status_render_call_log(all, STATUS_PORT_FXO, 1, 1, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, "{\"port\":3,\"number\":1,\"outgoing\":true,"));
         CHECK(has(json, "\"tel_result\":\"dialed\",\"end\":\"far_end_hangup\","));
-        /* as a page: the same text, escaped, in the frame, and the block the
-         * script draws the start-up picture into, marked as our call */
-        CHECK(status_render_call_log(all, STATUS_PORT_FXO, 1, STATUS_LOG_HTML, html, sizeof html) > 0);
-        CHECK(has(html, "<!DOCTYPE html>") && has(html, "</body></html>\n") && !has(html, "<script>"));
-        CHECK(has(html, "<h2>Call log<a href=\"/calls/log.txt?port=3&amp;call=1\">Text</a></h2>\n"
-                        "<pre class=\"log\">Dial-out modem (FXO), call 1, 2023-11-14 22:15:00 UTC\nDialed: 5000\n"));
-        CHECK(has(html, "  2.1  stage v8, modulation V.34, V.8 yes, on V.34 (V.8)\n</pre></section>\n"));
-        CHECK(has(html, "<section id=\"sp\" data-q=\"port=3&amp;call=1\" data-o=\"1\" data-e=\"2100:v8 V.34;\">"
-                        "<h2>Start-up</h2>\n<p>"));
-        /* what came from outside is escaped in the text; a modulation not
-         * yet chosen is named by the one being tried */
-        strcpy(o.dialed, "5<0&\"");
-        o.neg.n_events = 2; o.neg.events[1].at_ms = 3000; o.neg.events[1].stage = "train";
-        o.neg.events[1].modulation = "none"; o.neg.events[1].trying = "V.32bis";
-        o.outgoing = 0;
-        status_add_call(&fx, &o);
-        CHECK(status_render_call_log(all, STATUS_PORT_FXO, 2, STATUS_LOG_HTML, html, sizeof html) > 0);
-        CHECK(has(html, "\nDialed: 5&lt;0&amp;&quot;\n") && !has(html, "5<0"));
-        CHECK(has(html, "data-o=\"0\" data-e=\"2100:v8 V.34;3000:train V.32bis;\">"));
-        o.outgoing = 1; strcpy(o.dialed, "5000"); o.neg.n_events = 1;
         /* no answer: nothing heard from the far end */
         o.neg.far_menu = 0; o.neg.used_v8 = 0; o.neg.basis = ST_BASIS_TRYING; o.end = ST_END_TRAIN_FAILED;
         status_add_call(&fx, &o);
-        CHECK(status_render_call_log(all, STATUS_PORT_FXO, 3, 0, html, sizeof html) > 0);
+        CHECK(status_render_call_log(all, STATUS_PORT_FXO, 2, 0, html, sizeof html) > 0);
         CHECK(has(html, "\nV.8 used: no\nThe far end's joint menu (JM): none came back\nFurthest stage: "));
         CHECK(has(html, "(our fallback, nothing heard from the far end)\n"));
         CHECK_EQ_I(status_render_call_log(all, 4, 1, 0, html, sizeof html), STATUS_NO_CALL);

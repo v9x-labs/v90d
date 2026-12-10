@@ -32,7 +32,7 @@
 #include "vpn.h"
 
 enum { HC_FREE = 0, HC_RECV, HC_BODY, HC_SEND, HC_LINGER };
-enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_TEXT, V_CALL_SPEC };
+enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_SPEC };
 enum { M_GET, M_HEAD, M_POST, M_OTHER };
 
 #define CRED_MAX (6 + CFG_SECRET_MAX)   /* "admin:" and the longest password */
@@ -317,17 +317,14 @@ static void respond(httpd_t *h, httpd_conn_t *c, int code, int view, int head_on
         break;
     }
     case V_CALL_LOG:
-    case V_CALL_TEXT:
     case V_CALL_JSON: {
         const status_t *both[STATUS_PORTS];
         int port, n; uint32_t number;
-        int form = view == V_CALL_JSON ? STATUS_LOG_JSON : view == V_CALL_TEXT ? STATUS_LOG_TEXT : STATUS_LOG_HTML;
         both[0] = h->status; both[1] = h->status2; both[2] = h->status_fxo;
         n = call_query(h->query, h->query_len, &port, &number)
-            ? status_render_call_log(both, port, number, form, body, HTTPD_BODY_MAX) : STATUS_NO_CALL;
+            ? status_render_call_log(both, port, number, view == V_CALL_JSON, body, HTTPD_BODY_MAX) : STATUS_NO_CALL;
         if (n == STATUS_NO_CALL) respond_text(h, c, 404, NULL, "No log for that call.\n", head_only, now);
-        else finish(h, c, code, form == STATUS_LOG_JSON ? "application/json" : form == STATUS_LOG_TEXT ? CT_TEXT : CT_HTML,
-                    NULL, n, head_only, now);
+        else finish(h, c, code, view == V_CALL_JSON ? "application/json" : CT_TEXT, NULL, n, head_only, now);
         break;
     }
     case V_CALL_SPEC:
@@ -1151,10 +1148,9 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     else if (h->status2 && plen == 13 && memcmp(uri, "/status2.json", 13) == 0) view = V_JSON2;
     else if (plen == 6 && memcmp(uri, "/calls", 6) == 0) view = V_CALLS;
     else if ((plen == 10 && memcmp(uri, "/calls/log", 10) == 0) ||
-             (plen == 14 && memcmp(uri, "/calls/log.txt", 14) == 0) ||
              (plen == 15 && memcmp(uri, "/calls/log.json", 15) == 0) ||
              (plen == 11 && memcmp(uri, "/calls/spec", 11) == 0)) {
-        view = plen == 10 ? V_CALL_LOG : plen == 14 ? V_CALL_TEXT : plen == 15 ? V_CALL_JSON : V_CALL_SPEC;
+        view = plen == 10 ? V_CALL_LOG : plen == 15 ? V_CALL_JSON : V_CALL_SPEC;
         h->query = q ? q + 1 : NULL; h->query_len = q ? ulen - plen - 1 : 0;
     }
     else if (plen == 4 && memcmp(uri, "/bbs", 4) == 0) {         /* its page and its search are in the query */

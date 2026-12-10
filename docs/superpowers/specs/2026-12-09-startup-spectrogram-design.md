@@ -118,20 +118,24 @@ this page.
   takes them. Without a login it answers 401 like the JSON (it is the
   page's script that asks). The whole answer must go within the server's
   10 s send limit, which is ample on the LAN but not over a dial-up link.
-- **The page.** `/calls/log` was plain text, opened in a window on the
-  calls page by the script. It is now a page of its own in the frame (the
-  log in a `pre`, then the "Start-up" block); the text moved to
-  `/calls/log.txt` and the JSON is unchanged. The calls page's window, its
-  Copy button and their style are gone; "Log" is an ordinary link.
+- **The page** (George, 2026-12-09). `/calls/log` stays the plain text it
+  was, and the calls page's window with Copy stays as members use it: they
+  paste that text to George. The picture goes inside that window, under its
+  buttons. The script asks for `/calls/spec` and `/calls/log.json` with the
+  link's query; the JSON gives the event times and whether we called. Copy
+  still copies the text alone. With no picture (404, or one with nothing in
+  it) the window says "No start-up picture kept for this call"; a file it
+  cannot read says so; without the JSON the picture is drawn without
+  markers. A window closed before the answers come gets nothing.
 - **Drawing.** Heard on top, sent below, 128 px each; labels "Caller,
   heard" and "Us, sent", or "Answerer, heard" and "Us, calling: sent" for
   the dial-out modem. Levels from -70 to -5 dBm0 run dark blue, red,
   yellow, white, with a legend bar. Event lines cross both strips, labelled
   "stage modulation" (the modulation being tried while none is chosen)
   turned upright in a band above them, moved apart when they would touch.
-  The script draws the picture where the block's first paragraph was, so
-  further lines about the start-up (the V.FC diagnosis due with 0.8.11) go
-  after it in the same section and land under the strips.
+  The picture sits in its own block at the bottom of the window, so lines
+  about the start-up that come later (the V.FC diagnosis due with 0.8.11)
+  can go under the strips in that block.
 
 ## Tests
 

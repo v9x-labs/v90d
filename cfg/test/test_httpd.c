@@ -1058,9 +1058,11 @@ static void test_settings_post(void)
     CHECK(strstr(resp, "script-src 'self';") != NULL && strstr(resp, "'unsafe-inline'; script") != NULL);
     /* it reads a call's log from the box itself, and from nowhere else */
     CHECK(strstr(resp, " connect-src 'self';") != NULL && strstr(resp, "default-src 'none';") != NULL);
-    /* it draws a call's start-up picture from /calls/spec; no pop-up any more */
-    CHECK(strstr(resp, "'/calls/spec?'") != NULL && strstr(resp, "No start-up picture kept for this call") != NULL);
-    CHECK(strstr(resp, "data-pop") == NULL && strstr(resp, "execCommand") == NULL);
+    CHECK(strstr(resp, "'data-pop'") != NULL && strstr(resp, "execCommand('copy')") != NULL);
+    /* the window also shows the call's start-up picture, from the same box,
+     * with the log's events as markers, or says there is none */
+    CHECK(strstr(resp, "'/calls/spec?'+q") != NULL && strstr(resp, "'/calls/log.json?'+q") != NULL);
+    CHECK(strstr(resp, "No start-up picture kept for this call") != NULL);
     CHECK(strstr(resp, "location.reload()") != NULL);
     /* the pages' style sheet the same way: to anyone, kept a day, light and dark */
     len = exchange("GET /ui.css HTTP/1.0\r\n\r\n", resp, sizeof resp);
@@ -1782,7 +1784,7 @@ static void test_two_ports(void)
     len = exchange("GET /firmware HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "/dreamcast") == NULL);
     CHECK_EQ_I(code_of("POST /calls HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
-    /* the log of a call, as a page, as text and as JSON */
+    /* the log of a call, as text and as JSON */
     {
         st_call_t k;
         memset(&k, 0, sizeof k);
@@ -1792,12 +1794,7 @@ static void test_two_ports(void)
     }
     len = exchange("GET /calls/log?port=2&call=4 HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
-    CHECK(strstr(resp, "Content-Type: text/html") != NULL && strstr(resp, "<pre class=\"log\">Port 2, call 4\n") != NULL);
-    CHECK(strstr(resp, "<section id=\"sp\" data-q=\"port=2&amp;call=4\" data-o=\"0\" data-e=\"\">") != NULL);
-    len = exchange("GET /calls/log.txt?port=2&call=4 HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.clen == r.body_len);
-    CHECK(strstr(resp, "Content-Type: text/plain") != NULL && strncmp(r.body, "Port 2, call 4\n", 15) == 0);
-    CHECK_EQ_I(code_of("GET /calls/log.txt?port=2&call=5 HTTP/1.0\r\n\r\n"), 404);
+    CHECK(strstr(resp, "text/plain") != NULL && strstr(resp, "Port 2, call 4\n") != NULL);
     len = exchange("GET /calls/log.json?call=4&port=2 HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
     CHECK(strstr(resp, "application/json") != NULL && strstr(resp, "\"port\":2,\"number\":4,") != NULL);
@@ -1928,8 +1925,9 @@ static void test_call_spec(void)
     CHECK_EQ_I(code_of("GET /calls/spec?port=2&call=4 HTTP/1.0\r\n\r\n"), 401);
     len = exchange("GET /calls/spec?port=1&call=1 HTTP/1.0\r\nAuthorization: Basic YWRtaW46cHc=\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.body_len == 28);
-    CHECK_EQ_I(code_of("GET /calls/log.txt?port=2&call=4 HTTP/1.0\r\n\r\n"), 303);
+    CHECK_EQ_I(code_of("GET /calls/log?port=2&call=4 HTTP/1.0\r\n\r\n"), 303);
     C.admin_password[0] = 0;
+    CHECK_EQ_I(code_of("GET /calls/log.txt?port=2&call=4 HTTP/1.0\r\n\r\n"), 404);   /* no such address */
     httpd_spec_dir(&H, NULL);
     CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=1 HTTP/1.0\r\n\r\n"), 404);
     snprintf(path, sizeof path, "%s/2-4.bin", dir); unlink(path);
