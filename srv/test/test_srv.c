@@ -29,6 +29,7 @@
 #include <arpa/inet.h>
 #include "stun.h"
 #include "vfccall.h"     /* libv90modem's V.FC test caller (the dev archive) */
+#include "v92call.h"     /* ... and its V.92 caller */
 #include "caller.h"
 #include "channel.h"
 #include "g711.h"
@@ -363,8 +364,10 @@ static dce_t VD;
 static vfccall_t VC;
 static v90m_async_t *vc_a;
 
-/* the call to its end or both ends in data mode: 1 if it got there */
-static int vfc_run(unsigned options, int webtv, int no_e)
+/* the call to its end or both ends in data mode: 1 if it got there. late:
+ * a WebTV that trains after us and sends its E that many symbols late
+ * (vfccall_late, 6 dB down, as libv90modem 0.8.12's own test), 0 none */
+static int vfc_run(unsigned options, int webtv, int no_e, int32_t late)
 {
     dce_cfg_t c;
     int16_t rx = 0;
@@ -379,6 +382,7 @@ static int vfc_run(unsigned options, int webtv, int no_e)
     vfccall_init(&VC, v90m_async_getbit, v90m_async_putbit, vc_a);
     if (webtv) vfccall_webtv(&VC);
     if (no_e) VC.s2.e_reps = 0;
+    if (late) { vfccall_late(&VC, late); VC.tx_gain = 2053; }
     for (k = 0; k < 8000L * 25; k++) {
         uint8_t tx;
         if (!dce_tick_lin(&VD, rx, &tx)) break;
@@ -387,6 +391,15 @@ static int vfc_run(unsigned options, int webtv, int no_e)
     }
     v90m_async_destroy(vc_a);
     return k < 8000L * 25;
+}
+
+/* the caller gone (its line silent) after data mode: 1 once our end ends */
+static int vfc_gone(void)
+{
+    long k;
+    uint8_t tx;
+    for (k = 0; k < 8000L * 5; k++) if (!dce_tick_lin(&VD, 0, &tx)) return 1;
+    return 0;
 }
 
 static void test_vfc_start(void)
@@ -399,7 +412,7 @@ static void test_vfc_start(void)
     status_init(&st);
     printf("  V.FC's start-up in the log:\n");
     /* a WebTV, the layout on (the default): its mark, our switch at 7936 */
-    CHECK(vfc_run(0, 1, 0));
+    CHECK(vfc_run(0, 1, 0, 0));
     srv_vfc_record(&VD, &v);
     printf("    a WebTV: valid %d, error %s, its switch %d, ours %d, mark %d, C0 WebTV's %d, R %04x / %04x, %d bits\n",
            v.valid, v.error ? v.error : "none", v.rx_sw, v.t1_sw, v.webtv, v.c0_webtv,
@@ -410,12 +423,12 @@ static void test_vfc_start(void)
     CHECK_EQ_I(v.win_bits, 64);
     /* the layout off (V90M_OPT_NO_VFC_WEBTV_T1, as the page's switch gives
      * it): the mark is heard, our switch stays a Courier's */
-    CHECK(vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 1, 0));
+    CHECK(vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 1, 0, 0));
     srv_vfc_record(&VD, &v);
     CHECK(v.valid && v.webtv);
     CHECK_EQ_I(v.t1_sw, 8191);
     /* a caller that sends no E: the failure kept, and the call's log says it */
-    CHECK(vfc_run(0, 0, 1));
+    CHECK(vfc_run(0, 0, 1, 0));
     memset(&h, 0, sizeof h);
     h.tel_result = ST_TEL_ANSWERED;
     srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
@@ -429,10 +442,140 @@ static void test_vfc_start(void)
     printf("%s", strstr(text, "\nV.FC start-up") ? strstr(text, "\nV.FC start-up") + 1 : "    (no V.FC block)\n");
     CHECK(strstr(text, "\nV.FC start-up (as our receiver saw it): error VFCA_ERR_NO_E\n"
                        "  Caller: switch at symbol 8191, R 0x88c5, C0 ") != NULL);
-    CHECK(strstr(text, "(not the WebTV's), WebTV mark no\n  Us: switch at its symbol 8191, R 0x") != NULL);
+    CHECK(strstr(text, "(not the WebTV's), WebTV mark no\n  Caller: S heard at ") != NULL);
+    /* (0.8.12) its S over our zeros, louder than our echo's residue; no E */
+    CHECK(h.neg.vfc.s_ms > 2516 && h.neg.vfc.s_ms < 2595);
+    CHECK(h.neg.vfc.s_dbm10 > h.neg.vfc.res_dbm10 + 60 && h.neg.vfc.res_dbm10 != ST_VFC_NO_DB);
+    CHECK_EQ_I(h.neg.vfc.e_after_sw, -1);
+    CHECK(strstr(text, " dBm0 (our echo residue -") != NULL && strstr(text, "); E none\n  Us: switch at its symbol 8191, R 0x") != NULL);
+    /* (0.8.12) a WebTV that trains after our training 1, 6 dB down, its E
+     * 18000 symbols late: waited for and through (the WebTV adaptations,
+     * on by default); then its carrier goes: the start-up's error stays
+     * none, the end is the end reason's */
+    CHECK(vfc_run(0, 1, 0, 18000));
+    CHECK(vfc_gone());
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED;
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    printf("    a late WebTV: error %s, S at %d ms (%d / residue %d, 0.1 dBm0), E %d symbols after its switch, our switch %d\n",
+           h.neg.vfc.error ? h.neg.vfc.error : "none", h.neg.vfc.s_ms, h.neg.vfc.s_dbm10, h.neg.vfc.res_dbm10,
+           h.neg.vfc.e_after_sw, h.neg.vfc.t1_sw);
+    CHECK(h.neg.vfc.valid && h.neg.vfc.webtv && h.neg.data_reached);
+    CHECK(h.neg.vfc.error == NULL);
+    CHECK_EQ_I(h.neg.vfc.t1_sw, 7936);
+    CHECK(h.neg.vfc.s_ms > 2442 + 79 && h.neg.vfc.s_ms < 2442 + 79 + 200);
+    CHECK(h.neg.vfc.s_dbm10 > -430 && h.neg.vfc.s_dbm10 > h.neg.vfc.res_dbm10 + 60);
+    CHECK(h.neg.vfc.e_after_sw > 18000 && h.neg.vfc.e_after_sw < 30000);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 2, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\nV.FC start-up (as our receiver saw it): error none\n") != NULL);
+    CHECK(strstr(text, " symbols after its switch\n  Us: switch at its symbol 7936,") != NULL);
+    /* the adaptations off (V90M_OPT_NO_VFC_WEBTV_T1, the page's switch):
+     * 0.8.10's start-up for it too, our switch a Courier's */
+    vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 1, 0, 18000);
+    srv_vfc_record(&VD, &v);
+    printf("    the same, the adaptations off: error %s, our switch %d, E %d\n", v.error ? v.error : "none", v.t1_sw, v.e_after_sw);
+    CHECK(v.valid && v.webtv);
+    CHECK_EQ_I(v.t1_sw, 8191);
     /* any other call: nothing (V.22bis here, from srv's own test call) */
     srv_vfc_record(&S.dce, &v);
     CHECK_EQ_I(v.valid, 0);
+}
+
+/* ---- V.92's upstream given up in the call's log (decision v92_no_rate,
+ * libv90modem 0.8.12) ----
+ * Our dce answering a V.92 caller (sim/v92call, the library's own, on its
+ * test's line) whose Ja enables one PCM upstream rate, to data mode; then
+ * what srv_neg_record keeps and the log it makes. */
+static dce_t ND;
+static v92call_t NP;
+static v90m_async_t *np_a;
+static int np_get(void *u) { (void)u; return v90m_async_getbit(np_a); }
+static void np_put(void *u, int b) { (void)u; v90m_async_putbit(np_a, b); }
+
+/* the call to data mode (and 2 s of it): 1 if it got there */
+static int v92_run(uint32_t ja, unsigned options, v90m_state *s)
+{
+    dce_cfg_t c;
+    v92call_cfg cc;
+    uint8_t rx, tx = 0xFF;
+    long k, data_at = -1;
+    int err;
+    dce_cfg_default(&c);
+    c.modulations = V90M_MOD_V34 | V90M_MOD_V90 | V90M_MOD_V92;
+    c.options = options;
+    dce_init(&ND, &c);
+    np_a = v90m_async_create(&err);
+    memset(&cc, 0, sizeof cc);
+    cc.v92 = 1; cc.pcm_up = 1; cc.up_rates = ja;
+    cc.echo_gain = 0.1; cc.echo_delay = 21;
+    cc.getbit = np_get; cc.putbit = np_put;
+    v92call_init(&NP, &cc);
+    for (k = 0; k < 8000L * 30; k++) {
+        rx = v92call_tick(&NP, tx);
+        if (!dce_tick_pcm(&ND, rx, &tx)) break;
+        if (ND.state != DCE_TRAINING && data_at < 0) data_at = k;
+        if (data_at >= 0 && k > data_at + 8000L * 2) break;
+    }
+    v90m_get_state(ND.modem, s);
+    v90m_async_destroy(np_a);
+    return data_at >= 0;
+}
+
+static void test_v92_no_rate(void)
+{
+    static status_t st;
+    static char text[8192], json[8192];
+    const status_t *only[STATUS_PORTS] = { &st, NULL, NULL };
+    static const struct { uint32_t ja; unsigned opt; int v92_bps; } t[] = {
+        { 1u << 6, 0, 32000 },                      /* 32000: carried on LC, no record */
+        { 1u << 15, 0, 0 },                         /* 44000: not on this line, V.90 */
+        { 1u << 15, V90M_OPT_V92_UP_LC, 0 },        /* ... with the old upload limit, not tried */
+    };
+    st_call_t h;
+    v90m_state s;
+    v90m_decision r;
+    unsigned i, logged;
+    char *at;
+    status_init(&st);
+    printf("  V.92's upstream given up in the log:\n");
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        CHECK(v92_run(t[i].ja, t[i].opt, &s));
+        memset(&h, 0, sizeof h);
+        h.tel_result = ST_TEL_ANSWERED;
+        srv_neg_record(&ND, (1u << ST_MOD_V92) | (1u << ST_MOD_V90), &h.neg);
+        /* the ring the daemon empties into its own log has it too */
+        for (logged = 0; dce_take_decision(&ND, &r); )
+            if (r.rule == V90M_RULE_V92_NO_RATE) { logged++; CHECK(strcmp(v90m_rule_name(r.rule), "v92_no_rate") == 0); }
+        printf("    Ja %05x%s: %s %d/%d bit/s, v92_no_rate %u (at %.2f s, %s), %u in the daemon's log\n",
+               (unsigned)t[i].ja, t[i].opt ? ", the old upload limit" : "", v90m_conn_name(s.modulation),
+               s.tx_bps, s.rx_bps, h.neg.no_rate.n, h.neg.no_rate.at_ms / 1000.0,
+               h.neg.no_rate.action ? h.neg.no_rate.action : "-", logged);
+        if (t[i].v92_bps) {
+            CHECK_EQ_I(s.modulation, V90M_CONN_V92); CHECK_EQ_I(s.rx_bps, t[i].v92_bps);
+            CHECK_EQ_I(h.neg.no_rate.n, 0); CHECK_EQ_I(logged, 0);
+            continue;
+        }
+        CHECK_EQ_I(s.modulation, V90M_CONN_V90);
+        CHECK_EQ_I(h.neg.no_rate.n, 1); CHECK_EQ_I(logged, 1);
+        CHECK(h.neg.no_rate.action && strcmp(h.neg.no_rate.action, "retrain") == 0);
+        CHECK(h.neg.no_rate.at_ms > 1000 && h.neg.n_events > 0
+              && h.neg.no_rate.at_ms < h.neg.events[h.neg.n_events - 1].at_ms);   /* before data mode */
+        status_add_call(&st, &h);
+        CHECK(status_render_call_log(only, 1, st.n_calls, 0, text, sizeof text) > 0);
+        at = strstr(text, "  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
+                          " V.90 from here\n");
+        CHECK(at != NULL);
+        if (at) {       /* in the timeline, with V.90's start-up after it */
+            char *line = at;
+            while (line > text && line[-1] != '\n') line--;
+            printf("    %.*s", (int)(strchr(at, '\n') - line + 1), line);
+            CHECK(strstr(at, "modulation V.90") != NULL);
+        }
+        CHECK(status_render_call_log(only, 1, st.n_calls, 1, json, sizeof json) > 0);
+        CHECK(strstr(json, "\"decisions\":[{\"at_ms\":") != NULL
+              && strstr(json, ",\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1}]}") != NULL);
+    }
 }
 
 /* A whole answered call: the picture is taken from the answer, frozen at
@@ -2684,6 +2827,7 @@ static void test_further_switches(void)
         { CFG_OPT_K56_ALAW, V90M_OPT_K56_ALAW }, { CFG_OPT_V23_HALF, V90M_OPT_V23_HALF },
         { CFG_OPT_V23_CALLER_FWD, V90M_OPT_V23_CALLER_FWD }, { CFG_OPT_HST_ADAPT, V90M_OPT_HST_ADAPT },
         { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL }, { CFG_OPT_HST_FWD_FULL, V90M_OPT_HST_FWD_FULL },
+        { CFG_OPT_V92_UP_LC, V90M_OPT_V92_UP_LC },        /* 0x0004: V.32bis in .modulations */
     };
     static const struct { int opt; uint32_t bit; } off[] = {
         { CFG_OPT_ECHO_SEARCH, V90M_OPT_NO_ECHO_SEARCH }, { CFG_OPT_QC, V90M_OPT_NO_QC },
@@ -2929,6 +3073,7 @@ int main(void)
     test_v22bis_call();
     test_not_answered();
     test_vfc_start();
+    test_v92_no_rate();
     test_silent_caller_log();
     test_wrong_password_then_reconfigure();
     test_drop_and_limit();

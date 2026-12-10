@@ -118,12 +118,14 @@ typedef struct {
     int         basis;          /* why: ST_BASIS_* */
 } st_neg_event_t;
 /* V.FC's start-up as our answering receiver saw it (libv90modem's
- * v90m_vfc_start, 0.8.11): kept with a V.FC call's log. Symbols are our
+ * v90m_vfc_start, 0.8.11 and 0.8.12): kept with a V.FC call's log. Symbols are our
  * receiver's, 0 the caller's first 2-point symbol (a Courier switches at
  * 8191, a WebTV at 7936). */
 typedef struct {
     int         valid;          /* 1: the caller's 800 Hz was heard (a V.FC start-up) */
-    const char *error;          /* the engine's failure by name ("VFCA_ERR_NO_E"), NULL none */
+    const char *error;          /* the start-up's failure by name ("VFCA_ERR_NO_E"), NULL none;
+                                   (0.8.12) none once data mode was reached: how a connected
+                                   call ended is its end reason's */
     int         rx_sw;          /* the caller's ones -> zeros switch heard; -1 none */
     int         r_far, r_ours;  /* the caller's R as heard, ours as sent (16 bits); 0 none */
     int         line_db10;      /* the start-up's estimate of the line, 0.1 dB; -1 none */
@@ -134,7 +136,17 @@ typedef struct {
     uint32_t    c0, cx;         /* its C0 and the mark, bits 15-39; 0 none */
     uint64_t    win;            /* the last 64 bits decoded, the newest in bit 63 */
     int         win_bits;       /* how many of them are valid (the newest), 0..64 */
+    /* (0.8.12) the caller's S over our echo, and its E: for a WebTV that
+     * trains after us and sends its E late. Read only from a library that
+     * fills them (by its size); none otherwise */
+    int         s_ms;           /* its S heard, ms from our training 1's first sample; -1 none */
+    int         s_dbm10;        /* the loudest 5 ms our S watch measured after our switch,
+                                   0.1 dBm0; ST_VFC_NO_DB none */
+    int         res_dbm10;      /* our echo's residue late in our training 1, 0.1 dBm0;
+                                   ST_VFC_NO_DB none */
+    int         e_after_sw;     /* its E heard, symbols after its switch; -1 none */
 } st_vfc_start_t;
+#define ST_VFC_NO_DB    (-999)  /* a level of st_vfc_start_t not measured */
 typedef struct {
     int         valid;          /* 0 = no modem ran for this call */
     uint32_t    offered;        /* what we offered: bit (1u << ST_MOD_x) each */
@@ -149,6 +161,10 @@ typedef struct {
     unsigned    n_events, dropped;
     st_neg_event_t events[STATUS_NEG_EVENTS];
     st_vfc_start_t vfc;         /* V.FC answering's start-up; valid 0 in any other call */
+    /* (libv90modem 0.8.12) V.92's answerer gave PCM upstream up, no rate the
+     * caller's Ja enables fitting its design: a retrain to V.90 (decision
+     * v92_no_rate). n 0: none this call; at_ms on the timeline's clock */
+    struct { unsigned n; uint32_t at_ms; const char *action; } no_rate;
 } st_neg_t;
 
 typedef struct {

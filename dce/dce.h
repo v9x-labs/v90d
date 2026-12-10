@@ -264,6 +264,13 @@ typedef struct dce {
     unsigned    dec_head, dec_n;
     unsigned    dec_lost;      /* dropped from a full ring, oldest first; the owner clears it */
     int         dec_pending;   /* V90M_EV_DECISION since the last sample */
+    /* (libv90modem 0.8.12) V.92's answerer gave PCM upstream up: no rate the
+     * caller's Ja enables fits its design, a retrain to V.90 (decision
+     * V90M_RULE_V92_NO_RATE). Kept for the call's log apart from the ring,
+     * which the owner empties into its own log as they come. */
+    unsigned    no_rate_n;     /* such decisions this call; 0 none */
+    uint32_t    no_rate_ms;    /* call_ms when the first was taken from the modem */
+    int         no_rate_action;    /* its v90m_action (V90M_ACT_RETRAIN) */
     uint32_t    peer_ip;
     uint32_t    ip_ms;         /* call_ms when PPP's IP was first seen up; 0 = not yet */
     unsigned    stops;         /* stops finished in this call */

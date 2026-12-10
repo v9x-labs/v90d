@@ -1,4 +1,5 @@
 /* The dial-up server without its operating system: see srv.h. */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "srv.h"
@@ -561,6 +562,7 @@ uint32_t srv_lib_options(const cfg_t *c)
         { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL,    0 },
         { CFG_OPT_HST_FWD_FULL,   V90M_OPT_HST_FWD_FULL,      0 },
         { CFG_OPT_VFC_WEBTV,      0,                          V90M_OPT_NO_VFC_WEBTV_T1 },
+        { CFG_OPT_V92_UP_LC,      V90M_OPT_V92_UP_LC,         0 },
     };
     uint32_t o = 0;
     size_t i;
@@ -623,6 +625,9 @@ void srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h)
     }
     h->n_events = i;
     srv_vfc_record(d, &h->vfc);
+    h->no_rate.n = d->no_rate_n;
+    h->no_rate.at_ms = d->no_rate_ms;
+    h->no_rate.action = d->no_rate_n ? v90m_action_name((v90m_action)d->no_rate_action) : NULL;
 }
 
 void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
@@ -639,6 +644,15 @@ void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
     o->webtv = v.webtv; o->c0_webtv = v.c0_webtv; o->c0 = v.c0; o->cx = v.cx;
     o->win = v.win;
     o->win_bits = v.win_bits < 0 ? 0 : v.win_bits > 64 ? 64 : v.win_bits;
+    /* 0.8.12's fields, if the library filled them (versioned by size) */
+    if (v.size >= offsetof(v90m_vfc_start, e_after_sw) + sizeof v.e_after_sw) {
+        o->s_ms = v.s_ms < 0 ? -1 : v.s_ms;
+        o->s_dbm10 = v.s_dbm10 <= -999 ? ST_VFC_NO_DB : v.s_dbm10;
+        o->res_dbm10 = v.res_dbm10 <= -999 ? ST_VFC_NO_DB : v.res_dbm10;
+        o->e_after_sw = v.e_after_sw < 0 ? -1 : v.e_after_sw;
+    } else {
+        o->s_ms = -1; o->s_dbm10 = ST_VFC_NO_DB; o->res_dbm10 = ST_VFC_NO_DB; o->e_after_sw = -1;
+    }
 }
 
 static void call_start(srv_t *s)

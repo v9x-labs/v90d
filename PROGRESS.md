@@ -4019,3 +4019,47 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
 - Bench (not done here): Courier calls at V.90, V.FC and V.32bis, and a
   WebTV on V.FC; the page shows the start-up both ways, the V.FC block reads
   right and the calls are no worse than 0.18.1-rc1.
+
+## 0.18.1-rc3: libv90modem 0.8.12
+
+- **libv90modem 0.8.12 pinned** (tag v0.8.12, 651a1dd; `fw/setup.sh`). Built
+  and tested first against main at 8f8181f (PRs #95 and #96); the tag adds
+  the version bump alone.
+- **V.92: old upload limit (42666)** (`v92_up_lc`, per port, off by
+  default; Modem page, V.92 section). On sets `V90M_OPT_V92_UP_LC`: V.92's
+  PCM upload design stays on LC, as up to 0.8.11. Off, a caller whose
+  modem allows only faster upload rates is tried at up to 2 LC first.
+- **v92_no_rate in the call's log.** When no upload rate the caller allows
+  fits the design, the library gives PCM upload up and retrains to V.90
+  (decision `v92_no_rate`). dce keeps it apart from the ring the daemon
+  logs from, stamped on the timeline's clock (the record's own ms counts
+  from data mode). The timeline gets a line at its time, and
+  `/calls/log.json` gets `decisions` (empty when none). Tested end to end
+  against the library's V.92 test caller: Ja 32000 stays V.92 with no
+  record; Ja 44000 retrains to V.90 at 7.44 s (6.99 s with the old limit)
+  with one record, in the log, the JSON and the daemon's log.
+- **V.FC: WebTV adaptations.** `V90M_OPT_NO_VFC_WEBTV_T1` now turns off
+  every WebTV adaptation (the switch at 7936 and the waits for a late
+  training 1 and a late E). The switch is renamed "V.FC: WebTV
+  adaptations"; the key stays `vfc_webtv`, on by default.
+- **V.FC start-up block.** A new line: "Caller: S heard at X ms, -Y.Y dBm0
+  (our echo residue -Z.Z); E N symbols after its switch", "none" or
+  "not heard" where a value is missing, read only when the library's size
+  says it filled them. The JSON gets `s_ms`, `s_dbm10`, `res_dbm10` and
+  `e_after_sw` (null when missing). The error now reads none once data mode
+  was reached, so a connected call shows "error none"; v90d has no
+  CLEARDOWN mask to drop. Tested against the library's V.FC test caller: a
+  late WebTV (after our training 1, 6 dB down, its E 18000 symbols late)
+  gets through with the adaptations (S at 2539 ms, E 20497 symbols after
+  its switch, error none after its carrier goes) and fails without them
+  (VFCA_ERR_NO_S).
+- Tests: cfg 5518 checks (config 1119, status 847, settings 1130, httpd
+  2312), srv 1928, dialout 138, the other srv suites, dce, ppp, tel and
+  fw/drv all 0 failures; the call-log pop-up harness passes its six cases.
+  `make -C srv test-ns`: ns_nat 95 and ns_upnp 14 pass; ns_call fails the
+  same 24 checks as main.
+- Size against e050306 (rc2): the HT802 package 3023816 octets (+1344),
+  v90nv 3013932 (+1328), the base 3014464 of 3145728: 131264 octets free.
+  The ARM daemon's text 1141380 (+2792), data 77548 (+4), bss 2787872
+  (+1976: the decision and the V.FC fields in each call's line of history).
+- Bench (not done here): a V.92 caller, a Courier and a WebTV on V.FC.

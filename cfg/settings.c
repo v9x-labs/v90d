@@ -262,6 +262,8 @@ static const opt_row_t opt_repair[] = {
 static const opt_row_t opt_56k[] = {
     { CFG_OPT_QC, "V.92 Quick Connect", { "Off: every V.92 caller starts with V.8",
                                           "On: a V.92 caller that asks for it gets the short start-up" } },
+    { CFG_OPT_V92_UP_LC, "V.92: old upload limit (42666)", { "Off: a caller whose modem allows only faster upload rates gets them where the line holds",
+                                                             "On: the upload design stops at 42666 as up to libv90modem 0.8.11; such a caller gets V.90" } },
     { CFG_OPT_V34_3429, "V.34 at 3429 baud", { "Off: 3200 baud at most (31200), as before",
                                                "On: 3429 baud (33600) where both modems and the line allow" } },
     { CFG_OPT_X2_RETRAIN, "x2 retrain", { "Off: an x2 call whose upstream is lost ends",
@@ -286,8 +288,8 @@ static const opt_row_t opt_hst[] = {
                                                   "On: the caller sends the 1200" } },
 };
 static const opt_row_t opt_vfc[] = {
-    { CFG_OPT_VFC_WEBTV, "V.FC: WebTV training layout", { "Off: a Courier's training for every caller (switch at 8191)",
-                                                         "On: a caller whose frames carry a WebTV's mark gets our switch at 7936, where its own is" } },
+    { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits)",
+                                                     "On: a caller whose frames carry a WebTV's mark gets our switch at 7936 and longer waits for its training and its E" } },
 };
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
@@ -578,7 +580,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " decides about the line is a \"decision\" line in the System Log.</p></section>\n");
     opt_section(&b, c, "V.92, V.34, x2 and K56flex", opt_56k, (int)(sizeof opt_56k / sizeof opt_56k[0]),
                 "<p>Quick Connect and 3429 baud are on unless turned off, for a caller or a line that"
-                " misbehaves with them. The x2 and K56flex switches act only on a port that offers x2 or"
+                " misbehaves with them. The old upload limit keeps V.92's upload design at 42666 as"
+                " before; off, a caller whose modem allows only faster upload rates is tried at them before"
+                " the box gives V.92's upload up (a retrain to V.90, logged as v92_no_rate either way). The x2 and K56flex switches act only on a port that offers x2 or"
                 " K56flex; A-law, K56flex version 1 and its real training are experimental. K56flex"
                 " version 1 and version 2 only cannot both be on.</p></section>\n");
     opt_section(&b, c, "HST and V.23", opt_hst, (int)(sizeof opt_hst / sizeof opt_hst[0]),
@@ -588,9 +592,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " agree its direction: both ends must be set the same.</p></section>\n");
     opt_section(&b, c, "V.FC", opt_vfc, (int)(sizeof opt_vfc / sizeof opt_vfc[0]),
                 "<p>This acts only on a port with V.FC on, when it answers. A WebTV box's V.FC"
-                " start-up stalled against our Courier layout (no R or E from it); on by default, it"
-                " moves our training 1's switch for a caller that identifies as a WebTV and changes"
-                " nothing for any other caller. Each V.FC call's log has its start-up as our receiver"
+                " start-up stalled against a Courier's (it trains after us and sends its E late); on by"
+                " default, it moves our training 1's switch and waits longer for a caller that identifies"
+                " as a WebTV, and changes nothing for any other caller. Each V.FC call's log has its start-up as our receiver"
                 " saw it.</p></section>\n");
     }
     }

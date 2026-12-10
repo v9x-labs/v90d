@@ -340,6 +340,12 @@ static void ppp_snapshot_ip(dce_t *d)
 
 void dce_note_decision(dce_t *d, const v90m_decision *r)
 {
+    /* V.92's upstream given up: the call's log names it at its time (the
+     * record's own ms counts from data mode, still to come) */
+    if (r->rule == V90M_RULE_V92_NO_RATE && !r->shadow && !d->no_rate_n++) {
+        d->no_rate_ms = d->call_ms;
+        d->no_rate_action = (int)r->action;
+    }
     if (d->dec_n == DCE_DEC_RING) {
         d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--; d->dec_lost++;
     }
