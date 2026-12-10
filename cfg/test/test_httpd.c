@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "test.h"
 #include "httpd.h"
@@ -1058,6 +1059,14 @@ static void test_settings_post(void)
     /* it reads a call's log from the box itself, and from nowhere else */
     CHECK(strstr(resp, " connect-src 'self';") != NULL && strstr(resp, "default-src 'none';") != NULL);
     CHECK(strstr(resp, "'data-pop'") != NULL && strstr(resp, "execCommand('copy')") != NULL);
+    /* the window also shows the call's start-up picture, from the same box,
+     * with the log's events as markers, or says there is none */
+    CHECK(strstr(resp, "'/calls/spec?'+q") != NULL && strstr(resp, "'/calls/log.json?'+q") != NULL);
+    CHECK(strstr(resp, "No start-up picture kept for this call") != NULL);
+    /* in two tabs, the log first, the picture fetched as the window opens */
+    CHECK(strstr(resp, "'role','tablist'") != NULL && strstr(resp, "'role','tab'") != NULL
+          && strstr(resp, "'role','tabpanel'") != NULL && strstr(resp, "'aria-selected'") != NULL);
+    CHECK(strstr(resp, "'Log'") != NULL && strstr(resp, "'Start-up picture'") != NULL && strstr(resp, " pick(0);\n") != NULL);
     CHECK(strstr(resp, "location.reload()") != NULL);
     /* the pages' style sheet the same way: to anyone, kept a day, light and dark */
     len = exchange("GET /ui.css HTTP/1.0\r\n\r\n", resp, sizeof resp);
@@ -1089,6 +1098,14 @@ static void test_settings_post(void)
         CHECK(v != NULL);
         for (k = 0; v && k < 8; k++) CHECK(v[16 + k] && strchr("0123456789abcdef", v[16 + k]) != NULL);
         CHECK(v && v[24] == '"');
+        /* the script's address carries the same mark (not the version): a
+         * new script in a build of the same version is fetched afresh */
+        if (v) {
+            char want[48];
+            snprintf(want, sizeof want, "src=\"/ui.js?v=%.8s\"", v + 16);
+            CHECK(strstr(resp, want) != NULL);
+            CHECK(strstr(resp, "src=\"/ui.js?v=" V90D_VERSION "\"") == NULL);
+        }
     }
     /* the port is the page's: a post to /line2 without port=2, or with it
      * escaped, changes nothing */
@@ -1831,6 +1848,105 @@ static void test_two_ports(void)
     CHECK_EQ_I(code_of("GET /status2.json HTTP/1.0\r\n\r\n"), 401);
     fixture();                          /* as the tests after this one expect it */
     httpd_on_save(&H, on_save, &sv);
+}
+
+/* GET /calls/spec: the start-up picture the daemon keeps, served as it is
+ * (larger than one answer: the rest comes in pieces), behind the login of
+ * the logs; 404 when there is none, 400 when the address names no call */
+static char spec_big[HTTPD_SPEC_MAX + 4096];
+static void put_spec_file(const char *dir, const char *name, size_t n, unsigned char seed)
+{
+    char path[200]; size_t i; int fd;
+    unsigned char *b = (unsigned char *)want;   /* scratch */
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd >= 0);
+    for (i = 0; i < n; i += sizeof want) {
+        size_t k = n - i < sizeof want ? n - i : sizeof want, j;
+        for (j = 0; j < k; j++) b[j] = (unsigned char)((i + j) * 7u + seed);
+        CHECK_EQ_I(write(fd, b, k), (long)k);
+    }
+    close(fd);
+}
+static void test_call_spec(void)
+{
+    char dir[] = "/tmp/v90d-spec-test-XXXXXX", path[200];
+    resp_t r;
+    int len, c, i, ok;
+    CHECK(mkdtemp(dir) != NULL);
+    /* no place for pictures yet: none */
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=1 HTTP/1.0\r\n\r\n"), 404);
+    httpd_spec_dir(&H, dir);
+    put_spec_file(dir, "2-4.bin", HTTPD_SPEC_MAX, 3);       /* the largest there is */
+    put_spec_file(dir, "1-1.bin", 28, 9);                   /* an empty picture: two headers */
+    if (open_conn(&c) >= 0) {
+        cputs(c, "GET /calls/spec?port=2&call=4 HTTP/1.0\r\n\r\n");
+        len = cread(c, spec_big, (int)sizeof spec_big, 4000);
+        close(c);
+        step(3);
+        CHECK(got_eof == 1);
+        CHECK(parse_resp(spec_big, len, &r) && r.code == 200);
+        CHECK(strstr(spec_big, "\r\nContent-Type: application/octet-stream\r\n") != NULL);
+        CHECK(strstr(spec_big, "\r\nCache-Control: no-store\r\n") != NULL);
+        CHECK_EQ_I(r.clen, HTTPD_SPEC_MAX);
+        CHECK_EQ_I(r.body_len, HTTPD_SPEC_MAX);
+        for (i = 0, ok = 1; i < r.body_len && i < (int)HTTPD_SPEC_MAX; i++)
+            if ((unsigned char)r.body[i] != (unsigned char)(i * 7u + 3u)) { ok = 0; break; }
+        CHECK(ok);
+    } else CHECK(0);
+    len = exchange("GET /calls/spec?call=1&port=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.clen == 28 && r.body_len == 28);
+    CHECK((unsigned char)r.body[27] == (unsigned char)(27 * 7 + 9));
+    /* HEAD: the length, no body */
+    len = exchange("HEAD /calls/spec?port=2&call=4 HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.clen == (int)HTTPD_SPEC_MAX && r.body_len == 0);
+    /* none kept for that call, or a file that is not a picture of ours */
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=2 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=3&call=4 HTTP/1.0\r\n\r\n"), 404);
+    put_spec_file(dir, "1-3.bin", HTTPD_SPEC_MAX + 1, 1);    /* larger than any picture */
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=3 HTTP/1.0\r\n\r\n"), 404);
+    put_spec_file(dir, "1-5.bin", 0, 1);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=5 HTTP/1.0\r\n\r\n"), 404);
+    snprintf(path, sizeof path, "%s/1-6.bin", dir);
+    CHECK(mkdir(path, 0755) == 0);                          /* not a file */
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=6 HTTP/1.0\r\n\r\n"), 404);
+    CHECK(rmdir(path) == 0);
+    /* an address that names no call */
+    CHECK_EQ_I(code_of("GET /calls/spec HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=2 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?call=4 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=0&call=4 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=4&call=4 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=2&call=4x HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=2&call=../4 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=2&port=2&call=4 HTTP/1.0\r\n\r\n"), 400);
+    CHECK_EQ_I(code_of("POST /calls/spec?port=2&call=4 HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
+    /* a reader that goes away half way: the file is let go of (the count
+     * of descriptors at the end of the run says so) */
+    if (open_conn(&c) >= 0) {
+        cputs(c, "GET /calls/spec?port=2&call=4 HTTP/1.0\r\n\r\n");
+        len = cread(c, spec_big, 4096, 3);
+        CHECK(len > 0);
+        close(c);
+        step(50);
+        CHECK_EQ_I(httpd_active(&H), 0);
+    } else CHECK(0);
+    /* behind the login: 401, not the login page, as for the JSON (it is the
+     * page's script that asks) */
+    strcpy(C.admin_password, "pw");
+    CHECK_EQ_I(code_of("GET /calls/spec?port=2&call=4 HTTP/1.0\r\n\r\n"), 401);
+    len = exchange("GET /calls/spec?port=1&call=1 HTTP/1.0\r\nAuthorization: Basic YWRtaW46cHc=\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.body_len == 28);
+    CHECK_EQ_I(code_of("GET /calls/log?port=2&call=4 HTTP/1.0\r\n\r\n"), 303);
+    C.admin_password[0] = 0;
+    CHECK_EQ_I(code_of("GET /calls/log.txt?port=2&call=4 HTTP/1.0\r\n\r\n"), 404);   /* no such address */
+    httpd_spec_dir(&H, NULL);
+    CHECK_EQ_I(code_of("GET /calls/spec?port=1&call=1 HTTP/1.0\r\n\r\n"), 404);
+    snprintf(path, sizeof path, "%s/2-4.bin", dir); unlink(path);
+    snprintf(path, sizeof path, "%s/1-1.bin", dir); unlink(path);
+    snprintf(path, sizeof path, "%s/1-3.bin", dir); unlink(path);
+    snprintf(path, sizeof path, "%s/1-5.bin", dir); unlink(path);
+    CHECK(rmdir(dir) == 0);
 }
 
 static void test_pages(void)
@@ -2618,6 +2734,7 @@ int main(void)
     test_restart();
     test_firmware();
     test_pages();
+    test_call_spec();
     test_two_ports();
     test_bbs_page();
     test_vpn_profile();

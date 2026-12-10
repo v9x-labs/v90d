@@ -529,9 +529,9 @@ static int own_number(const cfg_t *c, const char *dialed)
 }
 
 /* The port's further switches as libv90modem's options (v90m_cfg.options):
- * each on sets its bit; echo_search, quick_connect and v34_3429 are on by
- * default in the library, so theirs set the bit that turns them off. vfc
- * and terbo are modulations (call_start). Not here: V90M_OPT_ECHO_SEARCH
+ * each on sets its bit; echo_search, quick_connect, v34_3429 and vfc_webtv
+ * are on by default in the library, so theirs set the bit that turns them
+ * off. vfc and terbo are modulations (call_start). Not here: V90M_OPT_ECHO_SEARCH
  * (changes nothing since the search is on by default), V90M_OPT_K56_58_60
  * (private tables no other modem has: never on a line real clients call)
  * and V90M_OPT_K56_V1_NO_TRN1B (a live WebTV test only); NEG_EVENTS and
@@ -560,6 +560,7 @@ uint32_t srv_lib_options(const cfg_t *c)
         { CFG_OPT_HST_ADAPT,      V90M_OPT_HST_ADAPT,         0 },
         { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL,    0 },
         { CFG_OPT_HST_FWD_FULL,   V90M_OPT_HST_FWD_FULL,      0 },
+        { CFG_OPT_VFC_WEBTV,      0,                          V90M_OPT_NO_VFC_WEBTV_T1 },
     };
     uint32_t o = 0;
     size_t i;
@@ -621,6 +622,23 @@ void srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h)
         h->events[i].basis = n.events[i].basis;
     }
     h->n_events = i;
+    srv_vfc_record(d, &h->vfc);
+}
+
+void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
+{
+    v90m_vfc_start v;
+    memset(o, 0, sizeof *o);
+    /* the modem is the call's still (kept until the next call's dce_init);
+     * valid 0 for any call but an answering V.FC one */
+    if (!d->modem || v90m_get_vfc_start(d->modem, &v, sizeof v) < 0 || !v.valid) return;
+    o->valid = 1;
+    o->error = v.error ? v90m_err_name(v.error) : NULL;
+    o->rx_sw = v.rx_sw; o->r_far = v.r_far; o->r_ours = v.r_ours;
+    o->line_db10 = v.line_db10; o->known_bad = v.known_bad; o->t1_sw = v.t1_sw;
+    o->webtv = v.webtv; o->c0_webtv = v.c0_webtv; o->c0 = v.c0; o->cx = v.cx;
+    o->win = v.win;
+    o->win_bits = v.win_bits < 0 ? 0 : v.win_bits > 64 ? 64 : v.win_bits;
 }
 
 static void call_start(srv_t *s)
@@ -630,6 +648,7 @@ static void call_start(srv_t *s)
     int bbs, svc, acts, enc, webtv_tf, other, hst; char board[BBS_NUMBER_LEN + 1];
     s->link = SATURN_NONE;
     s->neg_offered = 0;                 /* until a modem runs for this call */
+    s->spec.kept = 0; s->spec_last = 0;    /* nor a picture */
     s->call_start = s->clock; s->call_s = 0; s->ppp_up_once = 0; s->ppp_from_s = 0;
     /* a WebTV port: every call is the box's, whatever it dialled */
     s->webtv = webtv_here(s);
@@ -843,6 +862,7 @@ static void call_start(srv_t *s)
         d.options &= ~V90M_OPT_NO_V8;
     dce_init(&s->dce, &d);
     s->neg_offered = srv_offered_of(d.modulations);
+    callspec_begin(&s->spec, s->dce.modem);
     dce_get_status(&s->dce, &s->ds);
     s->in_call = 1; s->hangup_sent = 0;
 }
@@ -942,6 +962,8 @@ static void episode_end(srv_t *s)
     const dce_status_t *d = &s->ds;
     memset(&h, 0, sizeof h);
     memcpy(h.dialed, s->tel.dialed, STATUS_DIALED_MAX); h.dialed[STATUS_DIALED_MAX] = 0;
+    callspec_end(&s->spec);
+    s->spec_last = s->tel.answered_this && s->spec.kept;
     if (s->tel.answered_this) {
         if (s->neg_offered) srv_neg_record(&s->dce, s->neg_offered, &h.neg);
         if (s->neg_offered) h.login = srv_login_how(s);
@@ -985,6 +1007,7 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             /* dropped, or the caller hung up: the call object is abandoned as it is */
             dce_get_status(&s->dce, &s->ds);
             heavy_release(s);
+            callspec_end(&s->spec);
             s->in_call = 0;
         }
         if (ts != TEL_ONHOOK) s->episode = 1;
@@ -1002,11 +1025,13 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (!dce_tick_lin(&s->dce, lin, &out)) {
             dce_get_status(&s->dce, &s->ds);
             heavy_release(s);
+            callspec_end(&s->spec);
             s->in_call = 0;
             tel_call_ended(&s->tel);
             s->last_tel = s->tel.state;
             refresh(s);
         }
+        callspec_watch(&s->spec, s->dce.state);
     } else {
         out = tone ? v90m_g711_encode(alaw, tone) : silence(s);
     }
@@ -1033,4 +1058,11 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         refresh(s);
     }
     return out;
+}
+
+int srv_spec(const srv_t *s, const callspec_t **p)
+{
+    if (!s->spec_last) return 0;
+    *p = &s->spec;
+    return 1;
 }

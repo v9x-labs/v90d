@@ -40,7 +40,7 @@ enum {
     { s, "retrain_clean" }, { s, "v92_rate_up" }, { s, "click_reneg" }, { s, "quick_connect" }, { s, "v34_3429" }, \
     { s, "x2_retrain" }, { s, "x2_alaw" }, { s, "x2_up31200" }, { s, "k56_v1" }, { s, "k56_v2_only" }, \
     { s, "k56_real" }, { s, "k56_alaw" }, { s, "v23_half" }, { s, "v23_caller_fwd" }, \
-    { s, "hst_adapt" }, { s, "hst_full_level" }, { s, "hst_fwd_full" }
+    { s, "hst_adapt" }, { s, "hst_full_level" }, { s, "hst_fwd_full" }, { s, "vfc_webtv" }
 typedef struct { int sec; const char *name; } keydef_t;
 static const keydef_t keydefs[K_COUNT] = {
     { S_NETWORK, "lan" }, { S_NETWORK, "address" }, { S_NETWORK, "netmask" }, { S_NETWORK, "gateway" },

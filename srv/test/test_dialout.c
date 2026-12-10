@@ -5,7 +5,9 @@
  * line, no carrier, a key while dialling, DTR. And the line interface's DC taken out
  * of what it hears (dialout_dcblock). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <math.h>
 #include "test.h"
 #include "dialout.h"
@@ -33,6 +35,13 @@ static void to_host(void *ctx, const uint8_t *o, size_t n)
 static void logline(void *ctx, const char *m) { (void)ctx; printf("    log: %s\n", m); }
 static int16_t clip(double x) { long q = lrint(x); return (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q); }
 static double peer(void *u, double rx) { (void)u; return answer_tick(&A, clip(rx)); }
+/* the band of 62.5 Hz with the highest level in slice i of s */
+static int loudest(const v90m_spec_t *s, unsigned i)
+{
+    int b, best = 0;
+    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] > s->lvl[i][best]) best = b;
+    return best;
+}
 static void say(const char *s) { CHECK_EQ_I((int)dialout_host(&D, (const uint8_t *)s, strlen(s)), (int)strlen(s)); }
 
 static void setup(void)
@@ -110,6 +119,7 @@ static void test_connect_and_data(void)
 {
     char digits[32], want[64];
     uint8_t far[64]; int k;
+    const callspec_t *sp = NULL;
     printf("  a V.34 answerer:\n");
     setup();
     say("ATE0V1\r");
@@ -119,6 +129,10 @@ static void test_connect_and_data(void)
     CHECK(strstr(host, "No call yet") != NULL);
     host_n = 0;
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, "0123456789*#", digits);
+    /* the start-up picture runs from the dialling to data mode, then stops */
+    CHECK(D.spec.kept && !D.spec.live && D.spec.m == D.dce.modem);
+    CHECK(D.spec.rx.n > 50 && D.spec.rx.n < 1000 && D.spec.tx.n == D.spec.rx.n);
+    CHECK_EQ_I(dialout_spec(&D, &sp), 0);                /* not until the call has ended */
     printf("    digits heard: %s; to the host: %s\n", digits, host);
     CHECK(strcmp(digits, "0123456789*#") == 0);
     CHECK_EQ_I(D.state, DIALOUT_ONLINE);
@@ -207,6 +221,39 @@ static void test_connect_and_data(void)
     printf("    its line: %s down %u up %u, %u s, V.8 %s, JM %s, last on %s\n", D.call.dialed,
            (unsigned)D.call.down_bps, (unsigned)D.call.up_bps, (unsigned)D.call.duration_s,
            D.call.neg.used_v8 ? "yes" : "no", D.call.neg.far_menu ? "came" : "did not come", D.call.neg.trying);
+
+    /* its start-up picture, now the call has ended: off the modem, and the
+     * call's own. We called: the answerer's 2100 Hz (band 33) came in, and
+     * our V.8 went out on V.21's low channel (980 and 1180 Hz: bands 15 to
+     * 19, band b reading 62.5 b - 15.6 to 62.5 b + 46.9 Hz). Kept as the dial-out modem's (port 3) by the daemon. */
+    CHECK(dialout_spec(&D, &sp) == 1 && sp == &D.spec && sp->m == NULL);
+    if (sp) {
+        unsigned i, heard = 0, sent = 0;
+        char dir[] = "/tmp/v90d-spec-out-XXXXXX", path[200];
+        for (i = 0; i < sp->rx.n; i++) heard += loudest(&sp->rx, i) == 33;
+        for (i = 0; i < sp->tx.n; i++) { int b = loudest(&sp->tx, i); sent += b >= 15 && b <= 19; }
+        printf("    its start-up picture: %u slices, 2100 Hz heard in %u, V.21 low sent in %u\n",
+               (unsigned)sp->rx.n, heard, sent);
+        CHECK(heard >= 10);
+        CHECK(sent >= 10);
+        CHECK(mkdtemp(dir) != NULL);
+        CHECK_EQ_I(callspec_store(dir, 3, 1, sp, CALLSPEC_KEEP), 0);
+        snprintf(path, sizeof path, "%s/3-1.bin", dir);
+        {
+            FILE *f = fopen(path, "rb");
+            uint8_t h[14]; long len = -1;
+            CHECK(f != NULL);
+            if (f) {
+                CHECK_EQ_I(fread(h, 1, 14, f), 14);
+                fseek(f, 0, SEEK_END); len = ftell(f); fclose(f);
+                CHECK(memcmp(h, "V9SP\x01\x40\x32\x00", 8) == 0);
+                CHECK_EQ_I((unsigned)h[8] | (unsigned)h[9] << 8, sp->rx.n);
+            }
+            CHECK_EQ_I(len, 28 + ((long)sp->rx.n + sp->tx.n) * 64);
+        }
+        unlink(path);
+        CHECK(rmdir(dir) == 0);
+    }
 }
 
 static void test_far_hangs_up_and_dtr(void)

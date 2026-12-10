@@ -3942,3 +3942,80 @@ not looked into.
 - Known, not fixed here: a V.32bis caller that never reverses AA (the same
   WebTV, and 1 in 4 Courier calls on the bench) ends in V32_ERR_NO_TONE.
   The fix is in libv90modem 0.8.11.
+
+## 0.18.1-rc2: start-up spectrogram on the call page (with libv90modem 0.8.11)
+
+Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
+
+- **Capture.** Every call a modem runs for (the ports' answered calls and the
+  HT813's dial-out calls) keeps a picture of its start-up: received and sent,
+  64 bands of 62.5 Hz, 50 slices a second, up to data mode, the end of the
+  call or 20 s. Two `v90m_spec_t` per port and for the dial-out modem, static,
+  attached when the modem is made (`srv/callspec.c`); frozen on our side too
+  when the modem leaves training, then frozen and detached at the end.
+- **Storage.** At the end of the call `/tmp/v90d.spec/<port>-<call>.bin`
+  (port 3: the dial-out modem): the received then the sent `V9SP` block. The
+  newest 4 per port are kept; the folder is emptied when the daemon starts.
+  `V90D_SPEC_DIR` moves it for tests.
+- **Serving.** `GET /calls/spec?port=N&call=M`, `application/octet-stream`,
+  behind the login of the logs (401 without it); 404 when there is none,
+  400 on a bad port or call. The file (up to 128 KB) is sent from the open
+  file in pieces after the head.
+- **The window.** The call-log window on the calls page and its Copy button
+  are unchanged, and so is `/calls/log` (plain text; Copy copies that text
+  alone). /ui.js draws the picture on a canvas from
+  `/calls/spec` and `/calls/log.json`: "Caller, heard" over "Us, sent"
+  ("Answerer, heard" and "Us, calling: sent" on calls we made), seconds,
+  0 to 4000 Hz, -70 to -5 dBm0 from dark blue to white, and a line at each
+  timeline event labelled with stage and modulation. Without a picture:
+  "No start-up picture kept for this call".
+- **Two tabs** (George, after the bench, 2026-12-09). The window shows
+  "Log" first (the text, exactly as before) and "Start-up picture" (the
+  canvas, or the line saying there is none or that it could not be read).
+  Copy and Close stay in the one row under both; Copy copies the text from
+  either tab (the hidden text is moved off the screen, not removed, so it
+  can still be selected; where the copy fails the Log tab comes back with
+  the text selected). The tabs look like the pages' switches (`.sw`, the
+  chosen one as `.sw b`), carry role tab and tabpanel with aria-selected,
+  and take Tab, Enter, Space and the arrow keys; Tab still goes round
+  inside the window. The picture is fetched as the window opens, and its
+  panel is the text's height (60vh): the window is no taller than before.
+- **libv90modem 0.8.11 pinned** (tag v0.8.11, f52ec17; `fw/setup.sh`). The
+  library feeds the picture from its own sample tick, so the stand-in
+  (`dce/spec_stub.[ch]`) is gone. It freezes the picture itself at
+  CONNECTED and ENDED; our freeze at data mode and at the end stays, since a
+  second freeze changes nothing. `v90m_spec_write` returns the size the
+  record needs whatever the buffer, so the store refuses a record under 14
+  octets or over its buffer. A pure tone reads 0.2 to 3 dB under its level
+  (a -10 dBm0 2100 Hz tone reads -11.5 in the test), and band b is centred
+  at 62.5 b + 15.6 Hz: the page's Hz ticks sit there.
+- **V.FC: WebTV training layout** (`vfc_webtv`, per port, on by default;
+  Modem page, a V.FC section). Off sets `V90M_OPT_NO_VFC_WEBTV_T1`: a
+  caller whose frames carry a WebTV's mark then gets a Courier's training
+  1 switch (8191), not a WebTV's (7936). Every other caller is the same
+  either way.
+- **V.FC start-up in the call's log.** At the end of an answered V.FC call
+  `v90m_get_vfc_start` is read with the rest of the negotiation log
+  (`srv_neg_record`). The log text, which Copy copies, gets a short block
+  after the timeline: the engine's error, the caller's switch, R, C0 (and
+  whether it is the WebTV's) and mark, our switch, R and line estimate, the
+  known symbols missed and the last 64 bits decoded. `/calls/log.json` has
+  the same as `vfc_start` (null on any other call). Tested end to end
+  against the library's own V.FC test caller: a WebTV (7936 both ways, its
+  mark), the switch off (8191) and a caller that sends no E
+  (VFCA_ERR_NO_E, in the text).
+- V.32: 0.8.11 gives a V.32 far end 9600. Nothing in v90d assumed 4800:
+  V.32 and V.32bis calls are `V90M_CONN_V32BIS` with the library's rate.
+- Tests: cfg 5492 checks (config 1109, status 836, settings 1125, httpd
+  2312), srv 1877, dialout 138, rig 26, orig 56, the other srv suites, dce,
+  ppp, tel and fw/drv all 0 failures. `make -C srv test-ns`: ns_nat 95 and
+  ns_upnp 14 pass; ns_call fails the same 24 checks as origin/main (its
+  settings post during the call, which settings_apply refuses on main too,
+  and what follows from it).
+- Size: the HT802 package is 3022472 octets (main 3016552, +5920), v90nv
+  3012604 (main 3006660), the base 3013120 of 3145728: 132608 octets free.
+  The ARM daemon's bss is 2785896 (main's binary 2324344, +461552: three
+  picture pairs and the write buffer), its text 1138588 (main 1122168).
+- Bench (not done here): Courier calls at V.90, V.FC and V.32bis, and a
+  WebTV on V.FC; the page shows the start-up both ways, the V.FC block reads
+  right and the calls are no worse than 0.18.1-rc1.

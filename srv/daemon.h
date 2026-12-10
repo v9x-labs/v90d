@@ -19,6 +19,7 @@ extern const char *lan_if;          /* the network interface name */
 extern int         tun_fd[PORTS];   /* each port's TUN device, or -1 */
 extern char        tun_name[PORTS][16];
 extern int         net_dirty;       /* set when addresses or NAT changed; netsvc_apply clears it */
+extern const char *spec_dir;       /* where the calls' start-up pictures go (callspec.h) */
 
 /* a line in the daemon's log (levels are CFG_LOG_* from config.h) */
 void        logf_(int level, const char *fmt, ...);

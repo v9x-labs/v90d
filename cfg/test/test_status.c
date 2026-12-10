@@ -910,6 +910,10 @@ static void test_call_log(void)
      * while a log is open, and by the browser itself only without script */
     CHECK(has(html, "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>"));
     CHECK(has(html, "<section id=\"calls\">") && has(html, ".pop{") && !has(html, "<script>"));
+    /* its tabs in the switches' look; the picture as tall as the text */
+    CHECK(has(html, ".pop .sw a[aria-selected=true]{background:var(--bt);border-color:var(--bt);color:#fff}"));
+    CHECK(has(html, ".pop .pic{height:60vh;") && has(html, ".pop textarea{display:block;width:100%;height:60vh;"));
+    CHECK(has(html, ".pop .pic canvas{display:block;max-width:100%;max-height:100%;"));
     CHECK(has(html, "<td>-</td></tr>"));
     CHECK(!has(html, "call=1\""));
     CHECK(status_render_json(&p1, json, sizeof json) > 0);
@@ -1050,6 +1054,54 @@ static void test_call_log(void)
         CHECK(has(html, "(our fallback, nothing heard from the far end)\n"));
         CHECK_EQ_I(status_render_call_log(all, 4, 1, 0, html, sizeof html), STATUS_NO_CALL);
         CHECK_EQ_I(status_render_call_log(both, STATUS_PORT_FXO, 1, 0, html, sizeof html), STATUS_NO_CALL);
+    }
+
+    /* a V.FC call's start-up as our receiver saw it: after the timeline, in
+     * the text the Copy button copies, and in the JSON; none for the rest */
+    {
+        static status_t pv;
+        const status_t *only[STATUS_PORTS] = { &pv, NULL, NULL };
+        st_call_t v;
+        memset(&v, 0, sizeof v);
+        status_init(&pv);
+        v.tel_result = ST_TEL_ANSWERED; v.neg.valid = 1;
+        v.neg.stage = "train"; v.neg.modulation = "none"; v.neg.error = "VFCA_ERR_NO_E";
+        v.neg.n_events = 1; v.neg.events[0].at_ms = 3200; v.neg.events[0].stage = "train";
+        v.neg.events[0].modulation = "none"; v.neg.events[0].trying = "V.FC"; v.neg.events[0].basis = ST_BASIS_HEARD;
+        v.neg.vfc.valid = 1; v.neg.vfc.error = "VFCA_ERR_NO_E";
+        v.neg.vfc.rx_sw = 7936; v.neg.vfc.r_far = 0; v.neg.vfc.r_ours = 0xFFC5; v.neg.vfc.line_db10 = 314;
+        v.neg.vfc.known_bad = 3; v.neg.vfc.t1_sw = 7936; v.neg.vfc.webtv = 1; v.neg.vfc.c0_webtv = 1;
+        v.neg.vfc.c0 = 0x1234567u; v.neg.vfc.cx = 0xABCDEu; v.neg.vfc.win = 0x0123456789ABCDEFull; v.neg.vfc.win_bits = 64;
+        status_add_call(&pv, &v);
+        CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
+        CHECK(has(html, "  3.2  stage train, modulation none, V.8 no, on V.FC (heard)\n"
+                        "\nV.FC start-up (as our receiver saw it): error VFCA_ERR_NO_E\n"
+                        "  Caller: switch at symbol 7936, R none, C0 0x1234567 (the WebTV's), WebTV mark yes (0x00abcde)\n"
+                        "  Us: switch at its symbol 7936, R 0xffc5, line estimate 31.4 dB\n"
+                        "  Known symbols missed: 3; last bits: 0x0123456789abcdef (64 decoded, newest first)\n"));
+        CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"error\":\"VFCA_ERR_NO_E\",\"vfc_start\":{\"error\":\"VFCA_ERR_NO_E\",\"rx_sw\":7936,"
+                        "\"r_far\":null,\"r_ours\":65477,\"line_db10\":314,\"known_bad\":3,\"t1_sw\":7936,"
+                        "\"webtv\":true,\"c0_webtv\":true,\"c0\":19088743,\"cx\":703710,"
+                        "\"win\":\"0x0123456789abcdef\",\"win_bits\":64},\"events_dropped\":0,"));
+        /* early in the start-up: nothing heard yet, nothing sent */
+        v.neg.vfc.error = NULL; v.neg.vfc.rx_sw = -1; v.neg.vfc.r_ours = 0; v.neg.vfc.line_db10 = -1;
+        v.neg.vfc.known_bad = 0; v.neg.vfc.t1_sw = 0; v.neg.vfc.webtv = 0; v.neg.vfc.c0_webtv = 0;
+        v.neg.vfc.c0 = 0; v.neg.vfc.cx = 0; v.neg.vfc.win = 0; v.neg.vfc.win_bits = 0;
+        status_add_call(&pv, &v);
+        CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nV.FC start-up (as our receiver saw it): error none\n"
+                        "  Caller: switch at symbol none heard, R none, C0 none, WebTV mark no\n"
+                        "  Us: switch at its symbol not reached, R none, line estimate none\n"
+                        "  Known symbols missed: 0; last bits: none decoded\n"));
+        CHECK(status_render_call_log(only, 1, 2, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"vfc_start\":{\"error\":\"none\",\"rx_sw\":null,\"r_far\":null,\"r_ours\":null,"
+                        "\"line_db10\":null,\"known_bad\":0,\"t1_sw\":null,\"webtv\":false,"));
+        /* any other call: no block, null in the JSON */
+        v.neg.vfc.valid = 0;
+        status_add_call(&pv, &v);
+        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0 && !has(html, "V.FC start-up"));
+        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"vfc_start\":null,"));
     }
 
     /* no log, no such call, no such port */

@@ -100,6 +100,7 @@ daemon's decision.
 | modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
 | modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
 | modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
+| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; off, a Courier's (8191) for every caller | `on` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -510,6 +511,12 @@ the same as JSON (404 when the history no longer has the call, or it has no
 log). `M` is the call's `number` in the port's `status.json`, counted from 1
 since start-up, so it begins again after a restart.
 
+An answered V.FC call's text ends with its start-up as our receiver saw
+it (libv90modem's `v90m_get_vfc_start`): the engine's error, the caller's
+switch, R, C0 (and whether it is a WebTV's) and mark, our training 1's
+switch, R and line estimate, the known symbols missed and the last 64 bits
+decoded. The JSON has it as `vfc_start` (null on any other call).
+
 On `/calls` the script (/ui.js) opens the text in a window on the page, with
 Copy and Close (Esc or a click outside close it too). Tab goes round inside
 it, and only the reply to the link followed last is shown. Copy uses the old
@@ -518,6 +525,35 @@ not work the text is left selected. Without the script, or when the text
 cannot be had (the login has ended), the link is followed as any other. The
 page of calls is read again every 15 s: by the script, which waits while a
 log is open, or without script by a `meta refresh`.
+
+The window has two tabs, "Log" (shown first: the text) and "Start-up
+picture"; Copy and Close sit under both, and Copy copies the text alone
+from either. Tab goes round the tabs, the panel shown, Copy and Close;
+Enter or Space on a tab shows it, and the arrow keys move between them.
+The picture is fetched when the window opens, so the tab shows it at once,
+as tall as the text.
+
+Every call a modem ran for keeps a spectrogram of its first seconds, both ways: what
+we heard and what we sent, in 64 bands of 62.5 Hz (0 to 4000 Hz) 50 times a
+second, from the answer (or, on the dial-out modem, the end of the
+dialling) up to data mode, the end of the call or 20 s. The capture is
+libv90modem's (`v90m_spec_*`, 0.8.11); it stops at data mode, so nothing
+of what the call carried is kept. At the end of the call the daemon writes
+it to `/tmp/v90d.spec/<port>-<call>.bin` (port 3 for the dial-out modem):
+two `V9SP` blocks as `v90m_spec_write()` makes them, received then sent,
+128 KB at most. The newest 4 calls of a port are kept, older ones deleted,
+and the folder is emptied when the daemon starts, as the call numbers begin
+again. `GET /calls/spec?port=N&call=M` serves the file as
+`application/octet-stream` behind the login of the logs (401 without it,
+as for the JSON); 404 when there is none, 400 when the address names no
+call. The script asks for it and for `/calls/log.json` with the link's
+query, and draws on a canvas "Caller, heard" above "Us, sent" (on calls we
+made "Answerer, heard" and "Us, calling: sent"), seconds along, 0 to
+4000 Hz up, -70 to -5 dBm0 from dark blue through red and yellow to white,
+and a line at each event of the timeline labelled with its stage and
+modulation. Without a picture (404, or one with nothing in it) it says "No
+start-up picture kept for this call" in its tab; the text and Copy are the
+same either way.
 
 It says what we offered, whether the caller used V.8, the caller's V.8 menu
 (CM) and our joint menu (JM), the furthest stage reached, the modulation
@@ -680,9 +716,10 @@ included.
 |---|---|
 | `GET` or `HEAD` on `/`, `/calls`, `/status.json`, `/config` (query string ignored) | 200 |
 | `GET` or `HEAD` on `/calls/log`, `/calls/log.json` with `port=N&call=M` | 200, or 404 when there is no such log |
+| `GET` or `HEAD` on `/calls/spec` with `port=N&call=M` | 200 with the call's start-up picture, 404 when none is kept, 400 when the address names no call |
 | `GET` or `HEAD` on `/settings` | 200, or 401 (below) |
 | `POST` on `/settings` | 303, or one of the refusals below |
-| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/calls/log.json` and for posts |
+| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/calls/log.json`, `/calls/spec` and for posts |
 | `POST /login` with the user name `admin` and the admin password | 303 to `/` with the session cookie; wrong: 401 with the page again, then 429 for a second |
 | `GET /logout` | 303 to `/`, the session of that cookie is over |
 | `POST /restart` (authorised, same origin) | 200, and `restart_asked` is set for the owner of the server |

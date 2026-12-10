@@ -285,6 +285,10 @@ static const opt_row_t opt_hst[] = {
     { CFG_OPT_V23_CALLER_FWD, "V.23 direction", { "Off: the box sends the 1200 (Minitel, Prestel)",
                                                   "On: the caller sends the 1200" } },
 };
+static const opt_row_t opt_vfc[] = {
+    { CFG_OPT_VFC_WEBTV, "V.FC: WebTV training layout", { "Off: a Courier's training for every caller (switch at 8191)",
+                                                         "On: a caller whose frames carry a WebTV's mark gets our switch at 7936, where its own is" } },
+};
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
     int i;
@@ -582,6 +586,12 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " transmit level and forward at 9600 at most unless turned up here: a USR Courier on the"
                 " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
                 " agree its direction: both ends must be set the same.</p></section>\n");
+    opt_section(&b, c, "V.FC", opt_vfc, (int)(sizeof opt_vfc / sizeof opt_vfc[0]),
+                "<p>This acts only on a port with V.FC on, when it answers. A WebTV box's V.FC"
+                " start-up stalled against our Courier layout (no R or E from it); on by default, it"
+                " moves our training 1's switch for a caller that identifies as a WebTV and changes"
+                " nothing for any other caller. Each V.FC call's log has its start-up as our receiver"
+                " saw it.</p></section>\n");
     }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
