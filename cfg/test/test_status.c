@@ -936,7 +936,7 @@ static void test_call_log(void)
     CHECK(has(json, "\"offered\":[\"v22bis\",\"v22\",\"v21\"],\"used_v8\":false,\"quick_connect\":false,\"v8_menu\":null,\"stage\":\"train\""));
     CHECK(has(json, "\"modulation\":\"none\",\"trying\":\"V.21\",\"basis\":\"trying\",\"data_reached\":false"));
     CHECK(has(json, "{\"at_ms\":6150,\"stage\":\"train\",\"modulation\":\"none\",\"used_v8\":false,"
-                    "\"trying\":\"V.21\",\"basis\":\"trying\"}]}"));
+                    "\"trying\":\"V.21\",\"basis\":\"trying\"}],\"decisions\":[]}"));
     /* the login: none here; and who decided one, in words and in JSON */
     CHECK(has(html, "after 0:00:34\nLogin: none\n\nOffered:"));
     CHECK(has(json, "\"end\":\"train_failed\",\"login\":\"none\",\"offered\""));
@@ -1072,36 +1072,85 @@ static void test_call_log(void)
         v.neg.vfc.rx_sw = 7936; v.neg.vfc.r_far = 0; v.neg.vfc.r_ours = 0xFFC5; v.neg.vfc.line_db10 = 314;
         v.neg.vfc.known_bad = 3; v.neg.vfc.t1_sw = 7936; v.neg.vfc.webtv = 1; v.neg.vfc.c0_webtv = 1;
         v.neg.vfc.c0 = 0x1234567u; v.neg.vfc.cx = 0xABCDEu; v.neg.vfc.win = 0x0123456789ABCDEFull; v.neg.vfc.win_bits = 64;
+        v.neg.vfc.s_ms = 2530; v.neg.vfc.s_dbm10 = -382; v.neg.vfc.res_dbm10 = -550; v.neg.vfc.e_after_sw = 27104;
         status_add_call(&pv, &v);
         CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
         CHECK(has(html, "  3.2  stage train, modulation none, V.8 no, on V.FC (heard)\n"
                         "\nV.FC start-up (as our receiver saw it): error VFCA_ERR_NO_E\n"
                         "  Caller: switch at symbol 7936, R none, C0 0x1234567 (the WebTV's), WebTV mark yes (0x00abcde)\n"
+                        "  Caller: S heard at 2530 ms, -38.2 dBm0 (our echo residue -55.0); E 27104 symbols after its switch\n"
                         "  Us: switch at its symbol 7936, R 0xffc5, line estimate 31.4 dB\n"
                         "  Known symbols missed: 3; last bits: 0x0123456789abcdef (64 decoded, newest first)\n"));
         CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, "\"error\":\"VFCA_ERR_NO_E\",\"vfc_start\":{\"error\":\"VFCA_ERR_NO_E\",\"rx_sw\":7936,"
                         "\"r_far\":null,\"r_ours\":65477,\"line_db10\":314,\"known_bad\":3,\"t1_sw\":7936,"
                         "\"webtv\":true,\"c0_webtv\":true,\"c0\":19088743,\"cx\":703710,"
-                        "\"win\":\"0x0123456789abcdef\",\"win_bits\":64},\"events_dropped\":0,"));
+                        "\"win\":\"0x0123456789abcdef\",\"win_bits\":64,\"s_ms\":2530,\"s_dbm10\":-382,\"res_dbm10\":-550,"
+                        "\"e_after_sw\":27104},\"events_dropped\":0,"));
         /* early in the start-up: nothing heard yet, nothing sent */
         v.neg.vfc.error = NULL; v.neg.vfc.rx_sw = -1; v.neg.vfc.r_ours = 0; v.neg.vfc.line_db10 = -1;
         v.neg.vfc.known_bad = 0; v.neg.vfc.t1_sw = 0; v.neg.vfc.webtv = 0; v.neg.vfc.c0_webtv = 0;
         v.neg.vfc.c0 = 0; v.neg.vfc.cx = 0; v.neg.vfc.win = 0; v.neg.vfc.win_bits = 0;
+        v.neg.vfc.s_ms = -1; v.neg.vfc.s_dbm10 = ST_VFC_NO_DB; v.neg.vfc.res_dbm10 = ST_VFC_NO_DB; v.neg.vfc.e_after_sw = -1;
         status_add_call(&pv, &v);
         CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
         CHECK(has(html, "\nV.FC start-up (as our receiver saw it): error none\n"
                         "  Caller: switch at symbol none heard, R none, C0 none, WebTV mark no\n"
+                        "  Caller: S not heard (our echo residue none); E none\n"
                         "  Us: switch at its symbol not reached, R none, line estimate none\n"
                         "  Known symbols missed: 0; last bits: none decoded\n"));
         CHECK(status_render_call_log(only, 1, 2, 1, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, "\"vfc_start\":{\"error\":\"none\",\"rx_sw\":null,\"r_far\":null,\"r_ours\":null,"
                         "\"line_db10\":null,\"known_bad\":0,\"t1_sw\":null,\"webtv\":false,"));
+        CHECK(has(json, "\"win_bits\":0,\"s_ms\":null,\"s_dbm10\":null,\"res_dbm10\":null,\"e_after_sw\":null},"));
+        /* no S heard, but how loud the caller got */
+        v.neg.vfc.s_dbm10 = -612; v.neg.vfc.res_dbm10 = -548;
+        status_add_call(&pv, &v);
+        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0);
+        CHECK(has(html, "  Caller: S not heard, -61.2 dBm0 (our echo residue -54.8); E none\n"));
         /* any other call: no block, null in the JSON */
         v.neg.vfc.valid = 0;
         status_add_call(&pv, &v);
-        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0 && !has(html, "V.FC start-up"));
-        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"vfc_start\":null,"));
+        CHECK(status_render_call_log(only, 1, 4, 0, html, sizeof html) > 0 && !has(html, "V.FC start-up"));
+        CHECK(status_render_call_log(only, 1, 4, 1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"vfc_start\":null,"));
+    }
+
+    /* V.92's upstream given up (decision v92_no_rate, libv90modem 0.8.12):
+     * a line of the timeline at its time, and in the JSON's decisions */
+    {
+        static status_t pn;
+        const status_t *only[STATUS_PORTS] = { &pn, NULL, NULL };
+        st_call_t v;
+        memset(&v, 0, sizeof v);
+        status_init(&pn);
+        v.tel_result = ST_TEL_ANSWERED; v.neg.valid = 1; v.neg.data_reached = 1;
+        v.neg.stage = "data"; v.neg.modulation = "V.90"; v.neg.error = "none";
+        v.neg.n_events = 2;
+        v.neg.events[0].at_ms = 6900; v.neg.events[0].stage = "train"; v.neg.events[0].modulation = "V.92";
+        v.neg.events[0].trying = "V.92"; v.neg.events[0].basis = ST_BASIS_V8; v.neg.events[0].used_v8 = 1;
+        v.neg.events[1].at_ms = 13220; v.neg.events[1].stage = "data"; v.neg.events[1].modulation = "V.90";
+        v.neg.events[1].trying = "V.90"; v.neg.events[1].basis = ST_BASIS_V8; v.neg.events[1].used_v8 = 1;
+        v.neg.no_rate.n = 1; v.neg.no_rate.at_ms = 8420; v.neg.no_rate.action = "retrain";
+        status_add_call(&pn, &v);
+        CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
+        CHECK(has(html, "  6.9  stage train, modulation V.92, V.8 yes, on V.92 (V.8)\n"
+                        "  8.4  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
+                        " V.90 from here\n"
+                        "  13.2  stage data, modulation V.90, V.8 yes, on V.90 (V.8)\n"));
+        CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "],\"decisions\":[{\"at_ms\":8420,\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1}]}"));
+        /* after the last event, and twice in one call */
+        v.neg.no_rate.n = 2; v.neg.no_rate.at_ms = 14000;
+        status_add_call(&pn, &v);
+        CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
+        CHECK(has(html, "  13.2  stage data, modulation V.90, V.8 yes, on V.90 (V.8)\n"
+                        "  14.0  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
+                        " V.90 from here (2 times)\n"));
+        /* none: no line, an empty list */
+        v.neg.no_rate.n = 0;
+        status_add_call(&pn, &v);
+        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0 && !has(html, "v92_no_rate"));
+        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && has(json, ",\"decisions\":[]}"));
     }
 
     /* no log, no such call, no such port */

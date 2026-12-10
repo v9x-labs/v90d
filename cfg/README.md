@@ -100,7 +100,8 @@ daemon's decision.
 | modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
 | modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
 | modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
-| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; off, a Courier's (8191) for every caller | `on` |
+| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering a caller whose frames carry a WebTV's mark, the WebTV adaptations: our training 1 switch at 7936 where a WebTV's own is, and longer waits for its late training 1 and its late E; off, a Courier's start-up (8191) for every caller | `on` |
+| modem | `v92_up_lc` | `on`, `off`: with `v92`, answering, V.92's upload design at most LC (42666), as up to libv90modem 0.8.11; off, up to 2 LC for a caller whose modem allows only faster upload rates. Either way a design that fits none gives V.92's upload up and retrains to V.90 (decision `v92_no_rate`) | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -512,10 +513,21 @@ log). `M` is the call's `number` in the port's `status.json`, counted from 1
 since start-up, so it begins again after a restart.
 
 An answered V.FC call's text ends with its start-up as our receiver saw
-it (libv90modem's `v90m_get_vfc_start`): the engine's error, the caller's
-switch, R, C0 (and whether it is a WebTV's) and mark, our training 1's
-switch, R and line estimate, the known symbols missed and the last 64 bits
-decoded. The JSON has it as `vfc_start` (null on any other call).
+it (libv90modem's `v90m_get_vfc_start`): the start-up's error ("none" for
+a call that reached data mode, however it ended), the caller's switch, R,
+C0 (and whether it is a WebTV's) and mark, its S (when it was heard after
+our training 1 began, how loud, against our echo's residue) and how many
+symbols after its switch its E came, our training 1's switch, R and line
+estimate, the known symbols missed and the last 64 bits decoded. The JSON
+has it as `vfc_start` (null on any other call; a value not measured is
+null).
+
+When V.92's answerer gives its PCM upload up because no upload rate the
+caller's modem allows fits its design (libv90modem's decision
+`v92_no_rate`, a retrain to V.90), the timeline has a line for it at its
+time, and the JSON lists it in `decisions` (`at_ms`, `rule`, `action`,
+`count`; an empty list otherwise). The system log has every decision as
+before.
 
 On `/calls` the script (/ui.js) opens the text in a window on the page, with
 Copy and Close (Esc or a click outside close it too). Tab goes round inside

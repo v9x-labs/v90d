@@ -607,6 +607,14 @@ static void vfc_text(sbuf_t *b, const st_vfc_start_t *v)
     else sb_puts(b, "none");
     sb_puts(b, ", WebTV mark ");
     if (v->webtv) { sb_puts(b, "yes ("); put_hex(b, v->cx, 7); sb_putc(b, ')'); } else sb_puts(b, "no");
+    /* (0.8.12) its S over our echo and its E */
+    sb_puts(b, "\n  Caller: S ");
+    if (v->s_ms >= 0) { sb_puts(b, "heard at "); sb_i32(b, v->s_ms); sb_puts(b, " ms"); } else sb_puts(b, "not heard");
+    if (v->s_dbm10 != ST_VFC_NO_DB) { sb_puts(b, ", "); sb_fix1(b, v->s_dbm10); sb_puts(b, " dBm0"); }
+    sb_puts(b, " (our echo residue ");
+    if (v->res_dbm10 != ST_VFC_NO_DB) sb_fix1(b, v->res_dbm10); else sb_puts(b, "none");
+    sb_puts(b, "); E ");
+    if (v->e_after_sw >= 0) { sb_i32(b, v->e_after_sw); sb_puts(b, " symbols after its switch"); } else sb_puts(b, "none");
     sb_puts(b, "\n  Us: switch at its symbol ");
     if (v->t1_sw) sb_i32(b, v->t1_sw); else sb_puts(b, "not reached");
     sb_puts(b, ", R ");
@@ -645,13 +653,28 @@ static void vfc_json(sbuf_t *b, const st_vfc_start_t *v)
     j_num(b, "c0", v->c0, ",");
     j_num(b, "cx", v->cx, ",");
     j_key(b, "win"); sb_putc(b, '"'); put_hex(b, v->win, 16); sb_puts(b, "\",");
-    j_num(b, "win_bits", (uint64_t)v->win_bits, "},");
+    j_num(b, "win_bits", (uint64_t)v->win_bits, ",");
+    j_int_or_null(b, "s_ms", v->s_ms, -1, ",");
+    j_int_or_null(b, "s_dbm10", v->s_dbm10, ST_VFC_NO_DB, ",");
+    j_int_or_null(b, "res_dbm10", v->res_dbm10, ST_VFC_NO_DB, ",");
+    j_int_or_null(b, "e_after_sw", v->e_after_sw, -1, "},");
+}
+
+/* the timeline's line for V.92's upstream given up (decision v92_no_rate) */
+static void no_rate_text(sbuf_t *b, const st_neg_t *g)
+{
+    sb_puts(b, "  "); put_seconds(b, g->no_rate.at_ms);
+    sb_puts(b, "  decision v92_no_rate, "); sb_puts(b, known(g->no_rate.action));
+    sb_puts(b, ": no V.92 upload rate the caller allows fits our design; V.90 from here");
+    if (g->no_rate.n > 1) { sb_puts(b, " ("); sb_u64(b, g->no_rate.n); sb_puts(b, " times)"); }
+    sb_putc(b, '\n');
 }
 
 static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
 {
     const st_neg_t *g = &c->neg;
     unsigned i, n = g->n_events > STATUS_NEG_EVENTS ? STATUS_NEG_EVENTS : g->n_events;
+    int said;
     if (port == STATUS_PORT_FXO) sb_puts(b, "Dial-out modem (FXO)");
     else { sb_puts(b, "Port "); sb_u64(b, (uint64_t)port); }
     sb_puts(b, ", call "); sb_u64(b, c->number);
@@ -691,8 +714,9 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
     sb_puts(b, "\nModem error: "); sb_puts(b, known(g->error));
     sb_puts(b, c->outgoing ? "\n\nTimeline (seconds after the modem started, once dialed, up to data mode)\n"
                            : "\n\nTimeline (seconds after the answer, up to data mode)\n");
-    for (i = 0; i < n; i++) {
+    for (i = 0, said = !g->no_rate.n; i < n; i++) {
         const st_neg_event_t *e = &g->events[i];
+        if (!said && g->no_rate.at_ms < e->at_ms) { no_rate_text(b, g); said = 1; }
         if (g->dropped && i == n - 1u) { sb_puts(b, "  ... "); sb_u64(b, g->dropped); sb_puts(b, " changes not kept\n"); }
         sb_puts(b, "  "); put_seconds(b, e->at_ms);
         sb_puts(b, "  stage "); sb_puts(b, known(e->stage));
@@ -704,6 +728,7 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
         }
         sb_putc(b, '\n');
     }
+    if (!said) no_rate_text(b, g);
     if (!n) sb_puts(b, "  nothing: the call ended before the modem ran\n");
     if (g->vfc.valid) vfc_text(b, &g->vfc);
 }
@@ -750,6 +775,15 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
         j_key(b, "used_v8"); sb_puts(b, e->used_v8 ? "true," : "false,");
         j_str(b, "trying", known(e->trying), ",");
         j_str(b, "basis", name_of(basis_json, COUNT(basis_json), (long)e->basis), "}");
+    }
+    /* the decisions the log keeps: V.92's upstream given up */
+    sb_puts(b, "],\"decisions\":[");
+    if (g->no_rate.n) {
+        sb_putc(b, '{');
+        j_num(b, "at_ms", g->no_rate.at_ms, ",");
+        j_str(b, "rule", "v92_no_rate", ",");
+        j_str(b, "action", known(g->no_rate.action), ",");
+        j_num(b, "count", g->no_rate.n, "}");
     }
     sb_puts(b, "]}\n");
 }

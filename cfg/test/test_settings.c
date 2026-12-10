@@ -730,15 +730,20 @@ static void test_modem_switches(void)
     CHECK(has(html, "<section><h2>V.92, V.34, x2 and K56flex</h2>"));
     CHECK(has(html, "<section><h2>HST and V.23</h2>"));
     CHECK(has(html, "<section><h2>V.FC</h2>"));
-    CHECK(has(html, "V.FC: WebTV training layout") && has(html, "name=\"vfc_webtv\""));
+    CHECK(has(html, "V.FC: WebTV adaptations") && has(html, "name=\"vfc_webtv\"") && !has(html, "WebTV training layout"));
+    CHECK(has(html, "V.92: old upload limit (42666)") && has(html, "name=\"v92_up_lc\""));
     CHECK_EQ_I(apply(&c, "echo_search=off&quick_connect=off&v34_3429=off&up_slip=on&v32_slip=on&v90_slip=on"
                          "&retrain_clean=on&v92_rate_up=on&click_reneg=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT(CFG_OPT_UP_SLIP) | CFG_OPT(CFG_OPT_V32_SLIP) | CFG_OPT(CFG_OPT_V90_SLIP)
                          | CFG_OPT(CFG_OPT_RETRAIN_CLEAN) | CFG_OPT(CFG_OPT_V92_RATE_UP) | CFG_OPT(CFG_OPT_CLICK_RENEG)
                          | CFG_OPT(CFG_OPT_VFC_WEBTV));
-    /* the WebTV layout: on by default, off from the page */
+    /* the WebTV adaptations: on by default, off from the page */
     CHECK_EQ_I(apply(&c, "vfc_webtv=off", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS & ~CFG_OPT(CFG_OPT_VFC_WEBTV));
+    /* the old V.92 upload limit: off by default, on from the page */
+    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_V92_UP_LC)));
+    CHECK_EQ_I(apply(&c, "v92_up_lc=on", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_V92_UP_LC));
     CHECK_EQ_I(apply(&c, "x2_retrain=on&x2_alaw=on&x2_up31200=on&k56_v1=on&k56_real=on&k56_alaw=on"
                          "&v23_half=on&v23_caller_fwd=on&hst_adapt=on&hst_full_level=on&hst_fwd_full=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_X2_RETRAIN) | CFG_OPT(CFG_OPT_X2_ALAW) | CFG_OPT(CFG_OPT_X2_UP31200)

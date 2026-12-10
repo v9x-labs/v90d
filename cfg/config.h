@@ -134,9 +134,15 @@
  *   hst_fwd_full [off]        HST: our forward channel up to 14400, not 9600.
  *                             Experimental.
  *   vfc_webtv [on]            V.FC answering: a caller whose frames carry a
- *                             WebTV's mark gets our training 1 switch where
- *                             a WebTV's own is (7936, not 8191). Off: a
- *                             Courier's for every caller.
+ *                             WebTV's mark gets the WebTV adaptations: our
+ *                             training 1 switch where a WebTV's own is (7936,
+ *                             not 8191), and a wait for its late training 1
+ *                             and late E. Off: a Courier's start-up for
+ *                             every caller.
+ *   v92_up_lc [off]           V.92 answering: the PCM upstream's design on
+ *                             LC alone (42666 bit/s at most), as up to
+ *                             libv90modem 0.8.11. Off: up to 2 LC where the
+ *                             caller's Ja enables no rate LC carries.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -305,8 +311,10 @@ enum {
     CFG_OPT_HST_ADAPT,      /* hst_adapt: HST's forward ceiling and level from the line */
     CFG_OPT_HST_FULL_LEVEL, /* hst_full_level: HST at the transmit level, not 6 dB under */
     CFG_OPT_HST_FWD_FULL,   /* hst_fwd_full: HST's forward channel up to 14400 (experimental) */
-    CFG_OPT_VFC_WEBTV,      /* vfc_webtv: V.FC answering, a WebTV's training 1 layout for a caller
-                               with its mark (default on; off = V90M_OPT_NO_VFC_WEBTV_T1) */
+    CFG_OPT_VFC_WEBTV,      /* vfc_webtv: V.FC answering, the WebTV adaptations for a caller with
+                               its mark (default on; off = V90M_OPT_NO_VFC_WEBTV_T1) */
+    CFG_OPT_V92_UP_LC,      /* v92_up_lc: V.92 answering, the PCM upstream design on LC alone, as
+                               up to libv90modem 0.8.11 (V90M_OPT_V92_UP_LC) */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
