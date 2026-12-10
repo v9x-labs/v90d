@@ -285,17 +285,17 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
  *   row number, up to data-max rows, without leaving the page. A browser
  *   without it posts the button: the page is saved and comes back with one
  *   more row (settings.h);
- * - a link marked data-pop opens the text it leads to in a window on the
- *   page, with Copy and Close, and Tab goes round inside it. Only the reply
- *   to the link followed last is used, and none once the window was closed
- *   (or Esc pressed). Without the script, or when the text cannot be had (a
- *   login that has ended), the link is followed as any other. Copy is the
- *   old execCommand: the clipboard's newer interface needs https;
- * - the page of calls (id="calls") is read again every 15 s, but not while
- *   such a window is open (without script the page does it itself). */
+ * - the log of a call (#sp, status.c) gets its start-up picture: the two
+ *   V9SP blocks of /calls/spec (srv/callspec.h), heard on top and sent
+ *   below, 0 to 4000 Hz up the side and seconds along the bottom, the level
+ *   from dark blue through red and yellow to white (-70 to -5 dBm0), and a
+ *   line at each of the start-up's events (data-e) with its name. A call
+ *   without one says so;
+ * - the page of calls (id="calls") is read again every 15 s (without script
+ *   the page does it itself). */
 #define PAGE_JS \
     "(function(){\n" \
-    "var d=document,pop=null,from=null,ask=0;\n" \
+    "var d=document;\n" \
     "function add(e,b){\n" \
     " if(b.getAttribute('name')!=='add'||!b.getAttribute('data-tpl'))return;\n" \
     " var t=d.getElementById(b.getAttribute('data-tpl')),r=d.getElementById(b.getAttribute('data-rows'));\n" \
@@ -309,71 +309,68 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " if(n+1>=m)b.disabled=true;\n" \
     " return false;\n" \
     "}\n" \
-    "function make(tag,cls,text,to){\n" \
-    " var x=d.createElement(tag);if(cls)x.className=cls;\n" \
-    " if(text)x.appendChild(d.createTextNode(text));to.appendChild(x);return x;\n" \
+    "if(d.addEventListener)d.addEventListener('click',function(e){\n" \
+    " var b=e.target;if(b&&b.getAttribute)add(e,b);\n" \
+    "},false);\n" \
+    "function draw(s,u,p,at){\n" \
+    " var T=110,H=128,G=26,L=40,W=100,r=p[0].r,i,j,k,x,y,v,o,c=d.createElement('canvas'),g,pal=[],\n" \
+    "  cs=[0,0,64,200,0,0,255,220,0,255,255,255],ev=(s.getAttribute('data-e')||'').split(';'),last=-99,\n" \
+    "  nm=s.getAttribute('data-o')==='1'?['Answerer, heard','Us, calling: sent']:['Caller, heard','Us, sent'];\n" \
+    " for(i=0;i<256;i++){\n" \
+    "  v=Math.max(0,Math.min(1,(i-60)/130))*3;k=Math.min(2,v|0);v-=k;pal[i]=[];\n" \
+    "  for(j=0;j<3;j++)pal[i][j]=cs[k*3+j]+(cs[k*3+3+j]-cs[k*3+j])*v;\n" \
+    " }\n" \
+    " for(i=0;i<2;i++)W=Math.max(W,Math.round(p[i].t*r/1000)+p[i].n);\n" \
+    " c.width=L+W+12;c.height=T+2*H+G+40;\n" \
+    " c.style.cssText='display:block;margin:10px 14px;max-width:calc(100% - 28px)';\n" \
+    " s.insertBefore(c,at);g=c.getContext&&c.getContext('2d');if(!g)return;\n" \
+    " g.fillStyle='#10161b';g.fillRect(0,0,c.width,c.height);g.font='11px sans-serif';\n" \
+    " for(i=0;i<2;i++){\n" \
+    "  var q=p[i],y0=T+i*(H+G),h=Math.max(1,Math.floor(H/q.b)),im=g.createImageData(W,H),a=im.data,\n" \
+    "   x0=Math.round(q.t*r/1000);\n" \
+    "  for(j=0;j<q.n&&x0+j<W;j++)for(k=0;k<q.b&&k*h<H;k++){\n" \
+    "   v=u.getUint8(q.o+j*q.b+k);if(v>200)continue;\n" \
+    "   for(y=0;y<h;y++){o=((H-1-k*h-y)*W+x0+j)*4;a[o]=pal[v][0];a[o+1]=pal[v][1];a[o+2]=pal[v][2];a[o+3]=255;}\n" \
+    "  }\n" \
+    "  g.putImageData(im,L,y0);g.fillStyle='#e3e9ed';\n" \
+    "  g.textAlign='left';g.fillText(nm[i],L,y0-5);g.textAlign='right';\n" \
+    "  for(k=0;k<=4;k++){y=y0+H-k*H/4;g.fillRect(L-4,y,4,1);g.fillText(k*1000,L-6,y+(k?4:0));}\n" \
+    " }\n" \
+    " y=T+2*H+G;g.textAlign='center';\n" \
+    " for(k=0;k*r<=W;k++){x=L+k*r;g.fillRect(x,y,1,4);if(k%2===0)g.fillText(k+' s',x,y+15);}\n" \
+    " g.textAlign='left';g.fillText('Hz',4,T-5);g.fillText('-70',L,y+33);g.fillText('-5 dBm0',L+170,y+33);\n" \
+    " for(k=0;k<128;k++){v=pal[Math.round(60+k*130/127)];g.fillStyle='rgb('+(v[0]|0)+','+(v[1]|0)+','+(v[2]|0)+')';g.fillRect(L+30+k,y+25,1,9);}\n" \
+    " for(i=0;i<ev.length;i++){\n" \
+    "  k=ev[i].indexOf(':');if(k<1)continue;x=L+Math.round(+ev[i].slice(0,k)*r/1000);if(x>L+W)continue;\n" \
+    "  g.fillStyle='rgba(255,255,255,.75)';g.fillRect(x,T-16,1,2*H+G+16);\n" \
+    "  last=Math.max(x,last+12);g.save();g.translate(last+9,T-20);g.rotate(-Math.PI/2);\n" \
+    "  g.fillStyle='#e3e9ed';g.fillText(ev[i].slice(k+1),0,0);g.restore();\n" \
+    " }\n" \
     "}\n" \
-    "function button(text,to){\n" \
-    " var x=d.createElement('input');x.type='button';x.value=text;to.appendChild(x);return x;\n" \
-    "}\n" \
-    "function close(){\n" \
-    " ask++;\n" \
-    " if(!pop)return;\n" \
-    " d.body.removeChild(pop);pop=null;\n" \
-    " if(from&&from.focus)from.focus();\n" \
-    "}\n" \
-    "function show(text){\n" \
-    " close();\n" \
-    " pop=make('div','ov','',d.body);\n" \
-    " var w=make('div','pop','',pop);w.setAttribute('role','dialog');w.setAttribute('aria-modal','true');\n" \
-    " w.setAttribute('aria-label','Call log');\n" \
-    " make('h2','','Call log',w);\n" \
-    " var t=make('textarea','','',w);t.readOnly=true;t.setAttribute('wrap','off');t.value=text;\n" \
-    " var p=make('p','','',w),s=make('span','','',p),c=button('Copy',p),x=button('Close',p);x.className='no';\n" \
-    " c.onclick=function(){\n" \
-    "  var ok=false;t.focus();t.select();\n" \
-    "  try{ok=d.execCommand('copy');}catch(e){}\n" \
-    "  s.innerHTML='';s.appendChild(d.createTextNode(ok?'Copied':'Press Ctrl+C to copy'));\n" \
+    "function spec(){\n" \
+    " var s=d.getElementById('sp');if(!s||!window.XMLHttpRequest||!window.DataView)return;\n" \
+    " var r=new XMLHttpRequest();\n" \
+    " r.open('GET','/calls/spec?'+s.getAttribute('data-q'),true);r.responseType='arraybuffer';\n" \
+    " r.onloadend=function(){\n" \
+    "  var u=null,p=[],o=0,i,m=s.getElementsByTagName('p')[0];\n" \
+    "  if(r.status===200&&r.response){\n" \
+    "   u=new DataView(r.response);\n" \
+    "   for(i=0;i<2;i++){\n" \
+    "    if(u.byteLength<o+14||u.getUint32(o)!==0x56395350||u.getUint8(o+4)!==1){u=null;break;}\n" \
+    "    p[i]={b:u.getUint8(o+5),r:u.getUint8(o+6),n:u.getUint16(o+8,true),t:u.getUint32(o+10,true),o:o+14};\n" \
+    "    o+=14+p[i].n*p[i].b;if(u.byteLength<o||!p[i].b||!p[i].r){u=null;break;}\n" \
+    "   }\n" \
+    "  }\n" \
+    "  if(!m)return;\n" \
+    "  if(u&&p[0].n+p[1].n)draw(s,u,p,m);\n" \
+    "  else make('p',r.status===404||u?'No start-up picture kept for this call':'The start-up picture could not be read',s,m);\n" \
+    "  s.removeChild(m);\n" \
     " };\n" \
-    " x.onclick=close;\n" \
-    " pop.stops=[t,c,x];\n" \
-    " pop.onclick=function(e){if((e||window.event).target===pop)close();};\n" \
-    " x.focus();\n" \
+    " r.send();\n" \
     "}\n" \
-    "function tab(e){\n" \
-    " var f=pop.stops,n=f.length,i=0;\n" \
-    " while(i<n&&f[i]!==d.activeElement)i++;\n" \
-    " i=i<n?(i+(e.shiftKey?n-1:1))%n:(e.shiftKey?n-1:0);\n" \
-    " e.preventDefault();f[i].focus();\n" \
-    "}\n" \
-    "function open(e,a){\n" \
-    " if(a.getAttribute('data-pop')===null||!window.XMLHttpRequest)return;\n" \
-    " if(e.button||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;\n" \
-    " e.preventDefault();from=a;\n" \
-    " var r=new XMLHttpRequest(),mine=++ask;\n" \
-    " r.onreadystatechange=function(){\n" \
-    "  if(r.readyState!==4||mine!==ask)return;\n" \
-    "  if(r.status===200&&/^text\\/plain/.test(r.getResponseHeader('Content-Type')||''))show(r.responseText);\n" \
-    "  else window.location.href=a.href;\n" \
-    " };\n" \
-    " r.open('GET',a.href,true);r.send();\n" \
-    "}\n" \
-    "if(d.addEventListener){\n" \
-    " d.addEventListener('click',function(e){\n" \
-    "  var b=e.target;if(!b||!b.getAttribute)return;\n" \
-    "  if(b.tagName==='A')open(e,b);else add(e,b);\n" \
-    " },false);\n" \
-    " d.addEventListener('keydown',function(e){\n" \
-    "  if(e.keyCode===27)close();else if(e.keyCode===9&&pop)tab(e);\n" \
-    " },false);\n" \
-    "}\n" \
-    "function again(){\n" \
-    " setTimeout(function(){\n" \
-    "  if(!d.getElementById('calls'))return;\n" \
-    "  if(pop)again();else window.location.reload();\n" \
-    " },15000);\n" \
-    "}\n" \
-    "again();\n" \
+    "function make(tag,text,to,at){var x=d.createElement(tag);x.appendChild(d.createTextNode(text));to.insertBefore(x,at);}\n" \
+    "spec();\n" \
+    "if(d.getElementById('calls'))setTimeout(function(){window.location.reload();},15000);\n" \
     "})();\n"
 
 #define PAGE_END \

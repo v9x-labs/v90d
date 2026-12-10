@@ -9,8 +9,8 @@
  *     status (cfg/status)         <-  both, with a history of calls
  *
  * srv_tick() once per 8 kHz sample is the only clock. Portable C99, integer
- * only, no allocation, no globals. A srv_t is large (the call object alone
- * is about 64 kB): make it static. */
+ * only, no allocation, no globals. A srv_t is large (the call object is
+ * about 160 kB and its start-up picture 128 kB): make it static. */
 #ifndef V90D_SRV_H
 #define V90D_SRV_H
 #include <stddef.h>
@@ -22,6 +22,7 @@
 #include "console.h"
 #include "saturn.h"
 #include "bbs.h"
+#include "callspec.h"
 
 typedef void (*srv_ip_fn)(void *ctx, const uint8_t *pkt, size_t len);
 typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
@@ -86,6 +87,8 @@ typedef struct srv {
     uint32_t   ppp_from_s;      /* call_s when its PPP began (after the terminal menu: later than 0) */
     dce_status_t ds;            /* scratch */
     uint32_t   neg_offered;     /* what the call's modem offered (st_neg_t); 0 = no modem ran */
+    callspec_t spec;            /* the call's start-up picture (callspec.h, 128 kB) */
+    int        spec_last;       /* the newest call in the history has it (srv_spec) */
     srv_raw_fn raw_out;         /* service = saturn: octets from the caller's modem */
     int        link; uint32_t link_addr;   /* the call in progress there: SATURN_*, whom to call */
     char       link_game[3];                /* matchmaking: the two-character game id */
@@ -268,6 +271,11 @@ uint32_t srv_login_pending(const srv_t *s);
 /* how the call in progress (or the last one) logged in, ST_LOGIN_*
  * (status.h), from its PPP's counters */
 int     srv_login_how(const srv_t *s);
+
+/* The start-up picture (callspec.h) of the newest call in s->status's
+ * history: 1 and it in *p, or 0 when that call has none (it was not
+ * answered, or no modem ran). Valid until the next call is answered. */
+int     srv_spec(const srv_t *s, const callspec_t **p);
 
 /* transmit level: dBm0 to the RMS the modem wants (16-bit sample units) */
 int     srv_level_rms(int dbm0);

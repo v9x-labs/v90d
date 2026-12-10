@@ -28,14 +28,15 @@
  *
  * dialout_tick() once per 8 kHz sample is the only clock. Portable C99,
  * integer only, no allocation, no globals. A dialout_t holds a whole call
- * object (dce_t, about 160 kB): make it static. Ours; written for this
- * project. */
+ * object (dce_t, about 160 kB) and its start-up picture (128 kB): make it
+ * static. Ours; written for this project. */
 #ifndef V90D_DIALOUT_H
 #define V90D_DIALOUT_H
 #include <stddef.h>
 #include <stdint.h>
 #include "dce.h"
 #include "status.h"
+#include "callspec.h"
 
 /* the line's status bits, as the FXO driver gives them (v90line.c) */
 #define DIALOUT_LINE_OFFHOOK  0x01
@@ -107,6 +108,8 @@ typedef struct {
     unsigned    offered;        /* V90M_MOD_*: what this call's modem offered */
     uint32_t    calls_ended;    /* counts up as each call ends: call is new */
     st_call_t   call;
+    callspec_t  spec;           /* its start-up picture (callspec.h, 128 kB) */
+    int         spec_last;      /* the call that ended last has one (dialout_spec) */
 } dialout_t;
 
 /* The A/D's offset out of a received sample, before anything hears it: a
@@ -139,5 +142,8 @@ void    dialout_host_gone(dialout_t *d);
 int     dialout_dcd(const dialout_t *d);
 /* the line rings now, for the host's RI */
 int     dialout_ri(const dialout_t *d);
+/* The start-up picture of the call that ended last (d->call): 1 and it in
+ * *p, or 0 when it has none. Valid until the next call starts. */
+int     dialout_spec(const dialout_t *d, const callspec_t **p);
 
 #endif

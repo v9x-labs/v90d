@@ -13,6 +13,13 @@
  *   GET /bbs          the bulletin boards, with p= and q= (status.h)
  *   GET /calls, /log  the call history; the logs (by address only while no
  *                     password is set)
+ *   GET /calls/log, /calls/log.txt, /calls/log.json with port=N&call=M
+ *                     one call's log as a page (with its start-up picture,
+ *                     drawn by /ui.js), as text, as JSON; 404 for none
+ *   GET /calls/spec?port=N&call=M  that call's start-up picture, the file
+ *                     the daemon keeps (srv/callspec.h), as
+ *                     application/octet-stream: 400 without a port 1..3
+ *                     and a call number, 404 when there is none
  *   GET /ui.js        the pages' one script (page.h), the same for anyone
  *   GET, POST /settings   all of them on one page (no tab leads here)
  *
@@ -135,6 +142,8 @@ typedef struct {
     size_t   tx_off, tx_end;     /* unsent response is tx[tx_off..tx_end) */
     size_t   body_len, body_want;  /* posted body so far and in all; it is
                                     collected in tx[] */
+    int      file_fd;            /* a file sent after the head in pieces of tx[], or -1 */
+    size_t   file_left;          /* its octets not yet read */
     int      post_page;          /* ... or the settings page (settings.h) it came from */
     int      post_login;         /* the body being collected is a login form (1) or a VPN profile (2) */
     char     rx[HTTPD_REQ_MAX];
@@ -188,6 +197,7 @@ typedef struct httpd {
     const status_t *status;
     const status_t *status2;        /* port 2, or NULL */
     const status_t *status_fxo;     /* the dial-out modem's calls, or NULL */
+    const char     *spec_dir;       /* the calls' start-up pictures, or NULL (httpd_spec_dir) */
     int           (*save)(void *ctx, const cfg_t *newcfg);
     int           (*vpn)(void *ctx, const char *profile, size_t len); void *vpn_ctx;
     int           (*diag)(void *ctx, char *buf, size_t cap); void *diag_ctx;    /* GET /log */
@@ -224,6 +234,12 @@ void httpd_status2(httpd_t *h, const status_t *status2);
 /* The dial-out modem's line (the HT813's FXO): its calls on the page of
  * calls, as "FXO", with their logs at /calls/log?port=3 (STATUS_PORT_FXO). */
 void httpd_status_fxo(httpd_t *h, const status_t *fxo);
+/* Where the daemon keeps the calls' start-up pictures (srv/callspec.h):
+ * GET /calls/spec?port=N&call=M serves dir/N-M.bin, at most HTTPD_SPEC_MAX
+ * octets, behind the same login as the logs. Without it every picture is
+ * 404. Kept as a pointer. */
+#define HTTPD_SPEC_MAX (2u * (14u + 1000u * 64u))
+void httpd_spec_dir(httpd_t *h, const char *dir);
 
 /* Register what happens when the settings form is posted with acceptable
  * values. save() gets the complete new config (it has passed

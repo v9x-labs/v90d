@@ -247,11 +247,14 @@ typedef size_t (*status_bbs_rows)(void *ctx, const char *q, int skip, int max, c
 int status_render_bbs(status_bbs_rows rows, void *ctx, const char *query, size_t qlen, char *buf, size_t cap);
 int status_render_json(const status_t *s, char *buf, size_t cap);
 /* The negotiation log of call `number` of port 1, 2 or STATUS_PORT_FXO
- * (ports as for status_render_calls), as plain text or as a JSON object. Returns the
- * length, -1 if it did not fit, or STATUS_NO_CALL when the history has no
- * such call or the call has no log. */
+ * (ports as for status_render_calls), as plain text, as a JSON object, or
+ * as a page: the text, and a block where the page's script draws the
+ * call's start-up picture (/calls/spec, with the events marked). Returns
+ * the length, -1 if it did not fit, or STATUS_NO_CALL when the history has
+ * no such call or the call has no log. */
 #define STATUS_NO_CALL (-2)
-int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int json,
+enum { STATUS_LOG_TEXT = 0, STATUS_LOG_JSON = 1, STATUS_LOG_HTML = 2 };
+int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int form,
                            char *buf, size_t cap);
 
 #endif

@@ -84,6 +84,14 @@ static void line_init(void)
 static uint8_t c_oct = 0xFF;        /* what a V.92 caller's line hands the server */
 static int lin_mode;                /* the line's codec receives in 16-bit linear: srv_tick_lin */
 static int16_t c_lin;               /* ... and what a V.92 caller's line hands the server then */
+/* the start-up picture: hand the stub what the server heard and sent, as
+ * libv90modem 0.8.11's modem tick will (dce/spec_stub.h) */
+static int spec_feed;
+static void feed_spec(int16_t heard, uint8_t sent)
+{
+    int16_t tx = v90m_g711_decode(S.cfg.law == CFG_LAW_ALAW, sent);
+    if (spec_feed && S.in_call) v90m_spec_stub_feed(S.dce.modem, &heard, &tx, 1);
+}
 
 /* one sample; `tone` is what the caller's dialler puts on the line while its
  * modem is not running */
@@ -103,6 +111,7 @@ static void step(double tone)
     /* the sample before the channel's mu-law encoder is what a linear codec gives */
     if (lin_mode) { srv_set_rx_linear(&S, 1); s_tx = srv_tick_lin(&S, hook, hook ? CH.us_lin : 0); }
     else s_tx = srv_tick(&S, hook, srv_rx);
+    feed_spec(lin_mode ? (hook ? CH.us_lin : 0) : v90m_g711_decode(0, srv_rx), s_tx);
     x = (int16_t)lround(crx);
     c_rx_pw += ((double)x * x - c_rx_pw) / 400.0;
     if (modem_on) c_tx = caller_tick_pcm(&C, x, s_tx);
@@ -267,6 +276,186 @@ static void test_v22bis_call(void)
     CHECK_EQ_I(srv_send_ip(&S, lan_last, 40), PPP_ERR_DOWN);
     /* the totals survive the call */
     CHECK_EQ_I(S.status.rx_packets, 5);
+}
+
+/* ---- the start-up picture (callspec.h; the helper is dce/spec_stub.c's
+ * stand-in until libv90modem 0.8.11) ----------------------------------------- */
+
+/* the band of 62.5 Hz with the highest level in slice i of s */
+static int loudest(const v90m_spec_t *s, unsigned i)
+{
+    int b, best = 0;
+    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] != 255 && s->lvl[i][b] > s->lvl[i][best]) best = b;
+    return best;
+}
+
+/* a file's V9SP block at off: its header as the format says, and n */
+static int v9sp_ok(const uint8_t *f, size_t len, size_t off, unsigned *n, uint32_t *start)
+{
+    if (off + 14 > len || memcmp(f + off, "V9SP", 4) != 0 || f[off + 4] != 1 || f[off + 5] != 64
+        || f[off + 6] != 50 || f[off + 7] != 0) return 0;
+    *n = (unsigned)f[off + 8] | (unsigned)f[off + 9] << 8;
+    *start = (uint32_t)f[off + 10] | (uint32_t)f[off + 11] << 8 | (uint32_t)f[off + 12] << 16 | (uint32_t)f[off + 13] << 24;
+    return *n <= 1000 && off + 14 + (size_t)*n * 64 <= len;
+}
+
+static size_t slurp(const char *path, uint8_t *buf, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    if (!f) return 0;
+    n = fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+/* the helper's levels and its file, on a known tone */
+static void test_spec_stub(void)
+{
+    static v90m_spec_t s;
+    static uint8_t f[CALLSPEC_BLOCK_MAX];
+    int16_t pcm[8000];
+    unsigned i;
+    size_t n;
+    /* 2100 Hz (the answer tone) at -10 dBm0: band 33 (2062.5 to 2125 Hz) at
+     * 2 * (100 - 10) = 180, nothing far from it */
+    for (i = 0; i < 8000; i++) pcm[i] = (int16_t)lround(15770.0 * sqrt(2.0) * pow(10, -10 / 20.0) * sin(2 * M_PI * 2100 * i / FS));
+    v90m_spec_init(&s);
+    CHECK_EQ_I(s.n, 0);
+    v90m_spec_put(&s, pcm, 8000);
+    CHECK_EQ_I(s.n, 50);
+    CHECK_EQ_I(loudest(&s, 0), 33);
+    CHECK_EQ_I(loudest(&s, 49), 33);
+    CHECK_NEAR(s.lvl[10][33], 180, 2);
+    CHECK(s.lvl[10][20] < 40 && s.lvl[10][50] < 40);
+    CHECK_EQ_I(s.lvl[50][33], 255);                         /* not filled */
+    /* frozen: nothing more */
+    v90m_spec_freeze(&s);
+    v90m_spec_put(&s, pcm, 8000);
+    CHECK_EQ_I(s.n, 50);
+    /* the file: header, then the levels slice after slice */
+    CHECK_EQ_I(v90m_spec_write(&s, f, 14 + 50 * 64 - 1), 0);     /* too small: nothing */
+    n = v90m_spec_write(&s, f, sizeof f);
+    CHECK_EQ_I(n, 14 + 50 * 64);
+    CHECK(memcmp(f, "V9SP\x01\x40\x32\x00\x32\x00\x00\x00\x00\x00", 14) == 0);
+    CHECK_EQ_I(f[14 + 10 * 64 + 33], s.lvl[10][33]);
+    /* full after 20 s */
+    v90m_spec_init(&s);
+    for (i = 0; i < 21; i++) v90m_spec_put(&s, pcm, 8000);
+    CHECK_EQ_I(s.n, 1000);
+    CHECK_EQ_I(v90m_spec_write(&s, f, sizeof f), CALLSPEC_BLOCK_MAX);
+    /* attach: either pointer, both NULL detaches, a modem is needed */
+    CHECK_EQ_I(v90m_spec_attach(NULL, &s, &s), -1);
+}
+
+/* A whole answered call: the picture is taken from the answer, frozen at
+ * data mode, kept with the call's line of history and written as the page
+ * reads it; only the newest four of a port stay; a call that was not
+ * answered has none. */
+static void test_spec_call(void)
+{
+    static uint8_t f[2 * CALLSPEC_BLOCK_MAX + 16];
+    char dir[] = "/tmp/v90d-spec-srv-XXXXXX", path[200];
+    cfg_t c; const callspec_t *p = NULL; const st_call_t *h;
+    unsigned n_rx, n_tx, k, early, mid; uint32_t st_rx, st_tx; size_t len;
+    int16_t probe[160] = { 0 };
+    uint16_t n_at_data;
+    int i, ok;
+
+    CHECK(mkdtemp(dir) != NULL);
+    base_cfg(&c);
+    line_init();
+    srv_init(&S, &c, 78, lan_rx, NULL);
+    srv_set_clock(&S, 1000000000u);
+    spec_feed = 1;
+    run_ms(300);
+    place_call("5551234", 9000);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    CHECK(S.spec.live && S.spec.kept && S.spec.m == S.dce.modem);
+    start_modem(0, "alice", "wonderland");
+    CHECK(wait_ip(20000) > 0);
+    /* data mode: frozen, whatever the helper is given now */
+    CHECK(!S.spec.live);
+    n_at_data = S.spec.rx.n;
+    CHECK(n_at_data > 50 && n_at_data < 1000);
+    v90m_spec_stub_feed(S.dce.modem, probe, probe, 160);
+    CHECK_EQ_I(S.spec.rx.n, n_at_data);
+    exchange(2);
+    hang_up();
+    spec_feed = 0;
+    CHECK_EQ_I(S.status.calls_total, 1);
+    h = status_call(&S.status, 0);
+    CHECK(h && h->number == 1);
+    CHECK(srv_spec(&S, &p) == 1 && p == &S.spec);
+    CHECK(S.spec.m == NULL);                                /* taken off the modem */
+    if (!p) return;
+    /* we answered: our answer tone (2100 Hz, band 33) is what we sent first,
+     * and the caller's V.22bis (low channel, 1200 Hz: band 19) came in
+     * before data mode */
+    early = 20;                                             /* 0.4 s after the answer */
+    CHECK_EQ_I(loudest(&p->tx, early), 33);
+    for (k = 0, ok = 0; k < p->rx.n; k++) ok += loudest(&p->rx, k) == 19;
+    CHECK(ok >= 10);
+    mid = p->tx.n - 5;                                      /* just before data mode: ours, the high channel */
+    k = (unsigned)loudest(&p->tx, mid);                    /* QAM at 600 baud on 2400 Hz: 2100 to 2700 Hz */
+    CHECK(k >= 33 && k <= 43);
+    CHECK(loudest(&p->tx, mid) != 19);
+
+    /* written: the received block, then the sent one */
+    CHECK_EQ_I(callspec_store(dir, 1, h->number, p, CALLSPEC_KEEP), 0);
+    snprintf(path, sizeof path, "%s/1-1.bin", dir);
+    len = slurp(path, f, sizeof f);
+    CHECK(v9sp_ok(f, len, 0, &n_rx, &st_rx) && n_rx == p->rx.n && st_rx == 0);
+    CHECK(v9sp_ok(f, len, 14 + (size_t)n_rx * 64, &n_tx, &st_tx) && n_tx == p->tx.n && st_tx == 0);
+    CHECK_EQ_I(len, 28 + (size_t)(n_rx + n_tx) * 64);
+    CHECK_EQ_I(f[14 + (size_t)n_rx * 64 + 14 + early * 64 + 33], p->tx.lvl[early][33]);
+    snprintf(path, sizeof path, "%s/.1-1.tmp", dir);
+    CHECK(access(path, F_OK) != 0);                         /* no leftover */
+
+    /* the newest four of a port stay; the other port's are its own */
+    for (i = 2; i <= 6; i++) CHECK_EQ_I(callspec_store(dir, 1, (uint32_t)i, p, CALLSPEC_KEEP), 0);
+    CHECK_EQ_I(callspec_store(dir, 2, 1, p, CALLSPEC_KEEP), 0);
+    CHECK_EQ_I(callspec_store(dir, 3, 12, p, CALLSPEC_KEEP), 0);
+    for (i = 1; i <= 6; i++) {
+        snprintf(path, sizeof path, "%s/1-%d.bin", dir, i);
+        CHECK_EQ_I(access(path, F_OK) == 0, i >= 3);
+    }
+    snprintf(path, sizeof path, "%s/2-1.bin", dir); CHECK(access(path, F_OK) == 0);
+    snprintf(path, sizeof path, "%s/3-12.bin", dir); CHECK(access(path, F_OK) == 0);
+    /* 10 after 9: by number, not by name */
+    CHECK_EQ_I(callspec_store(dir, 1, 10, p, CALLSPEC_KEEP), 0);
+    snprintf(path, sizeof path, "%s/1-3.bin", dir); CHECK(access(path, F_OK) != 0);
+    snprintf(path, sizeof path, "%s/1-10.bin", dir); CHECK(access(path, F_OK) == 0);
+    /* nothing but a picture: a call without one, a port out of range */
+    {
+        callspec_t none;
+        memset(&none, 0, sizeof none);
+        CHECK_EQ_I(callspec_store(dir, 1, 20, &none, CALLSPEC_KEEP), -1);
+        CHECK_EQ_I(callspec_store(dir, 0, 20, p, CALLSPEC_KEEP), -1);
+        snprintf(path, sizeof path, "%s/1-20.bin", dir); CHECK(access(path, F_OK) != 0);
+    }
+
+    /* a call that was not answered, after it: no picture for it */
+    hook = 1; run_ms(1500); hang_up();
+    h = status_call(&S.status, 0);
+    CHECK(h && h->number == 2 && h->tel_result == ST_TEL_ABANDONED);
+    CHECK_EQ_I(srv_spec(&S, &p), 0);
+
+    /* the daemon's start: every picture goes, and a half-written one; the
+     * rest of the folder stays, whatever it is called */
+    {
+        static const char *const left[] = { "other.txt", "other.bin", "x-1.bin", ".x.tmp" };
+        for (i = 0; i < 4; i++) { FILE *o; snprintf(path, sizeof path, "%s/%s", dir, left[i]); o = fopen(path, "w"); if (o) fclose(o); }
+        snprintf(path, sizeof path, "%s/.1-7.tmp", dir);
+        { FILE *o = fopen(path, "w"); if (o) fclose(o); }
+        callspec_clear(dir);
+        CHECK(access(path, F_OK) != 0);
+        for (i = 1; i < 4; i++) { snprintf(path, sizeof path, "%s/%s", dir, left[i]); CHECK(access(path, F_OK) == 0); unlink(path); }
+    }
+    for (i = 1; i <= 10; i++) { char q[200]; snprintf(q, sizeof q, "%s/1-%d.bin", dir, i); CHECK(access(q, F_OK) != 0); }
+    snprintf(path, sizeof path, "%s/2-1.bin", dir); CHECK(access(path, F_OK) != 0);
+    snprintf(path, sizeof path, "%s/other.txt", dir); CHECK(access(path, F_OK) == 0); unlink(path);
+    CHECK(rmdir(dir) == 0);
 }
 
 static void test_not_answered(void)
@@ -2644,6 +2833,8 @@ int main(void)
     test_svc_list();
     test_line_dev();
     test_level();
+    test_spec_stub();
+    test_spec_call();
     test_v22bis_call();
     test_not_answered();
     test_silent_caller_log();

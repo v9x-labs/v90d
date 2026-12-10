@@ -184,6 +184,11 @@ static void record_call(void)
     status_add_call(&hist, &h);
     logf_(CFG_LOG_INFO, "dial-out: call's log: /calls/log?port=%d&call=%lu", STATUS_PORT_FXO,
           (unsigned long)hist.calls_total);
+    {
+        const callspec_t *p;
+        if (dialout_spec(&D, &p) && callspec_store(spec_dir, STATUS_PORT_FXO, hist.calls_total, p, CALLSPEC_KEEP) < 0)
+            logf_(CFG_LOG_WARN, "dial-out: the start-up picture was not kept: %s", strerror(errno));
+    }
 }
 
 const status_t *dialsvc_status(void) { return &hist; }

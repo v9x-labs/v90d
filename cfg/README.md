@@ -510,14 +510,29 @@ the same as JSON (404 when the history no longer has the call, or it has no
 log). `M` is the call's `number` in the port's `status.json`, counted from 1
 since start-up, so it begins again after a restart.
 
-On `/calls` the script (/ui.js) opens the text in a window on the page, with
-Copy and Close (Esc or a click outside close it too). Tab goes round inside
-it, and only the reply to the link followed last is shown. Copy uses the old
-`execCommand`, as the clipboard's newer interface needs https; where it does
-not work the text is left selected. Without the script, or when the text
-cannot be had (the login has ended), the link is followed as any other. The
-page of calls is read again every 15 s: by the script, which waits while a
-log is open, or without script by a `meta refresh`.
+The page of calls is read again every 15 s: by the script (/ui.js), or
+without script by a `meta refresh`.
+
+The start-up picture. Every call a modem ran for keeps a spectrogram of
+its first seconds, both ways: what we heard and what we sent, in 64 bands of
+62.5 Hz (0 to 4000 Hz) 50 times a second, from the answer (or, on the
+dial-out modem, the end of the dialling) up to data mode, the end of the
+call or 20 s. The capture is libv90modem's (`v90m_spec_*`, 0.8.11); it
+stops at data mode, so nothing of what the call carried is kept. At the end
+of the call the daemon writes it to `/tmp/v90d.spec/<port>-<call>.bin`
+(port 3 for the dial-out modem): two `V9SP` blocks as `v90m_spec_write()`
+makes them, received then sent, 128 KB at most. The newest 4 calls of a
+port are kept, older ones deleted, and the folder is emptied when the
+daemon starts, as the call numbers begin again.
+`GET /calls/spec?port=N&call=M` serves the file as `application/octet-stream`
+behind the login of the logs (401 without it, as for the JSON); 404 when
+there is none, 400 when the address names no call. The call's page draws
+it with /ui.js on a canvas: "Caller, heard" above "Us, sent" (on the
+dial-out modem's calls "Answerer, heard" and "Us, calling: sent"), seconds
+along, 0 to 4000 Hz up, -70 to -5 dBm0 from dark blue through red and
+yellow to white, and a line at each event of the timeline labelled with its
+stage and modulation. Without a picture it says "No start-up picture kept
+for this call". The page is not read again by itself.
 
 It says what we offered, whether the caller used V.8, the caller's V.8 menu
 (CM) and our joint menu (JM), the furthest stage reached, the modulation
@@ -679,10 +694,11 @@ included.
 | Request | Answer |
 |---|---|
 | `GET` or `HEAD` on `/`, `/calls`, `/status.json`, `/config` (query string ignored) | 200 |
-| `GET` or `HEAD` on `/calls/log`, `/calls/log.json` with `port=N&call=M` | 200, or 404 when there is no such log |
+| `GET` or `HEAD` on `/calls/log`, `/calls/log.txt`, `/calls/log.json` with `port=N&call=M` | 200, or 404 when there is no such log |
+| `GET` or `HEAD` on `/calls/spec` with `port=N&call=M` | 200 with the call's start-up picture, 404 when none is kept, 400 when the address names no call |
 | `GET` or `HEAD` on `/settings` | 200, or 401 (below) |
 | `POST` on `/settings` | 303, or one of the refusals below |
-| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/calls/log.json` and for posts |
+| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/calls/log.json`, `/calls/spec` and for posts |
 | `POST /login` with the user name `admin` and the admin password | 303 to `/` with the session cookie; wrong: 401 with the page again, then 429 for a second |
 | `GET /logout` | 303 to `/`, the session of that cookie is over |
 | `POST /restart` (authorised, same origin) | 200, and `restart_asked` is set for the owner of the server |

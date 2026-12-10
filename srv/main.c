@@ -91,6 +91,8 @@ int             heavy_inflight; /* shared heavy-call arbiter: calls now offering
 static httpd_t  H;
 static cfg_t    live;               /* what the settings page shows and edits */
 static const char *cfg_path = "/etc/v90d.conf";
+/* the calls' start-up pictures (callspec.h); V90D_SPEC_DIR for the tests */
+const char     *spec_dir = CALLSPEC_DIR;
 #define RESTART_NOTE "/tmp/v90d.restart"
 const char *lan_if = "eth0";
 char            tun_name[PORTS][16] = { "ppp0", "ppp1" };
@@ -626,6 +628,17 @@ static void feed_entropy(int p)
     if (r > 0) srv_set_entropy(&S[p], b, (size_t)r);
 }
 
+/* port p's newest call's start-up picture, for its page (callspec.h) */
+static void store_spec(int p)
+{
+    const callspec_t *sp;
+    const st_call_t *h = status_call(&S[p].status, 0);
+    if (!h || !srv_spec(&S[p], &sp)) return;
+    if (callspec_store(spec_dir, p + 1, h->number, sp, CALLSPEC_KEEP) < 0)
+        logf_(CFG_LOG_WARN, "port %d: the start-up picture of call %lu was not kept: %s", p + 1,
+              (unsigned long)h->number, strerror(errno));
+}
+
 /* the octets of a call without PPP: a bulletin board call, or the port's saturn service */
 static void raw_from_modem(void *ctx, const uint8_t *oct, size_t n)
 {
@@ -822,6 +835,9 @@ int main(int argc, char **argv)
     httpd_on_vpn(&H, netsvc_on_vpn, NULL);
     httpd_on_bbs(&H, bbslink_rows, NULL);
     httpd_on_diag(&H, diag_fill, NULL);
+    { const char *sd = getenv("V90D_SPEC_DIR"); if (sd && sd[0]) spec_dir = sd; }
+    callspec_clear(spec_dir);           /* the numbers begin again at 1 */
+    httpd_spec_dir(&H, spec_dir);
     { char r[48]; settings_set_vpn(netsvc_vpn_remote(r, sizeof r) ? r : NULL); }
     {
         static const httpd_fw_t fw = { V90D_VERSION " (built " __DATE__ ")", fw_text, fw_take, fw_install, NULL };
@@ -907,7 +923,7 @@ int main(int argc, char **argv)
                     pending_n[p] = 0;               /* sent, or nobody to send it to */
                 }
             }
-            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); }
+            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); store_spec(p); }
             /* the law of the settings in force (the port's own, taken on hook):
              * no copy of the whole configuration every block */
             if (S[p].tel.state == TEL_ONHOOK && line_law[p] != (S[p].cfg.law == CFG_LAW_ALAW)) {

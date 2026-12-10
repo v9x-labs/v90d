@@ -18,9 +18,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "httpd.h"
@@ -29,7 +32,7 @@
 #include "vpn.h"
 
 enum { HC_FREE = 0, HC_RECV, HC_BODY, HC_SEND, HC_LINGER };
-enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG };
+enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_TEXT, V_CALL_SPEC };
 enum { M_GET, M_HEAD, M_POST, M_OTHER };
 
 #define CRED_MAX (6 + CFG_SECRET_MAX)   /* "admin:" and the longest password */
@@ -44,6 +47,7 @@ static const char CT_TEXT[] = "text/plain; charset=us-ascii";
 static const char CT_HTML[] = "text/html; charset=utf-8";
 static const char CT_JS[]   = "text/javascript; charset=us-ascii";
 static const char CT_CSS[]  = "text/css; charset=us-ascii";
+static const char CT_BIN[]  = "application/octet-stream";
 /* extra header lines of some answers */
 static const char ALLOW_READ[] = "Allow: GET, HEAD\r\n";
 static const char ALLOW_FORM[] = "Allow: GET, HEAD, POST\r\n";
@@ -81,6 +85,8 @@ static void conn_close(httpd_conn_t *c)
 {
     if (c->fd >= 0) close(c->fd);
     c->fd = -1;
+    if (c->file_fd >= 0) close(c->file_fd);
+    c->file_fd = -1; c->file_left = 0;
     c->state = HC_FREE;
     c->rx_len = c->tx_off = c->tx_end = 0;
     c->body_len = c->body_want = 0;
@@ -125,6 +131,17 @@ static void do_send(httpd_t *h, httpd_conn_t *c, uint32_t now)
     }
     c->tx_off += (size_t)r;
     if (c->tx_off < c->tx_end) { h->stats.tx_stalls++; return; }
+    if (c->file_fd >= 0) {
+        /* a file after the head (/calls/spec): its next piece, sent at the next poll */
+        ssize_t k = 0;
+        if (c->file_left) {
+            do k = read(c->file_fd, c->tx, c->file_left < HTTPD_TX_MAX ? c->file_left : HTTPD_TX_MAX);
+            while (k < 0 && errno == EINTR);
+        }
+        if (k > 0) { c->file_left -= (size_t)k; c->tx_off = 0; c->tx_end = (size_t)k; return; }
+        close(c->file_fd); c->file_fd = -1;
+        if (c->file_left) { conn_close(c); return; }   /* it came up short of its length: cut */
+    }
     /* all sent: end of our stream, then wait for the client to finish */
     shutdown(c->fd, SHUT_WR);
     c->state = HC_LINGER;
@@ -134,9 +151,11 @@ static void do_send(httpd_t *h, httpd_conn_t *c, uint32_t now)
 /* Start sending a response whose body of blen octets is already in place
  * in tx[], behind the room kept for the head: the head is now put right in
  * front of it. blen < 0 (a renderer that did not fit: cannot happen) turns
- * the answer into a 500. */
-static void finish(httpd_t *h, httpd_conn_t *c, int code, const char *ctype, const char *extra,
-                   int blen, int head_only, uint32_t now)
+ * the answer into a 500. clen is the Content-Length: blen, or more for a
+ * body whose first blen octets are in place and the rest c->file_fd's
+ * (do_send). */
+static void finish_len(httpd_t *h, httpd_conn_t *c, int code, const char *ctype, const char *extra,
+                       int blen, size_t clen, int head_only, uint32_t now)
 {
     char head[HTTPD_HDR_RESERVE];
     char *body = c->tx + HTTPD_HDR_RESERVE;
@@ -146,9 +165,10 @@ static void finish(httpd_t *h, httpd_conn_t *c, int code, const char *ctype, con
     if (blen < 0) {
         code = 500; ctype = CT_TEXT; extra = NULL;
         blen = error_body(code, NULL, body, HTTPD_BODY_MAX);
+        clen = (size_t)blen;
     }
     sb_init(&s, head, sizeof head);
-    put_head(&s, code, ctype, (size_t)blen, extra);
+    put_head(&s, code, ctype, clen, extra);
     hlen = sb_end(&s);
     if (hlen < 0) { conn_close(c); return; }
     memcpy(body - hlen, head, (size_t)hlen);
@@ -160,6 +180,12 @@ static void finish(httpd_t *h, httpd_conn_t *c, int code, const char *ctype, con
     c->state = HC_SEND;
     c->deadline = now + h->tx_timeout_ms;
     do_send(h, c, now);
+}
+
+static void finish(httpd_t *h, httpd_conn_t *c, int code, const char *ctype, const char *extra,
+                   int blen, int head_only, uint32_t now)
+{
+    finish_len(h, c, code, ctype, extra, blen, blen < 0 ? 0u : (size_t)blen, head_only, now);
 }
 
 /* a short plain-text answer: the status line again, and a note if any */
@@ -189,6 +215,39 @@ static int call_query(const char *q, size_t n, int *port, uint32_t *number)
         if (i < n) i++;
     }
     return seen == 3;
+}
+
+/* GET /calls/spec?port=N&call=M: the call's start-up picture as the daemon
+ * keeps it (srv/callspec.h), the first piece of it now and the rest as the
+ * connection takes it (do_send). */
+static void spec_send(httpd_t *h, httpd_conn_t *c, int head_only, uint32_t now)
+{
+    char path[300], *body = c->tx + HTTPD_HDR_RESERVE;
+    struct stat st;
+    int port = 0, fd;
+    uint32_t number = 0;
+    ssize_t k;
+    size_t want;
+    if (!call_query(h->query, h->query_len, &port, &number) || port < 1) {
+        respond_text(h, c, 400, NULL, "Say which call: port=1, 2 or 3 and call=N.", head_only, now);
+        return;
+    }
+    if (!h->spec_dir || snprintf(path, sizeof path, "%s/%d-%lu.bin", h->spec_dir, port, (unsigned long)number) >= (int)sizeof path
+        || (fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+        respond_text(h, c, 404, NULL, "No start-up picture kept for this call.", head_only, now);
+        return;
+    }
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uintmax_t)st.st_size > HTTPD_SPEC_MAX) {
+        close(fd);
+        respond_text(h, c, 404, NULL, "No start-up picture kept for this call.", head_only, now);
+        return;
+    }
+    want = (size_t)st.st_size < HTTPD_BODY_MAX ? (size_t)st.st_size : HTTPD_BODY_MAX;
+    do k = head_only ? 0 : read(fd, body, want); while (k < 0 && errno == EINTR);
+    if (k < 0) { close(fd); respond_text(h, c, 500, NULL, NULL, head_only, now); return; }
+    if (head_only) close(fd);
+    else { c->file_fd = fd; c->file_left = (size_t)st.st_size - (size_t)k; }
+    finish_len(h, c, 200, CT_BIN, NULL, (int)k, (size_t)st.st_size, head_only, now);
 }
 
 /* GET /syslog: the log of /log in the frame of the pages, under Status. As
@@ -258,16 +317,22 @@ static void respond(httpd_t *h, httpd_conn_t *c, int code, int view, int head_on
         break;
     }
     case V_CALL_LOG:
+    case V_CALL_TEXT:
     case V_CALL_JSON: {
         const status_t *both[STATUS_PORTS];
         int port, n; uint32_t number;
+        int form = view == V_CALL_JSON ? STATUS_LOG_JSON : view == V_CALL_TEXT ? STATUS_LOG_TEXT : STATUS_LOG_HTML;
         both[0] = h->status; both[1] = h->status2; both[2] = h->status_fxo;
         n = call_query(h->query, h->query_len, &port, &number)
-            ? status_render_call_log(both, port, number, view == V_CALL_JSON, body, HTTPD_BODY_MAX) : STATUS_NO_CALL;
+            ? status_render_call_log(both, port, number, form, body, HTTPD_BODY_MAX) : STATUS_NO_CALL;
         if (n == STATUS_NO_CALL) respond_text(h, c, 404, NULL, "No log for that call.\n", head_only, now);
-        else finish(h, c, code, view == V_CALL_JSON ? "application/json" : CT_TEXT, NULL, n, head_only, now);
+        else finish(h, c, code, form == STATUS_LOG_JSON ? "application/json" : form == STATUS_LOG_TEXT ? CT_TEXT : CT_HTML,
+                    NULL, n, head_only, now);
         break;
     }
+    case V_CALL_SPEC:
+        spec_send(h, c, head_only, now);
+        break;
     case V_BBS:
         finish(h, c, code, CT_HTML, NULL, status_render_bbs(h->bbs, h->bbs_ctx, h->bbs_query, h->bbs_qlen, body, HTTPD_BODY_MAX), head_only, now);
         break;
@@ -1086,8 +1151,10 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     else if (h->status2 && plen == 13 && memcmp(uri, "/status2.json", 13) == 0) view = V_JSON2;
     else if (plen == 6 && memcmp(uri, "/calls", 6) == 0) view = V_CALLS;
     else if ((plen == 10 && memcmp(uri, "/calls/log", 10) == 0) ||
-             (plen == 15 && memcmp(uri, "/calls/log.json", 15) == 0)) {
-        view = plen == 10 ? V_CALL_LOG : V_CALL_JSON;
+             (plen == 14 && memcmp(uri, "/calls/log.txt", 14) == 0) ||
+             (plen == 15 && memcmp(uri, "/calls/log.json", 15) == 0) ||
+             (plen == 11 && memcmp(uri, "/calls/spec", 11) == 0)) {
+        view = plen == 10 ? V_CALL_LOG : plen == 14 ? V_CALL_TEXT : plen == 15 ? V_CALL_JSON : V_CALL_SPEC;
         h->query = q ? q + 1 : NULL; h->query_len = q ? ulen - plen - 1 : 0;
     }
     else if (plen == 4 && memcmp(uri, "/bbs", 4) == 0) {         /* its page and its search are in the query */
@@ -1138,7 +1205,7 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     }
     {
         int a = authorised(h, c->rx, n, now);
-        if (a != 1) { refuse(h, c, a, view != V_JSON && view != V_JSON2 && view != V_CALL_JSON, head_only, now); return; }
+        if (a != 1) { refuse(h, c, a, view != V_JSON && view != V_JSON2 && view != V_CALL_JSON && view != V_CALL_SPEC, head_only, now); return; }
     }
     respond(h, c, 200, view, head_only, now);
     return;
@@ -1206,7 +1273,7 @@ void httpd_init(httpd_t *h, cfg_t *cfg, const status_t *status)
     h->rx_timeout_ms = HTTPD_RX_TIMEOUT_MS;
     h->tx_timeout_ms = HTTPD_TX_TIMEOUT_MS;
     h->linger_ms = HTTPD_LINGER_MS;
-    for (i = 0; i < HTTPD_MAX_CONN; i++) h->conn[i].fd = -1;
+    for (i = 0; i < HTTPD_MAX_CONN; i++) { h->conn[i].fd = -1; h->conn[i].file_fd = -1; }
 }
 
 void httpd_on_firmware(httpd_t *h, const httpd_fw_t *fw)
@@ -1386,3 +1453,4 @@ fail:
 
 void httpd_status2(httpd_t *h, const status_t *status2) { h->status2 = status2; }
 void httpd_status_fxo(httpd_t *h, const status_t *fxo) { h->status_fxo = fxo; }
+void httpd_spec_dir(httpd_t *h, const char *dir) { h->spec_dir = dir; }

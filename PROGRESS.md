@@ -3942,3 +3942,43 @@ not looked into.
 - Known, not fixed here: a V.32bis caller that never reverses AA (the same
   WebTV, and 1 in 4 Courier calls on the bench) ends in V32_ERR_NO_TONE.
   The fix is in libv90modem 0.8.11.
+
+## 0.18.1-rc2: start-up spectrogram on the call page (with libv90modem 0.8.11)
+
+Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
+
+- **Capture.** Every call a modem runs for (the ports' answered calls and the
+  HT813's dial-out calls) keeps a picture of its start-up: received and sent,
+  64 bands of 62.5 Hz, 50 slices a second, up to data mode, the end of the
+  call or 20 s. Two `v90m_spec_t` per port and for the dial-out modem, static,
+  attached when the modem is made (`srv/callspec.c`); frozen on our side too
+  when the modem leaves training, then frozen and detached at the end.
+- **Storage.** At the end of the call `/tmp/v90d.spec/<port>-<call>.bin`
+  (port 3: the dial-out modem): the received then the sent `V9SP` block. The
+  newest 4 per port are kept; the folder is emptied when the daemon starts.
+  `V90D_SPEC_DIR` moves it for tests.
+- **Serving.** `GET /calls/spec?port=N&call=M`, `application/octet-stream`,
+  behind the login of the logs (401 without it); 404 when there is none,
+  400 on a bad port or call. The file (up to 128 KB) is sent from the open
+  file in pieces after the head.
+- **The page.** `/calls/log` is now a page in the frame: the log text, then a
+  "Start-up" block drawn by /ui.js on a canvas, "Caller, heard" over "Us,
+  sent" ("Answerer, heard" and "Us, calling: sent" for the dial-out modem),
+  seconds, 0 to 4000 Hz, -70 to -5 dBm0 from dark blue to white, and a line
+  at each timeline event labelled with stage and modulation. Without a
+  picture: "No start-up picture kept for this call". The text alone moved to
+  `/calls/log.txt`; the JSON is unchanged. The calls page no longer opens
+  the log in a window with Copy; "Log" is a link.
+- **Stub until the pin.** libv90modem 0.8.11 is not out. `dce/spec_stub.[ch]`
+  stand in for `v90m_spec_*` while `v90modem.h` lacks `V90M_SPEC_BANDS`.
+  Nothing feeds the stub in the daemon, so until the pin every kept picture
+  is empty and the page says so. At the pin: delete the two files, their
+  include in `dce/dce.h` and their line in `srv/Makefile`, and move the tests
+  from `v90m_spec_stub_feed()` to the library's own feeding.
+- Tests: cfg 5470 checks (httpd 2310, status 831), srv 1844, dialout 138,
+  fw/drv all 0 failures. The HT802 package is 3019048 octets (main
+  3016552), its base 3009696 of 3145728: 136032 octets free. Daemon bss
+  about 450 KB more (three picture pairs and the write buffer).
+- Bench (not done here): Courier calls at V.90, V.FC and V.32bis with
+  0.8.11 pinned; the page shows the start-up both ways and the calls are
+  no worse than 0.18.1-rc1.

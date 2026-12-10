@@ -142,6 +142,8 @@ static void start_call(dialout_t *d, int answer)
     c.ppp.ctx = d;
     dce_init(&d->dce, &c);
     d->offered = c.modulations;
+    callspec_begin(&d->spec, d->dce.modem);
+    d->spec_last = 0;
     d->in_call = 1;
     d->answering = answer;
     d->gave_up = 0;
@@ -562,6 +564,8 @@ static void record(dialout_t *d)
     h->end = d->gave_up && !up ? ST_END_TRAIN_FAILED
            : d->gave_up || d->ds.end_reason == DCE_END_LOCAL ? ST_END_LOCAL : srv_end_of(&d->ds);
     srv_neg_record(&d->dce, srv_offered_of(d->offered), &h->neg);
+    callspec_end(&d->spec);
+    d->spec_last = d->spec.kept;
     d->calls_ended++;
 }
 
@@ -608,6 +612,7 @@ uint8_t dialout_tick(dialout_t *d, int line, int16_t rx)
 
     if (d->in_call) {
         if (!dce_tick_lin(&d->dce, rx, &tx)) { call_ended(d); return v90m_g711_encode(d->base.alaw, 0); }
+        callspec_watch(&d->spec, d->dce.state);
         if (d->plus == 3 && d->state == DIALOUT_ONLINE && ++d->plus_n >= (uint32_t)d->s[S_GUARD] * (FS / 50)) {
             d->plus = 0;
             d->state = DIALOUT_ONLINE_CMD;
@@ -650,4 +655,11 @@ uint8_t dialout_tick(dialout_t *d, int line, int16_t rx)
         break;
     }
     return v90m_g711_encode(d->base.alaw, lin);
+}
+
+int dialout_spec(const dialout_t *d, const callspec_t **p)
+{
+    if (!d->spec_last) return 0;
+    *p = &d->spec;
+    return 1;
 }

@@ -80,6 +80,59 @@ this page.
 - Exact canvas sizes and label placement.
 - How the stub is swapped for the real helper.
 
+## Decided while building (2026-12-09)
+
+- **The stub.** `dce/spec_stub.h` and `dce/spec_stub.c`, included from
+  `dce/dce.h`, declare and implement `v90m_spec_*` only while `v90modem.h`
+  does not define `V90M_SPEC_BANDS`, so the real header wins as soon as
+  0.8.11 is pinned. At the pin: delete both files, the include line in
+  `dce/dce.h` and `../dce/spec_stub.c` in `srv/Makefile`, and replace the
+  tests' `v90m_spec_stub_feed()` (they hand the stub what the modem heard and
+  sent; the library does that from its own tick). v90d calls only
+  `v90m_spec_init/put/freeze/attach/write` and the `V90M_SPEC_*` constants.
+  The stub's transform is a Hann-windowed DFT at the 64 band centres over
+  160-sample slices, close enough for the tests' tones. Nothing feeds it in
+  the daemon, so a stub-built image keeps empty pictures (n = 0) and the
+  page says none was kept.
+- **API assumptions** (to check against the 0.8.11 release note):
+  `v90m_spec_attach()` returns 0 when it took the pair and anything else
+  when it refused (then the call has no picture); `v90m_spec_write()`
+  returns 0 when the buffer is too small, else the block's length; the
+  header's start ms counts from the modem's start, the same base as the
+  negotiation events' `at_ms`. The struct's fields are read only by the stub
+  and the tests.
+- **Freezing on our side too.** `srv` and the dial-out modem also freeze
+  both instances when the modem leaves training (`DCE_TRAINING`), and freeze
+  and detach at the end of the call, so the anti-goal holds even if the
+  library froze late.
+- **Memory.** Each port's `srv_t` and the dial-out modem carry their pair
+  (128 KB each, static, no malloc), plus one 64 KB buffer for writing.
+- **Storage.** Written at the end of the call in the main loop (at most
+  128 KB to tmpfs), to a temporary name and renamed. The newest 4 by call
+  number are kept per port (port 3 is the dial-out modem). The folder is
+  emptied when the daemon starts, as call numbers begin again at 1; only
+  names of the form `N-M.bin` and `.N-M.tmp` are touched. `V90D_SPEC_DIR`
+  moves it for tests.
+- **Serving.** The file is larger than one answer of the web server, so
+  `/calls/spec` sends it from the open file in pieces as the connection
+  takes them. Without a login it answers 401 like the JSON (it is the
+  page's script that asks). The whole answer must go within the server's
+  10 s send limit, which is ample on the LAN but not over a dial-up link.
+- **The page.** `/calls/log` was plain text, opened in a window on the
+  calls page by the script. It is now a page of its own in the frame (the
+  log in a `pre`, then the "Start-up" block); the text moved to
+  `/calls/log.txt` and the JSON is unchanged. The calls page's window, its
+  Copy button and their style are gone; "Log" is an ordinary link.
+- **Drawing.** Heard on top, sent below, 128 px each; labels "Caller,
+  heard" and "Us, sent", or "Answerer, heard" and "Us, calling: sent" for
+  the dial-out modem. Levels from -70 to -5 dBm0 run dark blue, red,
+  yellow, white, with a legend bar. Event lines cross both strips, labelled
+  "stage modulation" (the modulation being tried while none is chosen)
+  turned upright in a band above them, moved apart when they would touch.
+  The script draws the picture where the block's first paragraph was, so
+  further lines about the start-up (the V.FC diagnosis due with 0.8.11) go
+  after it in the same section and land under the strips.
+
 ## Tests
 
 - cfg: `/calls/spec` serves the file, 404s a missing one, refuses without a
