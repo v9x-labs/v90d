@@ -1256,12 +1256,16 @@ void httpd_init(httpd_t *h, cfg_t *cfg, const status_t *status)
     h->cfg = cfg;
     h->status = status;
     h->status2 = NULL;
-    {   /* the style sheet's mark for its address (page.h, page_mark): FNV-1a */
+    {   /* the mark in the addresses of /ui.css and /ui.js (page.h, page_mark):
+         * FNV-1a of both texts, so a browser fetches them afresh whenever
+         * either changes, even between two builds of the same version */
         static const char hex[] = "0123456789abcdef";
         const char *style = PAGE_STYLE;       /* the text /ui.css serves */
+        const char *js = PAGE_JS;             /* the text /ui.js serves */
         uint32_t m = 2166136261u;
         size_t k;
         for (k = 0; k < sizeof PAGE_STYLE - 1; k++) m = (m ^ (unsigned char)style[k]) * 16777619u;
+        for (k = 0; k < sizeof PAGE_JS - 1; k++) m = (m ^ (unsigned char)js[k]) * 16777619u;
         for (k = 0; k < 8; k++) page_mark[k] = hex[(m >> (28 - 4 * k)) & 15u];
         page_mark[8] = 0;
     }

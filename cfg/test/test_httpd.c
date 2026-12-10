@@ -1094,6 +1094,14 @@ static void test_settings_post(void)
         CHECK(v != NULL);
         for (k = 0; v && k < 8; k++) CHECK(v[16 + k] && strchr("0123456789abcdef", v[16 + k]) != NULL);
         CHECK(v && v[24] == '"');
+        /* the script's address carries the same mark (not the version): a
+         * new script in a build of the same version is fetched afresh */
+        if (v) {
+            char want[48];
+            snprintf(want, sizeof want, "src=\"/ui.js?v=%.8s\"", v + 16);
+            CHECK(strstr(resp, want) != NULL);
+            CHECK(strstr(resp, "src=\"/ui.js?v=" V90D_VERSION "\"") == NULL);
+        }
     }
     /* the port is the page's: a post to /line2 without port=2, or with it
      * escaped, changes nothing */

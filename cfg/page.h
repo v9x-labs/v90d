@@ -216,7 +216,8 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     sb_puts(b, "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
                "<title>" PAGE_NAME " "); sb_puts(b, title);
     sb_puts(b, "</title>\n<link rel=\"stylesheet\" href=\"/ui.css?v="); sb_puts(b, page_mark[0] ? page_mark : V90D_VERSION);
-    sb_puts(b, "\">\n<script src=\"/ui.js?v=" V90D_VERSION "\" defer></script>\n</head><body>\n");
+    sb_puts(b, "\">\n<script src=\"/ui.js?v="); sb_puts(b, page_mark[0] ? page_mark : V90D_VERSION);
+    sb_puts(b, "\" defer></script>\n</head><body>\n");
     sb_puts(b,
                "<div class=\"fr\"><header><h1>" PAGE_LOGO PAGE_NAME "<small>Dial-up Access Server &middot; v90d</small></h1>"
                "<p>Firmware Version: <b>" V90D_VERSION "</b>");
