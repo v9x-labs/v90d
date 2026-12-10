@@ -471,6 +471,11 @@ int status_render_bbs(status_bbs_rows rows, void *ctx, const char *query, size_t
     ".pop input[type=button]{padding:9px 26px;font-weight:700;letter-spacing:.08em;" \
     "text-transform:uppercase;background:var(--lk);border:1px solid var(--hd);color:#fff;cursor:pointer}" \
     ".pop input.no[type=button]{background:var(--sf);border-color:#7d8a94;color:var(--fg)}" \
+    ".pop .sw{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:10px 14px;border-bottom:1px solid var(--ln)}" \
+    ".pop .sw a{cursor:pointer}.pop .sw a[aria-selected=true]{background:var(--bt);border-color:var(--bt);color:#fff}" \
+    ".pop .pic{height:60vh;padding:12px 14px;overflow:auto;color:var(--mu)}" \
+    ".pop .pic canvas{display:block;max-width:100%;max-height:100%;margin:0 auto}" \
+    ".pop .off{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}" \
     "</style>\n"
 
 int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, size_t cap)

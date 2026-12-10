@@ -3963,12 +3963,23 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   file in pieces after the head.
 - **The window.** The call-log window on the calls page and its Copy button
   are unchanged, and so is `/calls/log` (plain text; Copy copies that text
-  alone). Under the buttons /ui.js draws the picture on a canvas from
+  alone). /ui.js draws the picture on a canvas from
   `/calls/spec` and `/calls/log.json`: "Caller, heard" over "Us, sent"
   ("Answerer, heard" and "Us, calling: sent" on calls we made), seconds,
   0 to 4000 Hz, -70 to -5 dBm0 from dark blue to white, and a line at each
   timeline event labelled with stage and modulation. Without a picture:
   "No start-up picture kept for this call".
+- **Two tabs** (George, after the bench, 2026-12-09). The window shows
+  "Log" first (the text, exactly as before) and "Start-up picture" (the
+  canvas, or the line saying there is none or that it could not be read).
+  Copy and Close stay in the one row under both; Copy copies the text from
+  either tab (the hidden text is moved off the screen, not removed, so it
+  can still be selected; where the copy fails the Log tab comes back with
+  the text selected). The tabs look like the pages' switches (`.sw`, the
+  chosen one as `.sw b`), carry role tab and tabpanel with aria-selected,
+  and take Tab, Enter, Space and the arrow keys; Tab still goes round
+  inside the window. The picture is fetched as the window opens, and its
+  panel is the text's height (60vh): the window is no taller than before.
 - **libv90modem 0.8.11 pinned** (tag v0.8.11, f52ec17; `fw/setup.sh`). The
   library feeds the picture from its own sample tick, so the stand-in
   (`dce/spec_stub.[ch]`) is gone. It freezes the picture itself at
@@ -3995,16 +4006,16 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   (VFCA_ERR_NO_E, in the text).
 - V.32: 0.8.11 gives a V.32 far end 9600. Nothing in v90d assumed 4800:
   V.32 and V.32bis calls are `V90M_CONN_V32BIS` with the library's rate.
-- Tests: cfg 5485 checks (config 1109, status 833, settings 1125, httpd
-  2308), srv 1877, dialout 138, rig 26, orig 56, the other srv suites, dce,
+- Tests: cfg 5492 checks (config 1109, status 836, settings 1125, httpd
+  2312), srv 1877, dialout 138, rig 26, orig 56, the other srv suites, dce,
   ppp, tel and fw/drv all 0 failures. `make -C srv test-ns`: ns_nat 95 and
   ns_upnp 14 pass; ns_call fails the same 24 checks as origin/main (its
   settings post during the call, which settings_apply refuses on main too,
   and what follows from it).
-- Size: the HT802 package is 3021960 octets (main 3016552, +5408), v90nv
-  3012068 (main 3006660), the base 3012608 of 3145728: 133120 octets free.
+- Size: the HT802 package is 3022472 octets (main 3016552, +5920), v90nv
+  3012604 (main 3006660), the base 3013120 of 3145728: 132608 octets free.
   The ARM daemon's bss is 2785896 (main's binary 2324344, +461552: three
-  picture pairs and the write buffer), its text 1136756 (main 1122168).
+  picture pairs and the write buffer), its text 1138588 (main 1122168).
 - Bench (not done here): Courier calls at V.90, V.FC and V.32bis, and a
   WebTV on V.FC; the page shows the start-up both ways, the V.FC block reads
   right and the calls are no worse than 0.18.1-rc1.

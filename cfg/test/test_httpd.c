@@ -1063,6 +1063,10 @@ static void test_settings_post(void)
      * with the log's events as markers, or says there is none */
     CHECK(strstr(resp, "'/calls/spec?'+q") != NULL && strstr(resp, "'/calls/log.json?'+q") != NULL);
     CHECK(strstr(resp, "No start-up picture kept for this call") != NULL);
+    /* in two tabs, the log first, the picture fetched as the window opens */
+    CHECK(strstr(resp, "'role','tablist'") != NULL && strstr(resp, "'role','tab'") != NULL
+          && strstr(resp, "'role','tabpanel'") != NULL && strstr(resp, "'aria-selected'") != NULL);
+    CHECK(strstr(resp, "'Log'") != NULL && strstr(resp, "'Start-up picture'") != NULL && strstr(resp, " pick(0);\n") != NULL);
     CHECK(strstr(resp, "location.reload()") != NULL);
     /* the pages' style sheet the same way: to anyone, kept a day, light and dark */
     len = exchange("GET /ui.css HTTP/1.0\r\n\r\n", resp, sizeof resp);

@@ -526,8 +526,14 @@ cannot be had (the login has ended), the link is followed as any other. The
 page of calls is read again every 15 s: by the script, which waits while a
 log is open, or without script by a `meta refresh`.
 
-Under its buttons the window shows the call's start-up picture. Every call
-a modem ran for keeps a spectrogram of its first seconds, both ways: what
+The window has two tabs, "Log" (shown first: the text) and "Start-up
+picture"; Copy and Close sit under both, and Copy copies the text alone
+from either. Tab goes round the tabs, the panel shown, Copy and Close;
+Enter or Space on a tab shows it, and the arrow keys move between them.
+The picture is fetched when the window opens, so the tab shows it at once,
+as tall as the text.
+
+Every call a modem ran for keeps a spectrogram of its first seconds, both ways: what
 we heard and what we sent, in 64 bands of 62.5 Hz (0 to 4000 Hz) 50 times a
 second, from the answer (or, on the dial-out modem, the end of the
 dialling) up to data mode, the end of the call or 20 s. The capture is
@@ -546,8 +552,8 @@ made "Answerer, heard" and "Us, calling: sent"), seconds along, 0 to
 4000 Hz up, -70 to -5 dBm0 from dark blue through red and yellow to white,
 and a line at each event of the timeline labelled with its stage and
 modulation. Without a picture (404, or one with nothing in it) it says "No
-start-up picture kept for this call"; the text and Copy are the same
-either way, and Copy copies the text alone.
+start-up picture kept for this call" in its tab; the text and Copy are the
+same either way.
 
 It says what we offered, whether the caller used V.8, the caller's V.8 menu
 (CM) and our joint menu (JM), the furthest stage reached, the modulation

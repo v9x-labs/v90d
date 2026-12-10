@@ -291,12 +291,16 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
  *   to the link followed last is used, and none once the window was closed
  *   (or Esc pressed). Without the script, or when the text cannot be had (a
  *   login that has ended), the link is followed as any other. Copy is the
- *   old execCommand: the clipboard's newer interface needs https. Under the
- *   buttons the window shows the call's start-up picture: /calls/spec with
- *   the link's query, drawn on a canvas, with the events and outgoing of
- *   /calls/log.json as markers and strip names; or a line saying there is
- *   none (404, or nothing in it) or that it could not be read. Copy copies
- *   the text alone, as before;
+ *   old execCommand: the clipboard's newer interface needs https. The
+ *   window has two tabs (role tab and tabpanel, Enter, Space and the arrow
+ *   keys): "Log", shown first, holds the text; "Start-up picture" the
+ *   call's start-up picture, fetched when the window opens: /calls/spec
+ *   with the link's query, drawn on a canvas the panel's height (the
+ *   text's), with the events and outgoing of /calls/log.json as markers
+ *   and strip names; or a line saying there is none (404, or nothing in
+ *   it) or that it could not be read. Copy and Close are under both; Copy
+ *   copies the text alone from either tab (the text's panel, when not
+ *   shown, is put off the screen, so that it can still be selected);
  * - the page of calls (id="calls") is read again every 15 s, but not while
  *   such a window is open (without script the page does it itself). */
 #define PAGE_JS \
@@ -334,18 +338,44 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " var w=make('div','pop','',pop);w.setAttribute('role','dialog');w.setAttribute('aria-modal','true');\n" \
     " w.setAttribute('aria-label','Call log');\n" \
     " make('h2','','Call log',w);\n" \
-    " var t=make('textarea','','',w);t.readOnly=true;t.setAttribute('wrap','off');t.value=text;\n" \
+    " var l=make('div','sw','',w),tb=[make('a','','Log',l),make('a','','Start-up picture',l)],\n" \
+    "  pn=[make('div','','',w),make('div','pic','',w)],i,\n" \
+    "  t=make('textarea','','',pn[0]);t.readOnly=true;t.setAttribute('wrap','off');t.value=text;\n" \
     " var p=make('p','','',w),s=make('span','','',p),c=button('Copy',p),x=button('Close',p);x.className='no';\n" \
+    " l.setAttribute('role','tablist');l.setAttribute('aria-label','Call log');\n" \
+    " for(i=0;i<2;i++){\n" \
+    "  tb[i].id='ct'+i;tb[i].tabIndex=0;tb[i].setAttribute('role','tab');tb[i].setAttribute('aria-controls','cp'+i);\n" \
+    "  pn[i].id='cp'+i;pn[i].setAttribute('role','tabpanel');pn[i].setAttribute('aria-labelledby','ct'+i);\n" \
+    "  tb[i].onclick=go(i);\n" \
+    " }\n" \
+    " pn[1].tabIndex=0;\n" \
+    " function go(k){return function(e){e=e||window.event;if(e.preventDefault)e.preventDefault();pick(k);};}\n" \
+    " function pick(k){\n" \
+    "  for(i=0;i<2;i++)tb[i].setAttribute('aria-selected',i===k?'true':'false');\n" \
+    "  pn[0].className=k?'off':'';pn[0].setAttribute('aria-hidden',k?'true':'false');\n" \
+    "  if(k)pn[1].removeAttribute('hidden');else pn[1].setAttribute('hidden','');\n" \
+    "  pop.at=k;pop.stops=[tb[0],tb[1],k?pn[1]:t,c,x];\n" \
+    " }\n" \
+    " l.onkeydown=function(e){\n" \
+    "  e=e||window.event;var k=e.keyCode,j=e.target===tb[1]?1:0;\n" \
+    "  if(k===13||k===32)pick(j);\n" \
+    "  else if(k===35||k===36||k===37||k===39){j=k===36?0:k===35?1:1-j;pick(j);tb[j].focus();}\n" \
+    "  else return;\n" \
+    "  if(e.preventDefault)e.preventDefault();\n" \
+    " };\n" \
     " c.onclick=function(){\n" \
-    "  var ok=false;t.focus();t.select();\n" \
+    "  var ok=false,k=pop.at;\n" \
+    "  if(t.focus)t.focus({preventScroll:true});t.select();\n" \
     "  try{ok=d.execCommand('copy');}catch(e){}\n" \
+    "  if(k&&!ok){pick(0);t.focus();t.select();}else if(k)c.focus();\n" \
     "  s.innerHTML='';s.appendChild(d.createTextNode(ok?'Copied':'Press Ctrl+C to copy'));\n" \
     " };\n" \
     " x.onclick=close;\n" \
-    " pop.stops=[t,c,x];\n" \
+    " pick(0);\n" \
     " pop.onclick=function(e){if((e||window.event).target===pop)close();};\n" \
     " x.focus();\n" \
-    " if(q&&window.DataView)pic(make('div','','',w),q,ask);\n" \
+    " if(q&&window.DataView)pic(pn[1],q,ask);\n" \
+    " else pn[1].appendChild(d.createTextNode('The start-up picture could not be read'));\n" \
     "}\n" \
     "function draw(s,u,p,ev,out){\n" \
     " var T=110,H=128,G=26,L=40,W=100,r=p[0].r,i,j,k,x,y,v,o,c=d.createElement('canvas'),g,pal=[],\n" \
@@ -357,7 +387,6 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " }\n" \
     " for(i=0;i<2;i++)W=Math.max(W,Math.round(p[i].t*r/1000)+p[i].n);\n" \
     " c.width=L+W+12;c.height=T+2*H+G+40;\n" \
-    " c.style.cssText='display:block;max-width:100%';\n" \
     " s.appendChild(c);g=c.getContext&&c.getContext('2d');if(!g)return;\n" \
     " g.fillStyle='#10161b';g.fillRect(0,0,c.width,c.height);g.font='11px sans-serif';\n" \
     " for(i=0;i<2;i++){\n" \
@@ -384,7 +413,6 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "}\n" \
     "function pic(s,q,me){\n" \
     " var f=new XMLHttpRequest(),j=new XMLHttpRequest(),n=0;\n" \
-    " s.style.cssText='padding:12px 14px;border-top:1px solid var(--ln);color:var(--mu)';\n" \
     " function done(){\n" \
     "  if(++n<2||me!==ask)return;\n" \
     "  var u=null,p=[],o=0,i,e,ev=[],out=false;\n" \

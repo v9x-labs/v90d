@@ -910,6 +910,10 @@ static void test_call_log(void)
      * while a log is open, and by the browser itself only without script */
     CHECK(has(html, "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>"));
     CHECK(has(html, "<section id=\"calls\">") && has(html, ".pop{") && !has(html, "<script>"));
+    /* its tabs in the switches' look; the picture as tall as the text */
+    CHECK(has(html, ".pop .sw a[aria-selected=true]{background:var(--bt);border-color:var(--bt);color:#fff}"));
+    CHECK(has(html, ".pop .pic{height:60vh;") && has(html, ".pop textarea{display:block;width:100%;height:60vh;"));
+    CHECK(has(html, ".pop .pic canvas{display:block;max-width:100%;max-height:100%;"));
     CHECK(has(html, "<td>-</td></tr>"));
     CHECK(!has(html, "call=1\""));
     CHECK(status_render_json(&p1, json, sizeof json) > 0);

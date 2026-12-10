@@ -116,8 +116,9 @@ this page.
   10 s send limit, which is ample on the LAN but not over a dial-up link.
 - **The page** (George, 2026-12-09). `/calls/log` stays the plain text it
   was, and the calls page's window with Copy stays as members use it: they
-  paste that text to George. The picture goes inside that window, under its
-  buttons. The script asks for `/calls/spec` and `/calls/log.json` with the
+  paste that text to George. The picture goes inside that window, in a
+  second tab, "Start-up picture", after "Log" (the text, shown first);
+  Copy and Close stay under both. The script asks for `/calls/spec` and `/calls/log.json` with the
   link's query; the JSON gives the event times and whether we called. Copy
   still copies the text alone. With no picture (404, or one with nothing in
   it) the window says "No start-up picture kept for this call"; a file it
@@ -129,7 +130,7 @@ this page.
   yellow, white, with a legend bar. Event lines cross both strips, labelled
   "stage modulation" (the modulation being tried while none is chosen)
   turned upright in a band above them, moved apart when they would touch.
-  The picture sits in its own block at the bottom of the window. The V.FC
+  The picture has its own tab, as tall as the text. The V.FC
   start-up diagnosis (0.8.11's `v90m_get_vfc_start`) went into the log
   text instead, as its own block after the timeline, so Copy carries it.
 
