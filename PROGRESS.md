@@ -3930,3 +3930,15 @@ not looked into.
   (HT813 FXO) keeps its own set: none of these.
 - Host-tested (cfg, dce, srv, srv_orig with a call to the library's terbo
   answerer at 19200). Not yet run on the bench through v90d.
+
+## 0.18.1: libv90modem 0.8.10, V.FC answering a WebTV
+
+- **libv90modem 0.8.10** (from 0.8.9): the V.FC answerer finds the caller's
+  switch from its decoded bits instead of at the Courier's fixed point. A
+  WebTV's Rockwell modem switches at symbol 7936 (the Courier at 8191); our
+  answerer trained on the wrong symbols, offered 14400 only and stalled
+  (VFCA_ERR_NO_E, a member's call). A new error name, VFCA_ERR_NO_SWITCH;
+  no new options, so nothing new on the Modem page.
+- Known, not fixed here: a V.32bis caller that never reverses AA (the same
+  WebTV, and 1 in 4 Courier calls on the bench) ends in V32_ERR_NO_TONE.
+  The fix is in libv90modem 0.8.11.
