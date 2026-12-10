@@ -4063,3 +4063,50 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   The ARM daemon's text 1141380 (+2792), data 77548 (+4), bss 2787872
   (+1976: the decision and the V.FC fields in each call's line of history).
 - Bench (not done here): a V.92 caller, a Courier and a WebTV on V.FC.
+
+## 0.18.1-rc4: libv90modem 0.8.13
+
+- **libv90modem 0.8.13 pinned** (tag v0.8.13, abdda89; `fw/setup.sh`). No
+  new option bits.
+- **V.FC: WebTV adaptations, wider.** `V90M_OPT_NO_VFC_WEBTV_T1` (our
+  `vfc_webtv` off) now also turns off the late-caller handling (#98: any
+  caller whose S comes in our silence, 40 ms or more after our zeros, gets
+  the WebTV's waits, mark or none, as D-Modem needs; a lock on its training
+  that misses more than 170 of 679 known symbols is dropped and its S
+  listened for again) and the answer timed to the caller's 800 Hz phase
+  reversal (#100: to the sample, as a Courier answers; the library's bench
+  had a USR Courier connect 5 of 5 at 28800, 14400 before). The Modem
+  page's switch and its V.FC paragraph, `cfg/README.md` and `config.h` say
+  so. On by default, as before; a Courier keeps a Courier's waits.
+- **V.FC start-up block: the caller's records.** A new line after the S
+  line: "Caller records (N): 0x...... 0x......; S late yes|no, S drops N
+  (bad N)", the records in hex, one line to copy for the library (each tag
+  << 20 | value as sent; what libv90modem needs from a WebTV). "Caller
+  records: none; S late none, S drops none" when the library did not fill
+  them, read by its size as with 0.8.12's fields. `/calls/log.json`'s
+  `vfc_start` gets `s_late`, `s_drops`, `drop_bad` (null when 0), `n_rec`
+  and `rec` (hex strings), each null when missing. The records are read
+  only with the adaptations on.
+- Tests: status checks the line and the JSON with six records (one wider
+  than 24 bits), none read, and a library without the fields. srv runs the
+  library's V.FC test caller with no mark training 170 ms after our
+  carrier and its E 18000 symbols late: through with the adaptations (S
+  late yes, E 20092 symbols after its switch, six records, values zero),
+  VFCA_ERR_NO_E without them and no records; and a caller whose 800 Hz
+  reverses 170 samples before its end, through either way. The no-E
+  Courier's block now shows its six records too.
+- Counts: cfg 5520 checks (config 1119, status 849, settings 1130,
+  firmware 49, httpd 2312, vpn 61), srv 1946, dialout 138, the other srv
+  suites, dce (call 5221, test_e2e 13159), ppp, tel 410 and fw/drv all 0
+  failures; the release's loader test 22 of 22; the call-log pop-up
+  harness passes its six cases (ui.js unchanged). `make -C srv test-ns`:
+  ns_nat 95 and ns_upnp 14 pass; ns_call fails the same 24 checks as main.
+- Size against 9a895b9 (rc3): the ARM daemon's text 1145588 (+4208), data
+  77548 (+0), bss 2790312 (+2440: the records in each call's line of
+  history). The HT802 package is about 2 KB bigger: 3025640 to 3025832
+  octets over three builds of the same tree (rc3 3023816), v90nv 3015772
+  to 3015948 (3013932), the base 3016288 to 3016480 of 3145728, some
+  129250 octets free. The images are not the same to the octet build to
+  build, so take the last few hundred octets as noise.
+- Bench (not done here): a WebTV and a Courier on V.FC, the records line
+  from a WebTV's call; fw/VERSION stays 0.18.1.

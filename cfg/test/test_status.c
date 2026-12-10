@@ -1073,12 +1073,16 @@ static void test_call_log(void)
         v.neg.vfc.known_bad = 3; v.neg.vfc.t1_sw = 7936; v.neg.vfc.webtv = 1; v.neg.vfc.c0_webtv = 1;
         v.neg.vfc.c0 = 0x1234567u; v.neg.vfc.cx = 0xABCDEu; v.neg.vfc.win = 0x0123456789ABCDEFull; v.neg.vfc.win_bits = 64;
         v.neg.vfc.s_ms = 2530; v.neg.vfc.s_dbm10 = -382; v.neg.vfc.res_dbm10 = -550; v.neg.vfc.e_after_sw = 27104;
+        v.neg.vfc.have_rec = 1; v.neg.vfc.s_late = 1; v.neg.vfc.s_drops = 1; v.neg.vfc.drop_bad = 503;
+        v.neg.vfc.n_rec = 6; v.neg.vfc.rec[0] = 0x1C0123u; v.neg.vfc.rec[1] = 0x2C4567u; v.neg.vfc.rec[2] = 0x3C89ABu;
+        v.neg.vfc.rec[3] = 0x4CCDEFu; v.neg.vfc.rec[4] = 0x5C0001u; v.neg.vfc.rec[5] = 0x1F00C000u;
         status_add_call(&pv, &v);
         CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
         CHECK(has(html, "  3.2  stage train, modulation none, V.8 no, on V.FC (heard)\n"
                         "\nV.FC start-up (as our receiver saw it): error VFCA_ERR_NO_E\n"
                         "  Caller: switch at symbol 7936, R none, C0 0x1234567 (the WebTV's), WebTV mark yes (0x00abcde)\n"
                         "  Caller: S heard at 2530 ms, -38.2 dBm0 (our echo residue -55.0); E 27104 symbols after its switch\n"
+                        "  Caller records (6): 0x1c0123 0x2c4567 0x3c89ab 0x4ccdef 0x5c0001 0x1f00c000; S late yes, S drops 1 (bad 503)\n"
                         "  Us: switch at its symbol 7936, R 0xffc5, line estimate 31.4 dB\n"
                         "  Known symbols missed: 3; last bits: 0x0123456789abcdef (64 decoded, newest first)\n"));
         CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
@@ -1086,28 +1090,37 @@ static void test_call_log(void)
                         "\"r_far\":null,\"r_ours\":65477,\"line_db10\":314,\"known_bad\":3,\"t1_sw\":7936,"
                         "\"webtv\":true,\"c0_webtv\":true,\"c0\":19088743,\"cx\":703710,"
                         "\"win\":\"0x0123456789abcdef\",\"win_bits\":64,\"s_ms\":2530,\"s_dbm10\":-382,\"res_dbm10\":-550,"
-                        "\"e_after_sw\":27104},\"events_dropped\":0,"));
+                        "\"e_after_sw\":27104,\"s_late\":true,\"s_drops\":1,\"drop_bad\":503,\"n_rec\":6,"
+                        "\"rec\":[\"0x1c0123\",\"0x2c4567\",\"0x3c89ab\",\"0x4ccdef\",\"0x5c0001\",\"0x1f00c000\"]},\"events_dropped\":0,"));
         /* early in the start-up: nothing heard yet, nothing sent */
         v.neg.vfc.error = NULL; v.neg.vfc.rx_sw = -1; v.neg.vfc.r_ours = 0; v.neg.vfc.line_db10 = -1;
         v.neg.vfc.known_bad = 0; v.neg.vfc.t1_sw = 0; v.neg.vfc.webtv = 0; v.neg.vfc.c0_webtv = 0;
         v.neg.vfc.c0 = 0; v.neg.vfc.cx = 0; v.neg.vfc.win = 0; v.neg.vfc.win_bits = 0;
         v.neg.vfc.s_ms = -1; v.neg.vfc.s_dbm10 = ST_VFC_NO_DB; v.neg.vfc.res_dbm10 = ST_VFC_NO_DB; v.neg.vfc.e_after_sw = -1;
+        /* from a library that does not fill 0.8.13's fields */
+        v.neg.vfc.have_rec = 0; v.neg.vfc.s_late = 0; v.neg.vfc.s_drops = 0; v.neg.vfc.drop_bad = 0; v.neg.vfc.n_rec = 0;
         status_add_call(&pv, &v);
         CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
         CHECK(has(html, "\nV.FC start-up (as our receiver saw it): error none\n"
                         "  Caller: switch at symbol none heard, R none, C0 none, WebTV mark no\n"
                         "  Caller: S not heard (our echo residue none); E none\n"
+                        "  Caller records: none; S late none, S drops none\n"
                         "  Us: switch at its symbol not reached, R none, line estimate none\n"
                         "  Known symbols missed: 0; last bits: none decoded\n"));
         CHECK(status_render_call_log(only, 1, 2, 1, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, "\"vfc_start\":{\"error\":\"none\",\"rx_sw\":null,\"r_far\":null,\"r_ours\":null,"
                         "\"line_db10\":null,\"known_bad\":0,\"t1_sw\":null,\"webtv\":false,"));
-        CHECK(has(json, "\"win_bits\":0,\"s_ms\":null,\"s_dbm10\":null,\"res_dbm10\":null,\"e_after_sw\":null},"));
+        CHECK(has(json, "\"win_bits\":0,\"s_ms\":null,\"s_dbm10\":null,\"res_dbm10\":null,\"e_after_sw\":null,"
+                        "\"s_late\":null,\"s_drops\":null,\"drop_bad\":null,\"n_rec\":null,\"rec\":null},"));
         /* no S heard, but how loud the caller got */
         v.neg.vfc.s_dbm10 = -612; v.neg.vfc.res_dbm10 = -548;
+        v.neg.vfc.have_rec = 1;     /* filled, nothing read: a Courier's way */
         status_add_call(&pv, &v);
         CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0);
-        CHECK(has(html, "  Caller: S not heard, -61.2 dBm0 (our echo residue -54.8); E none\n"));
+        CHECK(has(html, "  Caller: S not heard, -61.2 dBm0 (our echo residue -54.8); E none\n"
+                        "  Caller records (0): none; S late no, S drops 0\n"));
+        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"s_late\":false,\"s_drops\":0,\"drop_bad\":null,\"n_rec\":0,\"rec\":[]},"));
         /* any other call: no block, null in the JSON */
         v.neg.vfc.valid = 0;
         status_add_call(&pv, &v);

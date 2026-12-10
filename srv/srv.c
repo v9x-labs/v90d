@@ -653,6 +653,15 @@ void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
     } else {
         o->s_ms = -1; o->s_dbm10 = ST_VFC_NO_DB; o->res_dbm10 = ST_VFC_NO_DB; o->e_after_sw = -1;
     }
+    /* 0.8.13's, the same way */
+    if (v.size >= offsetof(v90m_vfc_start, rec) + sizeof v.rec) {
+        int i;
+        o->have_rec = 1;
+        o->s_late = v.s_late != 0; o->s_drops = v.s_drops < 0 ? 0 : v.s_drops;
+        o->drop_bad = v.drop_bad < 0 ? 0 : v.drop_bad;
+        o->n_rec = v.n_rec < 0 ? 0 : v.n_rec > 6 ? 6 : v.n_rec;
+        for (i = 0; i < o->n_rec; i++) o->rec[i] = v.rec[i];
+    }
 }
 
 static void call_start(srv_t *s)

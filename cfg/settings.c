@@ -288,8 +288,8 @@ static const opt_row_t opt_hst[] = {
                                                   "On: the caller sends the 1200" } },
 };
 static const opt_row_t opt_vfc[] = {
-    { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits)",
-                                                     "On: a caller whose frames carry a WebTV's mark gets our switch at 7936 and longer waits for its training and its E" } },
+    { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits) and our answer on the old, later timing",
+                                                     "On: our answer timed to the caller's 800 Hz reversal; a WebTV's mark gets our switch at 7936, and a caller that trains after us longer waits for its training and its E" } },
 };
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
@@ -591,11 +591,16 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
                 " agree its direction: both ends must be set the same.</p></section>\n");
     opt_section(&b, c, "V.FC", opt_vfc, (int)(sizeof opt_vfc / sizeof opt_vfc[0]),
-                "<p>This acts only on a port with V.FC on, when it answers. A WebTV box's V.FC"
-                " start-up stalled against a Courier's (it trains after us and sends its E late); on by"
-                " default, it moves our training 1's switch and waits longer for a caller that identifies"
-                " as a WebTV, and changes nothing for any other caller. Each V.FC call's log has its start-up as our receiver"
-                " saw it.</p></section>\n");
+                "<p>This acts only on a port with V.FC on, when it answers. On by default. Our answer to"
+                " every caller's 800 Hz is timed to its phase reversal, to the sample, as a Courier answers"
+                " (a USR Courier calling in connected at 28800 on the library's bench, 14400 before). A"
+                " WebTV box's V.FC start-up stalled against a Courier's (it trains after us and sends its E"
+                " late): a caller that identifies as a WebTV gets our training 1's switch moved, and any"
+                " caller that trains after us (a WebTV, D-Modem) gets longer waits for its training and its"
+                " E, a lock on its training that failed dropped and its training listened for again. A"
+                " Courier, which trains over our zeros and locks, keeps a Courier's waits. Off: every"
+                " caller gets the start-up of before, the old answer timing included. Each V.FC call's log has its"
+                " start-up as our receiver saw it, with the caller's message records.</p></section>\n");
     }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
