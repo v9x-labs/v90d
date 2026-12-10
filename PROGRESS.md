@@ -3969,16 +3969,42 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   0 to 4000 Hz, -70 to -5 dBm0 from dark blue to white, and a line at each
   timeline event labelled with stage and modulation. Without a picture:
   "No start-up picture kept for this call".
-- **Stub until the pin.** libv90modem 0.8.11 is not out. `dce/spec_stub.[ch]`
-  stand in for `v90m_spec_*` while `v90modem.h` lacks `V90M_SPEC_BANDS`.
-  Nothing feeds the stub in the daemon, so until the pin every kept picture
-  is empty and the page says so. At the pin: delete the two files, their
-  include in `dce/dce.h` and their line in `srv/Makefile`, and move the tests
-  from `v90m_spec_stub_feed()` to the library's own feeding.
-- Tests: cfg 5460 checks (httpd 2308, status 823), srv 1844, dialout 138,
-  fw/drv all 0 failures. The HT802 package is 3019880 octets (main
-  3016552), its base 3010528 of 3145728: 135200 octets free. Daemon bss
-  about 450 KB more (three picture pairs and the write buffer).
-- Bench (not done here): Courier calls at V.90, V.FC and V.32bis with
-  0.8.11 pinned; the page shows the start-up both ways and the calls are
-  no worse than 0.18.1-rc1.
+- **libv90modem 0.8.11 pinned** (tag v0.8.11, f52ec17; `fw/setup.sh`). The
+  library feeds the picture from its own sample tick, so the stand-in
+  (`dce/spec_stub.[ch]`) is gone. It freezes the picture itself at
+  CONNECTED and ENDED; our freeze at data mode and at the end stays, since a
+  second freeze changes nothing. `v90m_spec_write` returns the size the
+  record needs whatever the buffer, so the store refuses a record under 14
+  octets or over its buffer. A pure tone reads 0.2 to 3 dB under its level
+  (a -10 dBm0 2100 Hz tone reads -11.5 in the test), and band b is centred
+  at 62.5 b + 15.6 Hz: the page's Hz ticks sit there.
+- **V.FC: WebTV training layout** (`vfc_webtv`, per port, on by default;
+  Modem page, a V.FC section). Off sets `V90M_OPT_NO_VFC_WEBTV_T1`: a
+  caller whose frames carry a WebTV's mark then gets a Courier's training
+  1 switch (8191), not a WebTV's (7936). Every other caller is the same
+  either way.
+- **V.FC start-up in the call's log.** At the end of an answered V.FC call
+  `v90m_get_vfc_start` is read with the rest of the negotiation log
+  (`srv_neg_record`). The log text, which Copy copies, gets a short block
+  after the timeline: the engine's error, the caller's switch, R, C0 (and
+  whether it is the WebTV's) and mark, our switch, R and line estimate, the
+  known symbols missed and the last 64 bits decoded. `/calls/log.json` has
+  the same as `vfc_start` (null on any other call). Tested end to end
+  against the library's own V.FC test caller: a WebTV (7936 both ways, its
+  mark), the switch off (8191) and a caller that sends no E
+  (VFCA_ERR_NO_E, in the text).
+- V.32: 0.8.11 gives a V.32 far end 9600. Nothing in v90d assumed 4800:
+  V.32 and V.32bis calls are `V90M_CONN_V32BIS` with the library's rate.
+- Tests: cfg 5485 checks (config 1109, status 833, settings 1125, httpd
+  2308), srv 1877, dialout 138, rig 26, orig 56, the other srv suites, dce,
+  ppp, tel and fw/drv all 0 failures. `make -C srv test-ns`: ns_nat 95 and
+  ns_upnp 14 pass; ns_call fails the same 24 checks as origin/main (its
+  settings post during the call, which settings_apply refuses on main too,
+  and what follows from it).
+- Size: the HT802 package is 3021960 octets (main 3016552, +5408), v90nv
+  3012068 (main 3006660), the base 3012608 of 3145728: 133120 octets free.
+  The ARM daemon's bss is 2785896 (main's binary 2324344, +461552: three
+  picture pairs and the write buffer), its text 1136756 (main 1122168).
+- Bench (not done here): Courier calls at V.90, V.FC and V.32bis, and a
+  WebTV on V.FC; the page shows the start-up both ways, the V.FC block reads
+  right and the calls are no worse than 0.18.1-rc1.

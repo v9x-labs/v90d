@@ -28,6 +28,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "stun.h"
+#include "vfccall.h"     /* libv90modem's V.FC test caller (the dev archive) */
 #include "caller.h"
 #include "channel.h"
 #include "g711.h"
@@ -84,14 +85,6 @@ static void line_init(void)
 static uint8_t c_oct = 0xFF;        /* what a V.92 caller's line hands the server */
 static int lin_mode;                /* the line's codec receives in 16-bit linear: srv_tick_lin */
 static int16_t c_lin;               /* ... and what a V.92 caller's line hands the server then */
-/* the start-up picture: hand the stub what the server heard and sent, as
- * libv90modem 0.8.11's modem tick will (dce/spec_stub.h) */
-static int spec_feed;
-static void feed_spec(int16_t heard, uint8_t sent)
-{
-    int16_t tx = v90m_g711_decode(S.cfg.law == CFG_LAW_ALAW, sent);
-    if (spec_feed && S.in_call) v90m_spec_stub_feed(S.dce.modem, &heard, &tx, 1);
-}
 
 /* one sample; `tone` is what the caller's dialler puts on the line while its
  * modem is not running */
@@ -111,7 +104,6 @@ static void step(double tone)
     /* the sample before the channel's mu-law encoder is what a linear codec gives */
     if (lin_mode) { srv_set_rx_linear(&S, 1); s_tx = srv_tick_lin(&S, hook, hook ? CH.us_lin : 0); }
     else s_tx = srv_tick(&S, hook, srv_rx);
-    feed_spec(lin_mode ? (hook ? CH.us_lin : 0) : v90m_g711_decode(0, srv_rx), s_tx);
     x = (int16_t)lround(crx);
     c_rx_pw += ((double)x * x - c_rx_pw) / 400.0;
     if (modem_on) c_tx = caller_tick_pcm(&C, x, s_tx);
@@ -278,14 +270,13 @@ static void test_v22bis_call(void)
     CHECK_EQ_I(S.status.rx_packets, 5);
 }
 
-/* ---- the start-up picture (callspec.h; the helper is dce/spec_stub.c's
- * stand-in until libv90modem 0.8.11) ----------------------------------------- */
+/* ---- the start-up picture (callspec.h; libv90modem 0.8.11's v90m_spec_*) -- */
 
 /* the band of 62.5 Hz with the highest level in slice i of s */
 static int loudest(const v90m_spec_t *s, unsigned i)
 {
     int b, best = 0;
-    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] != 255 && s->lvl[i][b] > s->lvl[i][best]) best = b;
+    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] > s->lvl[i][best]) best = b;
     return best;
 }
 
@@ -309,43 +300,139 @@ static size_t slurp(const char *path, uint8_t *buf, size_t cap)
     return n;
 }
 
-/* the helper's levels and its file, on a known tone */
-static void test_spec_stub(void)
+/* the library's levels and its record, on a known tone, as v90d reads them */
+static void test_spec_helper(void)
 {
     static v90m_spec_t s;
     static uint8_t f[CALLSPEC_BLOCK_MAX];
-    int16_t pcm[8000];
+    static int16_t pcm[8000];
     unsigned i;
     size_t n;
-    /* 2100 Hz (the answer tone) at -10 dBm0: band 33 (2062.5 to 2125 Hz) at
-     * 2 * (100 - 10) = 180, nothing far from it */
+    uint8_t lv;
+    /* 2100 Hz (the answer tone) at -10 dBm0: band 33 (it reads 2046.9 to
+     * 2109.4 Hz: 62.5 b - 15.6 to 62.5 b + 46.9) at 2 * (100 - 10) = 180,
+     * less the window's 0.2 to 3 dB: 174 to 180; nothing far from it */
     for (i = 0; i < 8000; i++) pcm[i] = (int16_t)lround(15770.0 * sqrt(2.0) * pow(10, -10 / 20.0) * sin(2 * M_PI * 2100 * i / FS));
     v90m_spec_init(&s);
     CHECK_EQ_I(s.n, 0);
+    CHECK_EQ_I((int)s.start_ms, 0);
     v90m_spec_put(&s, pcm, 8000);
-    CHECK_EQ_I(s.n, 50);
-    CHECK_EQ_I(loudest(&s, 0), 33);
+    CHECK_EQ_I(s.n, 50);                                    /* a slice every 160 samples */
+    CHECK_EQ_I(loudest(&s, 10), 33);
     CHECK_EQ_I(loudest(&s, 49), 33);
-    CHECK_NEAR(s.lvl[10][33], 180, 2);
-    CHECK(s.lvl[10][20] < 40 && s.lvl[10][50] < 40);
-    CHECK_EQ_I(s.lvl[50][33], 255);                         /* not filled */
-    /* frozen: nothing more */
+    lv = s.lvl[10][33];
+    printf("  2100 Hz at -10 dBm0: band 33 at %u (%.1f dBm0), band 20 at %u, band 50 at %u\n",
+           lv, lv / 2.0 - 100, s.lvl[10][20], s.lvl[10][50]);
+    CHECK(lv >= 174 && lv <= 180);
+    CHECK(s.lvl[10][20] < 60 && s.lvl[10][50] < 60);         /* under -70 dBm0 */
+    /* frozen: nothing more, and a second freeze changes nothing */
     v90m_spec_freeze(&s);
     v90m_spec_put(&s, pcm, 8000);
     CHECK_EQ_I(s.n, 50);
-    /* the file: header, then the levels slice after slice */
-    CHECK_EQ_I(v90m_spec_write(&s, f, 14 + 50 * 64 - 1), 0);     /* too small: nothing */
+    v90m_spec_freeze(&s);
+    CHECK_EQ_I(s.n, 50);
+    CHECK_EQ_I(s.lvl[10][33], lv);
+    /* the record: its size always, written only where it fits */
+    memset(f, 0xAA, sizeof f);
+    CHECK_EQ_I(v90m_spec_write(&s, f, V90M_SPEC_HDR + 50 * 64 - 1), V90M_SPEC_HDR + 50 * 64);
+    CHECK_EQ_I(f[0], 0xAA);                                 /* nothing written */
     n = v90m_spec_write(&s, f, sizeof f);
-    CHECK_EQ_I(n, 14 + 50 * 64);
+    CHECK_EQ_I(n, V90M_SPEC_HDR + 50 * 64);
     CHECK(memcmp(f, "V9SP\x01\x40\x32\x00\x32\x00\x00\x00\x00\x00", 14) == 0);
-    CHECK_EQ_I(f[14 + 10 * 64 + 33], s.lvl[10][33]);
+    CHECK_EQ_I(f[14 + 10 * 64 + 33], lv);
+    CHECK_EQ_I(v90m_spec_write(NULL, f, sizeof f), 0);
     /* full after 20 s */
     v90m_spec_init(&s);
     for (i = 0; i < 21; i++) v90m_spec_put(&s, pcm, 8000);
     CHECK_EQ_I(s.n, 1000);
     CHECK_EQ_I(v90m_spec_write(&s, f, sizeof f), CALLSPEC_BLOCK_MAX);
-    /* attach: either pointer, both NULL detaches, a modem is needed */
-    CHECK_EQ_I(v90m_spec_attach(NULL, &s, &s), -1);
+    /* attach needs a modem */
+    CHECK_EQ_I(v90m_spec_attach(NULL, &s, NULL), V90M_EINVAL);
+    /* a slice count past 1000 (a corrupt struct) is capped by the library:
+     * the record still fits the store's buffer (its other guard) */
+    v90m_spec_init(&s);
+    s.n = 1001;
+    CHECK_EQ_I(v90m_spec_write(&s, f, sizeof f), CALLSPEC_BLOCK_MAX);
+}
+
+/* ---- V.FC's start-up diagnosis in the call's log (v90m_get_vfc_start) ----
+ * Our dce answering V.FC against libv90modem's own test caller
+ * (sim/vfccall), to data mode or the end; then what srv_neg_record keeps of
+ * it and the log text it makes. */
+static dce_t VD;
+static vfccall_t VC;
+static v90m_async_t *vc_a;
+
+/* the call to its end or both ends in data mode: 1 if it got there */
+static int vfc_run(unsigned options, int webtv, int no_e)
+{
+    dce_cfg_t c;
+    int16_t rx = 0;
+    long k;
+    int err;
+    dce_cfg_default(&c);
+    c.modulations = V90M_MOD_VFC | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21;
+    c.options = options;
+    c.rx_linear = 1;
+    dce_init(&VD, &c);
+    vc_a = v90m_async_create(&err);
+    vfccall_init(&VC, v90m_async_getbit, v90m_async_putbit, vc_a);
+    if (webtv) vfccall_webtv(&VC);
+    if (no_e) VC.s2.e_reps = 0;
+    for (k = 0; k < 8000L * 25; k++) {
+        uint8_t tx;
+        if (!dce_tick_lin(&VD, rx, &tx)) break;
+        rx = vfccall_tick(&VC, v90m_g711_decode(0, tx));
+        if (VD.state != DCE_TRAINING && vfccall_data(&VC)) break;
+    }
+    v90m_async_destroy(vc_a);
+    return k < 8000L * 25;
+}
+
+static void test_vfc_start(void)
+{
+    static status_t st;
+    static char text[8192];
+    const status_t *only[STATUS_PORTS] = { &st, NULL, NULL };
+    st_call_t h;
+    st_vfc_start_t v;
+    status_init(&st);
+    printf("  V.FC's start-up in the log:\n");
+    /* a WebTV, the layout on (the default): its mark, our switch at 7936 */
+    CHECK(vfc_run(0, 1, 0));
+    srv_vfc_record(&VD, &v);
+    printf("    a WebTV: valid %d, error %s, its switch %d, ours %d, mark %d, C0 WebTV's %d, R %04x / %04x, %d bits\n",
+           v.valid, v.error ? v.error : "none", v.rx_sw, v.t1_sw, v.webtv, v.c0_webtv,
+           (unsigned)v.r_far, (unsigned)v.r_ours, v.win_bits);
+    CHECK(v.valid && !v.error);
+    CHECK_EQ_I(v.rx_sw, 7936); CHECK_EQ_I(v.t1_sw, 7936);
+    CHECK(v.webtv && v.c0_webtv && v.cx != 0 && v.c0 == VC.c_cf[0]);
+    CHECK_EQ_I(v.win_bits, 64);
+    /* the layout off (V90M_OPT_NO_VFC_WEBTV_T1, as the page's switch gives
+     * it): the mark is heard, our switch stays a Courier's */
+    CHECK(vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 1, 0));
+    srv_vfc_record(&VD, &v);
+    CHECK(v.valid && v.webtv);
+    CHECK_EQ_I(v.t1_sw, 8191);
+    /* a caller that sends no E: the failure kept, and the call's log says it */
+    CHECK(vfc_run(0, 0, 1));
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED;
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    CHECK(h.neg.vfc.valid);
+    CHECK(h.neg.vfc.error && strcmp(h.neg.vfc.error, "VFCA_ERR_NO_E") == 0);
+    CHECK_EQ_I(h.neg.vfc.rx_sw, 8191); CHECK_EQ_I(h.neg.vfc.t1_sw, 8191);
+    CHECK_EQ_I(h.neg.vfc.r_far, 0x88C5);                    /* the test caller's 14400 */
+    CHECK(!h.neg.vfc.webtv);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 1, 0, text, sizeof text) > 0);
+    printf("%s", strstr(text, "\nV.FC start-up") ? strstr(text, "\nV.FC start-up") + 1 : "    (no V.FC block)\n");
+    CHECK(strstr(text, "\nV.FC start-up (as our receiver saw it): error VFCA_ERR_NO_E\n"
+                       "  Caller: switch at symbol 8191, R 0x88c5, C0 ") != NULL);
+    CHECK(strstr(text, "(not the WebTV's), WebTV mark no\n  Us: switch at its symbol 8191, R 0x") != NULL);
+    /* any other call: nothing (V.22bis here, from srv's own test call) */
+    srv_vfc_record(&S.dce, &v);
+    CHECK_EQ_I(v.valid, 0);
 }
 
 /* A whole answered call: the picture is taken from the answer, frozen at
@@ -358,7 +445,7 @@ static void test_spec_call(void)
     char dir[] = "/tmp/v90d-spec-srv-XXXXXX", path[200];
     cfg_t c; const callspec_t *p = NULL; const st_call_t *h;
     unsigned n_rx, n_tx, k, early, mid; uint32_t st_rx, st_tx; size_t len;
-    int16_t probe[160] = { 0 };
+    static v90m_spec_t late_rx, late_tx;
     uint16_t n_at_data;
     int i, ok;
 
@@ -367,22 +454,23 @@ static void test_spec_call(void)
     line_init();
     srv_init(&S, &c, 78, lan_rx, NULL);
     srv_set_clock(&S, 1000000000u);
-    spec_feed = 1;
     run_ms(300);
     place_call("5551234", 9000);
     CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
     CHECK(S.spec.live && S.spec.kept && S.spec.m == S.dce.modem);
     start_modem(0, "alice", "wonderland");
     CHECK(wait_ip(20000) > 0);
-    /* data mode: frozen, whatever the helper is given now */
-    CHECK(!S.spec.live);
+    /* data mode: frozen by the library and by us; the call's data that
+     * follows adds nothing, and a picture cannot be attached now */
+    CHECK(!S.spec.live && S.spec.rx.frozen && S.spec.tx.frozen);
     n_at_data = S.spec.rx.n;
     CHECK(n_at_data > 50 && n_at_data < 1000);
-    v90m_spec_stub_feed(S.dce.modem, probe, probe, 160);
-    CHECK_EQ_I(S.spec.rx.n, n_at_data);
+    v90m_spec_init(&late_rx); v90m_spec_init(&late_tx);
+    CHECK_EQ_I(v90m_spec_attach(S.dce.modem, &late_rx, &late_tx), V90M_ESTATE);
     exchange(2);
+    CHECK_EQ_I(S.spec.rx.n, n_at_data);
+    CHECK_EQ_I(late_rx.n, 0);
     hang_up();
-    spec_feed = 0;
     CHECK_EQ_I(S.status.calls_total, 1);
     h = status_call(&S.status, 0);
     CHECK(h && h->number == 1);
@@ -2599,7 +2687,7 @@ static void test_further_switches(void)
     };
     static const struct { int opt; uint32_t bit; } off[] = {
         { CFG_OPT_ECHO_SEARCH, V90M_OPT_NO_ECHO_SEARCH }, { CFG_OPT_QC, V90M_OPT_NO_QC },
-        { CFG_OPT_V34_3429, V90M_OPT_V34_NO_3429 },
+        { CFG_OPT_V34_3429, V90M_OPT_V34_NO_3429 }, { CFG_OPT_VFC_WEBTV, V90M_OPT_NO_VFC_WEBTV_T1 },
     };
     cfg_t c;
     uint32_t base_opts, base_mods;
@@ -2622,7 +2710,7 @@ static void test_further_switches(void)
         CHECK_EQ_I((int)S.dce.cfg.modulations, (int)base_mods);
         hang_up();
     }
-    /* the three on by default: off sets the bit that turns them off */
+    /* the four on by default: off sets the bit that turns them off */
     for (i = 0; i < sizeof off / sizeof off[0]; i++) {
         base_cfg(&c); c.opts &= ~CFG_OPT(off[i].opt);
         mods_call(&c);
@@ -2636,6 +2724,9 @@ static void test_further_switches(void)
     mods_call(&c);
     CHECK((S.dce.cfg.options & (V90M_OPT_NO_ECHO_SEARCH | V90M_OPT_NO_QC | V90M_OPT_V34_NO_3429))
           == (V90M_OPT_NO_ECHO_SEARCH | V90M_OPT_NO_QC | V90M_OPT_V34_NO_3429));
+    /* the WebTV layout off: 0x0001 in .options, never V.21 in .modulations */
+    CHECK(S.dce.cfg.options & V90M_OPT_NO_VFC_WEBTV_T1);
+    CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_V21), 0);
     CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_V22), 0);
     hang_up();
     /* every switch at once: all in .options, the modulations only V.FC and V.32terbo more */
@@ -2833,10 +2924,11 @@ int main(void)
     test_svc_list();
     test_line_dev();
     test_level();
-    test_spec_stub();
+    test_spec_helper();
     test_spec_call();
     test_v22bis_call();
     test_not_answered();
+    test_vfc_start();
     test_silent_caller_log();
     test_wrong_password_then_reconfigure();
     test_drop_and_limit();

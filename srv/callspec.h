@@ -19,7 +19,7 @@
 #define CALLSPEC_DIR  "/tmp/v90d.spec"
 #define CALLSPEC_KEEP 4
 /* one V9SP block of a full picture: the 14-octet header and the levels */
-#define CALLSPEC_BLOCK_MAX (14u + (unsigned)V90M_SPEC_SLICES * V90M_SPEC_BANDS)
+#define CALLSPEC_BLOCK_MAX ((unsigned)V90M_SPEC_HDR + (unsigned)V90M_SPEC_SLICES * V90M_SPEC_BANDS)
 
 typedef struct {
     v90m_spec_t rx, tx;         /* what the modem heard, what it sent */
@@ -33,8 +33,9 @@ typedef struct {
  * Nothing is kept when there is no modem or the helper refuses. */
 void callspec_begin(callspec_t *p, v90m_t *m);
 /* After each sample: once the call has left its start-up (dce_state_t past
- * DCE_TRAINING: data mode, or the end), both are frozen. The library does
- * the same; this keeps it so on our side too. */
+ * DCE_TRAINING: data mode, or the end), both are frozen. The library freezes
+ * them itself at data mode and the end (0.8.11); this keeps it so on our
+ * side too, and a second v90m_spec_freeze changes nothing. */
 void callspec_watch(callspec_t *p, int dce_state);
 /* The call is over: both frozen and taken off the modem. */
 void callspec_end(callspec_t *p);

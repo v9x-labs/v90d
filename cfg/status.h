@@ -117,6 +117,24 @@ typedef struct {
     const char *trying;         /* the modulation the start-up is on */
     int         basis;          /* why: ST_BASIS_* */
 } st_neg_event_t;
+/* V.FC's start-up as our answering receiver saw it (libv90modem's
+ * v90m_vfc_start, 0.8.11): kept with a V.FC call's log. Symbols are our
+ * receiver's, 0 the caller's first 2-point symbol (a Courier switches at
+ * 8191, a WebTV at 7936). */
+typedef struct {
+    int         valid;          /* 1: the caller's 800 Hz was heard (a V.FC start-up) */
+    const char *error;          /* the engine's failure by name ("VFCA_ERR_NO_E"), NULL none */
+    int         rx_sw;          /* the caller's ones -> zeros switch heard; -1 none */
+    int         r_far, r_ours;  /* the caller's R as heard, ours as sent (16 bits); 0 none */
+    int         line_db10;      /* the start-up's estimate of the line, 0.1 dB; -1 none */
+    int         known_bad;      /* the caller's known symbols decided wrong (a lock check) */
+    int         t1_sw;          /* our training 1's switch at the caller's symbol; 0 none yet */
+    int         webtv;          /* 1: the caller's frames carried a WebTV's mark (cx) */
+    int         c0_webtv;       /* 1: its C0 is the WebTV's */
+    uint32_t    c0, cx;         /* its C0 and the mark, bits 15-39; 0 none */
+    uint64_t    win;            /* the last 64 bits decoded, the newest in bit 63 */
+    int         win_bits;       /* how many of them are valid (the newest), 0..64 */
+} st_vfc_start_t;
 typedef struct {
     int         valid;          /* 0 = no modem ran for this call */
     uint32_t    offered;        /* what we offered: bit (1u << ST_MOD_x) each */
@@ -130,6 +148,7 @@ typedef struct {
     uint32_t    cm_modes, cm_pcm, jm_modes, jm_pcm;    /* ST_V8_*, ST_V8_PCM_* */
     unsigned    n_events, dropped;
     st_neg_event_t events[STATUS_NEG_EVENTS];
+    st_vfc_start_t vfc;         /* V.FC answering's start-up; valid 0 in any other call */
 } st_neg_t;
 
 typedef struct {

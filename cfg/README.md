@@ -100,6 +100,7 @@ daemon's decision.
 | modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
 | modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
 | modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
+| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; off, a Courier's (8191) for every caller | `on` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -509,6 +510,12 @@ memory with its line of history. `/calls` links to it ("Log");
 the same as JSON (404 when the history no longer has the call, or it has no
 log). `M` is the call's `number` in the port's `status.json`, counted from 1
 since start-up, so it begins again after a restart.
+
+An answered V.FC call's text ends with its start-up as our receiver saw
+it (libv90modem's `v90m_get_vfc_start`): the engine's error, the caller's
+switch, R, C0 (and whether it is a WebTV's) and mark, our training 1's
+switch, R and line estimate, the known symbols missed and the last 64 bits
+decoded. The JSON has it as `vfc_start` (null on any other call).
 
 On `/calls` the script (/ui.js) opens the text in a window on the page, with
 Copy and Close (Esc or a click outside close it too). Tab goes round inside

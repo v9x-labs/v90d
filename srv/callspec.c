@@ -99,7 +99,8 @@ int callspec_store(const char *dir, int port, uint32_t call, const callspec_t *p
     if (fd < 0) return -1;
     for (k = 0; k < 2; k++) {
         size_t n = v90m_spec_write(part[k], buf, sizeof buf), at = 0;
-        if (n < 14) { errno = EINVAL; goto fail; }        /* the helper wrote no block */
+        /* the size the record needs, always; written only when it fits */
+        if (n < V90M_SPEC_HDR || n > sizeof buf) { errno = EINVAL; goto fail; }
         while (at < n) {
             ssize_t r = write(fd, buf + at, n - at);
             if (r < 0 && errno == EINTR) continue;

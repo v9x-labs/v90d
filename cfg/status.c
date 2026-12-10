@@ -579,6 +579,70 @@ static void put_seconds(sbuf_t *b, uint32_t ms)
     sb_u64(b, ms / 1000u); sb_putc(b, '.'); sb_putc(b, (char)('0' + (int)(ms / 100u % 10u)));
 }
 
+/* v in hex, digits wide, after "0x" */
+static void put_hex(sbuf_t *b, uint64_t v, int digits)
+{
+    static const char hx[] = "0123456789abcdef";
+    int i;
+    sb_puts(b, "0x");
+    for (i = digits - 1; i >= 0; i--) sb_putc(b, hx[(v >> (4 * i)) & 15u]);
+}
+
+/* the V.FC start-up block of a call's log: what our receiver made of the
+ * caller's training 1 and sequence 2 (st_vfc_start_t) */
+static void vfc_text(sbuf_t *b, const st_vfc_start_t *v)
+{
+    sb_puts(b, "\nV.FC start-up (as our receiver saw it): error "); sb_puts(b, v->error ? v->error : "none");
+    sb_puts(b, "\n  Caller: switch at symbol ");
+    if (v->rx_sw >= 0) sb_i32(b, v->rx_sw); else sb_puts(b, "none heard");
+    sb_puts(b, ", R ");
+    if (v->r_far) put_hex(b, (uint32_t)v->r_far & 0xffffu, 4); else sb_puts(b, "none");
+    sb_puts(b, ", C0 ");
+    if (v->c0) { put_hex(b, v->c0, 7); sb_puts(b, v->c0_webtv ? " (the WebTV's)" : " (not the WebTV's)"); }
+    else sb_puts(b, "none");
+    sb_puts(b, ", WebTV mark ");
+    if (v->webtv) { sb_puts(b, "yes ("); put_hex(b, v->cx, 7); sb_putc(b, ')'); } else sb_puts(b, "no");
+    sb_puts(b, "\n  Us: switch at its symbol ");
+    if (v->t1_sw) sb_i32(b, v->t1_sw); else sb_puts(b, "not reached");
+    sb_puts(b, ", R ");
+    if (v->r_ours) put_hex(b, (uint32_t)v->r_ours & 0xffffu, 4); else sb_puts(b, "none");
+    sb_puts(b, ", line estimate ");
+    if (v->line_db10 >= 0) { sb_fix1(b, v->line_db10); sb_puts(b, " dB"); } else sb_puts(b, "none");
+    sb_puts(b, "\n  Known symbols missed: "); sb_i32(b, v->known_bad);
+    sb_puts(b, "; last bits: ");
+    if (v->win_bits) {
+        put_hex(b, v->win, 16); sb_puts(b, " ("); sb_i32(b, v->win_bits); sb_puts(b, " decoded, newest first)");
+    } else sb_puts(b, "none decoded");
+    sb_putc(b, '\n');
+}
+
+/* the same as JSON: an object, or null for a call that was not V.FC's */
+static void j_int_or_null(sbuf_t *b, const char *k, int v, int none, const char *tail)
+{
+    j_key(b, k);
+    if (v == none) sb_puts(b, "null"); else sb_i32(b, v);
+    sb_puts(b, tail);
+}
+static void vfc_json(sbuf_t *b, const st_vfc_start_t *v)
+{
+    j_key(b, "vfc_start");
+    if (!v->valid) { sb_puts(b, "null,"); return; }
+    sb_putc(b, '{');
+    j_str(b, "error", v->error ? v->error : "none", ",");
+    j_int_or_null(b, "rx_sw", v->rx_sw, -1, ",");
+    j_int_or_null(b, "r_far", v->r_far, 0, ",");
+    j_int_or_null(b, "r_ours", v->r_ours, 0, ",");
+    j_int_or_null(b, "line_db10", v->line_db10, -1, ",");
+    j_key(b, "known_bad"); sb_i32(b, v->known_bad); sb_putc(b, ',');
+    j_int_or_null(b, "t1_sw", v->t1_sw, 0, ",");
+    j_key(b, "webtv"); sb_puts(b, v->webtv ? "true," : "false,");
+    j_key(b, "c0_webtv"); sb_puts(b, v->c0_webtv ? "true," : "false,");
+    j_num(b, "c0", v->c0, ",");
+    j_num(b, "cx", v->cx, ",");
+    j_key(b, "win"); sb_putc(b, '"'); put_hex(b, v->win, 16); sb_puts(b, "\",");
+    j_num(b, "win_bits", (uint64_t)v->win_bits, "},");
+}
+
 static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
 {
     const st_neg_t *g = &c->neg;
@@ -636,6 +700,7 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
         sb_putc(b, '\n');
     }
     if (!n) sb_puts(b, "  nothing: the call ended before the modem ran\n");
+    if (g->vfc.valid) vfc_text(b, &g->vfc);
 }
 
 static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
@@ -667,6 +732,7 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
     j_str(b, "basis", name_of(basis_json, COUNT(basis_json), (long)g->basis), ",");
     j_key(b, "data_reached"); sb_puts(b, g->data_reached ? "true," : "false,");
     j_str(b, "error", known(g->error), ",");
+    vfc_json(b, &g->vfc);
     j_num(b, "events_dropped", g->dropped, ",");
     j_key(b, "events"); sb_putc(b, '[');
     for (i = 0; i < n; i++) {

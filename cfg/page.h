@@ -368,7 +368,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  }\n" \
     "  g.putImageData(im,L,y0);g.fillStyle='#e3e9ed';\n" \
     "  g.textAlign='left';g.fillText(nm[i],L,y0-5);g.textAlign='right';\n" \
-    "  for(k=0;k<=4;k++){y=y0+H-k*H/4;g.fillRect(L-4,y,4,1);g.fillText(k*1000,L-6,y+(k?4:0));}\n" \
+    "  for(k=0;k<=4;k++){y=y0+H-Math.round((k*1000+15.6)/4000*H);g.fillRect(L-4,y,4,1);g.fillText(k*1000,L-6,y+(k?4:0));}\n" \
     " }\n" \
     " y=T+2*H+G;g.textAlign='center';\n" \
     " for(k=0;k*r<=W;k++){x=L+k*r;g.fillRect(x,y,1,4);if(k%2===0)g.fillText(k+' s',x,y+15);}\n" \

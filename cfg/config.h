@@ -133,6 +133,10 @@
  *   hst_full_level [off]      HST at tx_level, not 6 dB under it
  *   hst_fwd_full [off]        HST: our forward channel up to 14400, not 9600.
  *                             Experimental.
+ *   vfc_webtv [on]            V.FC answering: a caller whose frames carry a
+ *                             WebTV's mark gets our training 1 switch where
+ *                             a WebTV's own is (7936, not 8191). Off: a
+ *                             Courier's for every caller.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -301,11 +305,14 @@ enum {
     CFG_OPT_HST_ADAPT,      /* hst_adapt: HST's forward ceiling and level from the line */
     CFG_OPT_HST_FULL_LEVEL, /* hst_full_level: HST at the transmit level, not 6 dB under */
     CFG_OPT_HST_FWD_FULL,   /* hst_fwd_full: HST's forward channel up to 14400 (experimental) */
+    CFG_OPT_VFC_WEBTV,      /* vfc_webtv: V.FC answering, a WebTV's training 1 layout for a caller
+                               with its mark (default on; off = V90M_OPT_NO_VFC_WEBTV_T1) */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
 #define CFG_OPT_ALL        (CFG_OPT(CFG_OPT_COUNT) - 1u)
-#define CFG_OPT_DEFAULTS   (CFG_OPT(CFG_OPT_ECHO_SEARCH) | CFG_OPT(CFG_OPT_QC) | CFG_OPT(CFG_OPT_V34_3429))
+#define CFG_OPT_DEFAULTS   (CFG_OPT(CFG_OPT_ECHO_SEARCH) | CFG_OPT(CFG_OPT_QC) | CFG_OPT(CFG_OPT_V34_3429) \
+                            | CFG_OPT(CFG_OPT_VFC_WEBTV))
 /* is switch i of a cfg_t (or cfg_port_t) on */
 #define CFG_ON(c, i)       ((int)(((c)->opts >> (i)) & 1u))
 /* the key of switch i ("vfc", ...); NULL outside 0..CFG_OPT_COUNT-1 */

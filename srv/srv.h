@@ -292,5 +292,9 @@ uint32_t srv_offered_of(unsigned modulations);
 st_mod_t srv_mod_of(int conn);
 st_end_t srv_end_of(const dce_status_t *d);
 void     srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h);
+/* V.FC's start-up as call d's answering receiver saw it
+ * (v90m_get_vfc_start), at the end of the call: valid 0 for any other
+ * call. srv_neg_record does it too. */
+void     srv_vfc_record(const dce_t *d, st_vfc_start_t *o);
 
 #endif

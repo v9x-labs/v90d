@@ -1071,9 +1071,10 @@ static void test_options(void)
                        "retrain_clean = off\nv92_rate_up = off\nclick_reneg = off\nquick_connect = on\nv34_3429 = on\n"
                        "x2_retrain = off\nx2_alaw = off\nx2_up31200 = off\nk56_v1 = off\nk56_v2_only = off\nk56_real = off\n"
                        "k56_alaw = off\nv23_half = off\nv23_caller_fwd = off\nhst_adapt = off\nhst_full_level = off\n"
-                       "hst_fwd_full = off\n") != NULL);
+                       "hst_fwd_full = off\nvfc_webtv = on\n") != NULL);
     CHECK_EQ_S(cfg_opt_key(0), "vfc");
-    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "hst_fwd_full");
+    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "vfc_webtv");
+    CHECK(CFG_ON(&c, CFG_OPT_VFC_WEBTV) && CFG_ON(&c.port2, CFG_OPT_VFC_WEBTV));
     CHECK(cfg_opt_key(-1) == NULL && cfg_opt_key(CFG_OPT_COUNT) == NULL);
 
     /* each key turns its own bit, and only it, from the default either way */

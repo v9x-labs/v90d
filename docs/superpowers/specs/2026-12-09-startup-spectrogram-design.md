@@ -82,29 +82,25 @@ this page.
 
 ## Decided while building (2026-12-09)
 
-- **The stub.** `dce/spec_stub.h` and `dce/spec_stub.c`, included from
-  `dce/dce.h`, declare and implement `v90m_spec_*` only while `v90modem.h`
-  does not define `V90M_SPEC_BANDS`, so the real header wins as soon as
-  0.8.11 is pinned. At the pin: delete both files, the include line in
-  `dce/dce.h` and `../dce/spec_stub.c` in `srv/Makefile`, and replace the
-  tests' `v90m_spec_stub_feed()` (they hand the stub what the modem heard and
-  sent; the library does that from its own tick). v90d calls only
+- **The stub, then the pin.** Until 0.8.11 was out, `dce/spec_stub.[ch]`
+  stood in for `v90m_spec_*`. With 0.8.11 pinned they are gone and the
+  library feeds both pictures from its own tick. v90d calls only
   `v90m_spec_init/put/freeze/attach/write` and the `V90M_SPEC_*` constants.
-  The stub's transform is a Hann-windowed DFT at the 64 band centres over
-  160-sample slices, close enough for the tests' tones. Nothing feeds it in
-  the daemon, so a stub-built image keeps empty pictures (n = 0) and the
-  page says none was kept.
-- **API assumptions** (to check against the 0.8.11 release note):
-  `v90m_spec_attach()` returns 0 when it took the pair and anything else
-  when it refused (then the call has no picture); `v90m_spec_write()`
-  returns 0 when the buffer is too small, else the block's length; the
-  header's start ms counts from the modem's start, the same base as the
-  negotiation events' `at_ms`. The struct's fields are read only by the stub
-  and the tests.
+- **The API as 0.8.11 has it.** `v90m_spec_attach()` returns 0 when it took
+  the pair, `V90M_EINVAL` without a modem or with one picture for both, and
+  `V90M_ESTATE` from a callback, after data mode or after the end (then the
+  call has no picture); `dce_init` gives a fresh modem, so attaching right
+  after it is allowed. `v90m_spec_write()` always returns the size the
+  record needs (14 + 64 n) and writes only when the buffer holds it, so the
+  store fails a size under 14 or over its buffer. The header's start ms is
+  the call time of the first sample, the same base as the negotiation
+  events' `at_ms`. Band b reads 62.5 b - 15.6 to 62.5 b + 46.9 Hz (centre
+  62.5 b + 15.6), and a pure tone reads 0.2 to 3 dB under its level.
 - **Freezing on our side too.** `srv` and the dial-out modem also freeze
   both instances when the modem leaves training (`DCE_TRAINING`), and freeze
-  and detach at the end of the call, so the anti-goal holds even if the
-  library froze late.
+  and detach at the end of the call, so the anti-goal holds whatever the
+  library does. 0.8.11 freezes at CONNECTED and ENDED itself; a second
+  freeze changes nothing.
 - **Memory.** Each port's `srv_t` and the dial-out modem carry their pair
   (128 KB each, static, no malloc), plus one 64 KB buffer for writing.
 - **Storage.** Written at the end of the call in the main loop (at most
@@ -133,9 +129,9 @@ this page.
   yellow, white, with a legend bar. Event lines cross both strips, labelled
   "stage modulation" (the modulation being tried while none is chosen)
   turned upright in a band above them, moved apart when they would touch.
-  The picture sits in its own block at the bottom of the window, so lines
-  about the start-up that come later (the V.FC diagnosis due with 0.8.11)
-  can go under the strips in that block.
+  The picture sits in its own block at the bottom of the window. The V.FC
+  start-up diagnosis (0.8.11's `v90m_get_vfc_start`) went into the log
+  text instead, as its own block after the timeline, so Copy carries it.
 
 ## Tests
 

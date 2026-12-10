@@ -35,18 +35,11 @@ static void to_host(void *ctx, const uint8_t *o, size_t n)
 static void logline(void *ctx, const char *m) { (void)ctx; printf("    log: %s\n", m); }
 static int16_t clip(double x) { long q = lrint(x); return (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q); }
 static double peer(void *u, double rx) { (void)u; return answer_tick(&A, clip(rx)); }
-/* the start-up picture: hand the stub what the modem heard and sent, as
- * libv90modem 0.8.11's modem tick will (dce/spec_stub.h) */
-static int spec_feed;
-static void feed_spec(int16_t heard, int16_t sent)
-{
-    if (spec_feed && D.hook && D.dce.modem) v90m_spec_stub_feed(D.dce.modem, &heard, &sent, 1);
-}
 /* the band of 62.5 Hz with the highest level in slice i of s */
 static int loudest(const v90m_spec_t *s, unsigned i)
 {
     int b, best = 0;
-    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] != 255 && s->lvl[i][b] > s->lvl[i][best]) best = b;
+    for (b = 1; b < V90M_SPEC_BANDS; b++) if (s->lvl[i][b] > s->lvl[i][best]) best = b;
     return best;
 }
 static void say(const char *s) { CHECK_EQ_I((int)dialout_host(&D, (const uint8_t *)s, strlen(s)), (int)strlen(s)); }
@@ -92,7 +85,6 @@ static void call(unsigned modes, const char *number, char *digits)
         int line = DIALOUT_LINE_PRESENT | (D.hook ? DIALOUT_LINE_OFFHOOK : 0);
         uint8_t tx = dialout_tick(&D, line, rx);
         int16_t lin = v90m_g711_decode(0, tx);
-        feed_spec(rx, lin);
         if (!answered) {
             int k = tel_dtmf_rx(&dt, lin);
             if (k && nd < 31) digits[nd++] = (char)k;
@@ -115,7 +107,6 @@ static void run(long samples, int echo)
     for (n = 0; n < samples; n++) {
         int line = DIALOUT_LINE_PRESENT | (D.hook ? DIALOUT_LINE_OFFHOOK : 0);
         uint8_t tx = dialout_tick(&D, line, rx);
-        feed_spec(rx, v90m_g711_decode(0, tx));
         rx = v32line_tick(&L, v90m_g711_decode(0, tx), peer, NULL);
         if (echo && n % 80 == 0) {
             uint8_t b[64]; int k = v14_read(&dte, b, sizeof b);
@@ -137,7 +128,6 @@ static void test_connect_and_data(void)
     say("ATI6\r");                                         /* no call yet */
     CHECK(strstr(host, "No call yet") != NULL);
     host_n = 0;
-    spec_feed = 1;
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, "0123456789*#", digits);
     /* the start-up picture runs from the dialling to data mode, then stops */
     CHECK(D.spec.kept && !D.spec.live && D.spec.m == D.dce.modem);
@@ -235,14 +225,13 @@ static void test_connect_and_data(void)
     /* its start-up picture, now the call has ended: off the modem, and the
      * call's own. We called: the answerer's 2100 Hz (band 33) came in, and
      * our V.8 went out on V.21's low channel (980 and 1180 Hz: bands 15 to
-     * 18). Kept as the dial-out modem's (port 3) by the daemon. */
-    spec_feed = 0;
+     * 19, band b reading 62.5 b - 15.6 to 62.5 b + 46.9 Hz). Kept as the dial-out modem's (port 3) by the daemon. */
     CHECK(dialout_spec(&D, &sp) == 1 && sp == &D.spec && sp->m == NULL);
     if (sp) {
         unsigned i, heard = 0, sent = 0;
         char dir[] = "/tmp/v90d-spec-out-XXXXXX", path[200];
         for (i = 0; i < sp->rx.n; i++) heard += loudest(&sp->rx, i) == 33;
-        for (i = 0; i < sp->tx.n; i++) { int b = loudest(&sp->tx, i); sent += b >= 15 && b <= 18; }
+        for (i = 0; i < sp->tx.n; i++) { int b = loudest(&sp->tx, i); sent += b >= 15 && b <= 19; }
         printf("    its start-up picture: %u slices, 2100 Hz heard in %u, V.21 low sent in %u\n",
                (unsigned)sp->rx.n, heard, sent);
         CHECK(heard >= 10);

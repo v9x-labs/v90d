@@ -52,7 +52,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "v90modem.h"
-#include "spec_stub.h"      /* STUB until libv90modem 0.8.11: delete this line with dce/spec_stub.[ch] */
 #include "ppp.h"
 
 /* the modem's decision records kept until dce_take_decision (the library
