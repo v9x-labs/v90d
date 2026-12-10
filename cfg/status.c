@@ -615,6 +615,18 @@ static void vfc_text(sbuf_t *b, const st_vfc_start_t *v)
     if (v->res_dbm10 != ST_VFC_NO_DB) sb_fix1(b, v->res_dbm10); else sb_puts(b, "none");
     sb_puts(b, "); E ");
     if (v->e_after_sw >= 0) { sb_i32(b, v->e_after_sw); sb_puts(b, " symbols after its switch"); } else sb_puts(b, "none");
+    /* (0.8.13) the caller's message records, as the library needs them
+     * from a member's WebTV: one line to copy; and a late S, locks dropped */
+    sb_puts(b, "\n  Caller records");
+    if (v->have_rec) {
+        int i;
+        sb_puts(b, " ("); sb_i32(b, v->n_rec); sb_puts(b, "):");
+        for (i = 0; i < v->n_rec; i++) { sb_putc(b, ' '); put_hex(b, v->rec[i], v->rec[i] > 0xffffffu ? 8 : 6); }
+        if (!v->n_rec) sb_puts(b, " none");
+        sb_puts(b, "; S late "); sb_puts(b, v->s_late ? "yes" : "no");
+        sb_puts(b, ", S drops "); sb_i32(b, v->s_drops);
+        if (v->drop_bad) { sb_puts(b, " (bad "); sb_i32(b, v->drop_bad); sb_putc(b, ')'); }
+    } else sb_puts(b, ": none; S late none, S drops none");
     sb_puts(b, "\n  Us: switch at its symbol ");
     if (v->t1_sw) sb_i32(b, v->t1_sw); else sb_puts(b, "not reached");
     sb_puts(b, ", R ");
@@ -657,7 +669,22 @@ static void vfc_json(sbuf_t *b, const st_vfc_start_t *v)
     j_int_or_null(b, "s_ms", v->s_ms, -1, ",");
     j_int_or_null(b, "s_dbm10", v->s_dbm10, ST_VFC_NO_DB, ",");
     j_int_or_null(b, "res_dbm10", v->res_dbm10, ST_VFC_NO_DB, ",");
-    j_int_or_null(b, "e_after_sw", v->e_after_sw, -1, "},");
+    j_int_or_null(b, "e_after_sw", v->e_after_sw, -1, ",");
+    /* (0.8.13) null each when the library did not fill them */
+    j_key(b, "s_late"); sb_puts(b, !v->have_rec ? "null," : v->s_late ? "true," : "false,");
+    j_int_or_null(b, "s_drops", v->have_rec ? v->s_drops : -1, -1, ",");
+    j_int_or_null(b, "drop_bad", v->have_rec ? v->drop_bad : 0, 0, ",");
+    j_int_or_null(b, "n_rec", v->have_rec ? v->n_rec : -1, -1, ",");
+    j_key(b, "rec");
+    if (v->have_rec) {
+        int i;
+        sb_putc(b, '[');
+        for (i = 0; i < v->n_rec; i++) {
+            if (i) sb_putc(b, ',');
+            sb_putc(b, '"'); put_hex(b, v->rec[i], v->rec[i] > 0xffffffu ? 8 : 6); sb_putc(b, '"');
+        }
+        sb_puts(b, "]},");
+    } else sb_puts(b, "null},");
 }
 
 /* the timeline's line for V.92's upstream given up (decision v92_no_rate) */

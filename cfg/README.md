@@ -100,7 +100,7 @@ daemon's decision.
 | modem | `hst_adapt` | `on`, `off`: with `hst`, our forward ceiling and level from how the far end takes our frames | `off` |
 | modem | `hst_full_level` | `on`, `off`: with `hst`, our HST signals at `tx_level`, not 6 dB under it | `off` |
 | modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
-| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering a caller whose frames carry a WebTV's mark, the WebTV adaptations: our training 1 switch at 7936 where a WebTV's own is, and longer waits for its late training 1 and its late E; off, a Courier's start-up (8191) for every caller | `on` |
+| modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering, the WebTV adaptations: our answer to every caller's 800 Hz timed to its phase reversal, to the sample, as a Courier answers; for a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; for any caller that trains after us (a WebTV, D-Modem), longer waits for its late training 1 and its late E, and a failed lock on its training dropped and listened for again (the late-caller handling); a Courier keeps a Courier's waits. Off: a Courier's start-up (8191) for every caller, and the old, later answer timing | `on` |
 | modem | `v92_up_lc` | `on`, `off`: with `v92`, answering, V.92's upload design at most LC (42666), as up to libv90modem 0.8.11; off, up to 2 LC for a caller whose modem allows only faster upload rates. Either way a design that fits none gives V.92's upload up and retrains to V.90 (decision `v92_no_rate`) | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
@@ -517,10 +517,16 @@ it (libv90modem's `v90m_get_vfc_start`): the start-up's error ("none" for
 a call that reached data mode, however it ended), the caller's switch, R,
 C0 (and whether it is a WebTV's) and mark, its S (when it was heard after
 our training 1 began, how loud, against our echo's residue) and how many
-symbols after its switch its E came, our training 1's switch, R and line
-estimate, the known symbols missed and the last 64 bits decoded. The JSON
-has it as `vfc_start` (null on any other call; a value not measured is
-null).
+symbols after its switch its E came, the records of its message (its
+sequence 2, six at most, each its tag << 20 | value as sent, in hex: what
+libv90modem needs from a WebTV to support its message, so copy that line
+for it; read with `vfc_webtv` on), whether its S came late (in our silence, after our zeros) and
+how many locks on its training were dropped (with the last one's known
+symbols missed), our training 1's switch, R and line estimate, the known
+symbols missed and the last 64 bits decoded. The JSON has it as
+`vfc_start` (null on any other call; a value not measured is null; the
+records as `rec`, a list of hex strings, with `n_rec`, `s_late`, `s_drops`
+and `drop_bad`; all null from a library before 0.8.13).
 
 When V.92's answerer gives its PCM upload up because no upload rate the
 caller's modem allows fits its design (libv90modem's decision

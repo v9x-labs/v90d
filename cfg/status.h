@@ -118,7 +118,7 @@ typedef struct {
     int         basis;          /* why: ST_BASIS_* */
 } st_neg_event_t;
 /* V.FC's start-up as our answering receiver saw it (libv90modem's
- * v90m_vfc_start, 0.8.11 and 0.8.12): kept with a V.FC call's log. Symbols are our
+ * v90m_vfc_start, 0.8.11 to 0.8.13): kept with a V.FC call's log. Symbols are our
  * receiver's, 0 the caller's first 2-point symbol (a Courier switches at
  * 8191, a WebTV at 7936). */
 typedef struct {
@@ -145,6 +145,15 @@ typedef struct {
     int         res_dbm10;      /* our echo's residue late in our training 1, 0.1 dBm0;
                                    ST_VFC_NO_DB none */
     int         e_after_sw;     /* its E heard, symbols after its switch; -1 none */
+    /* (0.8.13) with the WebTV adaptations on: a caller that trains after us,
+     * a lock dropped and listened for again, the caller's message records.
+     * have_rec 0: the library did not fill them (by its size), all none */
+    int         have_rec;
+    int         s_late;         /* 1: its S heard in our silence, after our zeros */
+    int         s_drops;        /* locks on its training dropped */
+    int         drop_bad;       /* the last dropped lock's known_bad; 0 none */
+    int         n_rec;          /* records of its sequence 2's message read, 0..6 */
+    uint32_t    rec[6];         /* each tag << 20 | value as sent */
 } st_vfc_start_t;
 #define ST_VFC_NO_DB    (-999)  /* a level of st_vfc_start_t not measured */
 typedef struct {

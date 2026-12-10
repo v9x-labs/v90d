@@ -363,6 +363,9 @@ static void test_spec_helper(void)
 static dce_t VD;
 static vfccall_t VC;
 static v90m_async_t *vc_a;
+static int32_t vc_rev800;      /* (0.8.13) the caller's 800 Hz reversal (vfccall_t.rev800), 0 none */
+static int32_t vc_t1_wait;     /* (0.8.13) a late caller's training 1 this many samples after our
+                                   carrier has gone (vfccall_t.t1_wait), 0 at once */
 
 /* the call to its end or both ends in data mode: 1 if it got there. late:
  * a WebTV that trains after us and sends its E that many symbols late
@@ -383,6 +386,8 @@ static int vfc_run(unsigned options, int webtv, int no_e, int32_t late)
     if (webtv) vfccall_webtv(&VC);
     if (no_e) VC.s2.e_reps = 0;
     if (late) { vfccall_late(&VC, late); VC.tx_gain = 2053; }
+    VC.rev800 = vc_rev800;
+    VC.t1_wait = vc_t1_wait;
     for (k = 0; k < 8000L * 25; k++) {
         uint8_t tx;
         if (!dce_tick_lin(&VD, rx, &tx)) break;
@@ -447,7 +452,7 @@ static void test_vfc_start(void)
     CHECK(h.neg.vfc.s_ms > 2516 && h.neg.vfc.s_ms < 2595);
     CHECK(h.neg.vfc.s_dbm10 > h.neg.vfc.res_dbm10 + 60 && h.neg.vfc.res_dbm10 != ST_VFC_NO_DB);
     CHECK_EQ_I(h.neg.vfc.e_after_sw, -1);
-    CHECK(strstr(text, " dBm0 (our echo residue -") != NULL && strstr(text, "); E none\n  Us: switch at its symbol 8191, R 0x") != NULL);
+    CHECK(strstr(text, " dBm0 (our echo residue -") != NULL && strstr(text, "); E none\n  Caller records (6): 0x") != NULL);
     /* (0.8.12) a WebTV that trains after our training 1, 6 dB down, its E
      * 18000 symbols late: waited for and through (the WebTV adaptations,
      * on by default); then its carrier goes: the start-up's error stays
@@ -469,7 +474,7 @@ static void test_vfc_start(void)
     status_add_call(&st, &h);
     CHECK(status_render_call_log(only, 1, 2, 0, text, sizeof text) > 0);
     CHECK(strstr(text, "\nV.FC start-up (as our receiver saw it): error none\n") != NULL);
-    CHECK(strstr(text, " symbols after its switch\n  Us: switch at its symbol 7936,") != NULL);
+    CHECK(strstr(text, " symbols after its switch\n  Caller records (6): 0x") != NULL);
     /* the adaptations off (V90M_OPT_NO_VFC_WEBTV_T1, the page's switch):
      * 0.8.10's start-up for it too, our switch a Courier's */
     vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 1, 0, 18000);
@@ -477,6 +482,49 @@ static void test_vfc_start(void)
     printf("    the same, the adaptations off: error %s, our switch %d, E %d\n", v.error ? v.error : "none", v.t1_sw, v.e_after_sw);
     CHECK(v.valid && v.webtv);
     CHECK_EQ_I(v.t1_sw, 8191);
+    /* (0.8.13) a caller with no mark that trains after us and sends its E
+     * late (D-Modem's way): the WebTV's waits by its S in our silence, and
+     * its message's records read (the test caller's are a Courier's, zero).
+     * Its training 1 170 ms after our carrier (D-Modem's 169 ms; this line
+     * has no delay, so at once would be over our zeros' end, a Courier's) */
+    vc_t1_wait = 1360;
+    CHECK(vfc_run(0, 0, 0, 18000));
+    srv_vfc_record(&VD, &v);
+    printf("    a late caller, no mark: error %s, S late %d, drops %d (bad %d), records %d:",
+           v.error ? v.error : "none", v.s_late, v.s_drops, v.drop_bad, v.n_rec);
+    { int i; for (i = 0; i < v.n_rec; i++) printf(" %06x", (unsigned)v.rec[i]); }
+    printf(", E %d\n", v.e_after_sw);
+    CHECK(v.valid && !v.webtv && v.error == NULL && v.have_rec);
+    CHECK_EQ_I(v.s_late, 1); CHECK_EQ_I(v.s_drops, 0); CHECK_EQ_I(v.drop_bad, 0);
+    CHECK_EQ_I(v.n_rec, 6);
+    CHECK(v.rec[0] >> 20 != 0 && (v.rec[0] & 0xFFFFFu) == 0 && (v.rec[5] & 0xFFFFFu) == 0);
+    CHECK(v.e_after_sw > 18000 && v.e_after_sw < 30000);
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED;
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    CHECK(h.neg.vfc.valid && h.neg.vfc.n_rec == 6);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 3, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n  Caller records (6): 0x") != NULL && strstr(text, "; S late yes, S drops 0\n  Us: ") != NULL);
+    /* the adaptations off: a Courier's waits, its E missed; nothing read */
+    vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 0, 0, 18000);
+    srv_vfc_record(&VD, &v);
+    vc_t1_wait = 0;
+    printf("    the same, the adaptations off: error %s, S late %d, records %d\n",
+           v.error ? v.error : "none", v.s_late, v.n_rec);
+    CHECK(v.valid && v.have_rec && v.error && strcmp(v.error, "VFCA_ERR_NO_E") == 0);
+    CHECK_EQ_I(v.s_late, 0); CHECK_EQ_I(v.n_rec, 0);
+    /* (0.8.13) a caller whose 800 Hz reverses 170 samples before its end,
+     * as a Courier's and a WebTV's do: our answer timed to it; through either
+     * way, the old timing with the adaptations off */
+    vc_rev800 = 170;
+    CHECK(vfc_run(0, 0, 0, 0));
+    srv_vfc_record(&VD, &v);
+    CHECK(v.valid && v.error == NULL && v.s_late == 0 && v.n_rec == 6);
+    CHECK(vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 0, 0, 0));
+    srv_vfc_record(&VD, &v);
+    CHECK(v.valid && v.error == NULL);
+    vc_rev800 = 0;
     /* any other call: nothing (V.22bis here, from srv's own test call) */
     srv_vfc_record(&S.dce, &v);
     CHECK_EQ_I(v.valid, 0);
