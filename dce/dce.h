@@ -165,6 +165,12 @@ typedef struct {
     int bitrate;               /* transmit: towards the caller, "downstream" */
     int rx_bitrate;            /* receive: from the caller, "upstream" */
     uint32_t connect_ms;       /* call_ms when the modem connected (0 = it never did) */
+    int retraining;            /* the modem retrains now (v90m_state.retraining), the call
+                                  not ended; 0 in a rate renegotiation. From libv90modem
+                                  0.8.15 V.FC's answerer too, a caller's retrain answered */
+    unsigned retrains;         /* retrains begun this call (v90m_stats.retrains, the most
+                                  read: calling, V.22bis and V.32bis read 0 once the call
+                                  has ended); kept after the end */
 
     /* V.42 */
     int v42_state;             /* V90M_EC_* */
@@ -240,7 +246,12 @@ typedef struct {
     int      cause;            /* who began it: v90m_cause (V90M_CAUSE_FAR = the
                                   caller; v90m_get_restarts as data moved again) */
     int      tx_before, rx_before, tx_after, rx_after;     /* bit/s */
+    int      open;             /* (dce_stop_log) 1: data has not moved again: the stop
+                                  under way, or the one the call ended in. dur_ms up to
+                                  now (or the end), the rates after 0, cause the restart
+                                  begun last */
 } dce_stop_t;
+#define DCE_STOP_LOG 4         /* the finished stops dce_stop_log keeps: the newest */
 
 /* The call object. Contents are private; it is defined here so the caller
  * can allocate it. */
@@ -286,6 +297,10 @@ typedef struct dce {
     unsigned    stops;         /* stops finished in this call */
     int         stopped;       /* data stopped now, after it had moved */
     dce_stop_t  stop;          /* the one under way, or the last */
+    dce_stop_t  stop_log[DCE_STOP_LOG];    /* the finished ones, the newest at
+                                              stop_log[(stops - 1) % DCE_STOP_LOG] */
+    int         retraining;    /* v90m_state.retraining at the last sample */
+    unsigned    retrains;      /* the most v90m_stats.retrains read this call */
     ppp_end_t   ppp_end;
     uint64_t    line_bits_tx, line_bits_rx;
     unsigned long octets_down, octets_up;
@@ -312,6 +327,14 @@ void dce_cfg_default(dce_cfg_t *cfg);
 /* How many data stops have ended in this call (0 = none), and the last
  * one in *k (zeroed, since_ip_ms -1, while there is none). */
 unsigned dce_last_stop(const dce_t *d, dce_stop_t *k);
+
+/* The call's stops of the data for its log, oldest first: the newest
+ * finished ones (DCE_STOP_LOG at most), then the one under way, or the
+ * one the call ended in, when it is a retrain or the call ended "retrain
+ * failed" (open 1; a stop that is only the cleardown's is left out). At
+ * most max in k[]; returns how many, and *total how many there were in
+ * all (the finished ones and that open one). */
+unsigned dce_stop_log(const dce_t *d, dce_stop_t *k, unsigned max, unsigned *total);
 
 /* The modem's decisions about the line (libv90modem's link supervisor: a
  * renegotiation, a retrain, a slip mended, a rate up or down, giving up,

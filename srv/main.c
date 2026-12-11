@@ -493,6 +493,8 @@ static void log_stops(int port)
     char who[12] = "", since[40] = "";
     unsigned n = dce_last_stop(&S[port].dce, &k);
     const char *whose, *mb = "", *ma = "";
+    char nb[16], na[16];
+    st_mod_t m_before, m_after;
     if (n == seen[port]) return;
     seen[port] = n;
     if (n == 0) return;                 /* a new call */
@@ -506,11 +508,9 @@ static void log_stops(int port)
      * stop that has one of them; a V.32 modem's stops (libv90modem 0.8.14,
      * dce_status_t.conn) say V.32 (other stops read as they always did) */
     dce_get_status(&S[port].dce, &ds);
-    if (ds.modulation == V90M_CONN_V32BIS && (ds.conn == V90M_CONN_V32 || k.tx_before > 14400 || k.tx_after > 14400)) {
-        const char *fam = ds.conn == V90M_CONN_V32 ? "V.32 " : "V.32bis ";
-        mb = k.tx_before > 14400 ? "V.32terbo " : fam;
-        ma = k.tx_after > 14400 ? "V.32terbo " : fam;
-    }
+    srv_stop_mods(ds.modulation, ds.conn, &k, &m_before, &m_after);
+    if (m_before != ST_MOD_NONE) { snprintf(nb, sizeof nb, "%s ", mod_name[m_before]); mb = nb; }
+    if (m_after != ST_MOD_NONE) { snprintf(na, sizeof na, "%s ", mod_name[m_after]); ma = na; }
     logf_(CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %s%d/%d -> %s%d/%d bit/s",
           who, (unsigned long)k.dur_ms / 1000, (unsigned long)k.dur_ms % 1000 / 10, since,
           k.retrain ? "a retrain" : "a rate renegotiation", whose,

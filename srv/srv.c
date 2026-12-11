@@ -218,6 +218,16 @@ const char *srv_retrain_whose(int cause)
     }
 }
 
+void srv_stop_mods(int modulation, int conn, const dce_stop_t *k, st_mod_t *before, st_mod_t *after)
+{
+    st_mod_t fam = conn == V90M_CONN_V32 ? ST_MOD_V32 : ST_MOD_V32BIS;
+    *before = *after = ST_MOD_NONE;
+    if (modulation != V90M_CONN_V32BIS || (conn != V90M_CONN_V32 && k->tx_before <= 14400 && k->tx_after <= 14400))
+        return;
+    *before = k->tx_before > 14400 ? ST_MOD_V32TERBO : fam;
+    *after = k->tx_after > 14400 ? ST_MOD_V32TERBO : fam;
+}
+
 size_t srv_mtu_note(const ppp_status_t *ps, char *buf, size_t n)
 {
     const ppp_counters_t *k;
@@ -628,6 +638,38 @@ void srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h)
     srv_vfc_record(d, &h->vfc);
     srv_no_rate_record(d, h);
     srv_step_record(d, h);
+    srv_stops_record(d, h);
+}
+
+/* a rate for st_stop_t: bit/s, at most 65535 (every modulation's are under it) */
+static uint16_t rate16(int bps) { return bps <= 0 ? 0 : bps > 65535 ? 65535 : (uint16_t)bps; }
+
+void srv_stops_record(const dce_t *d, st_neg_t *h)
+{
+    dce_stop_t k[STATUS_STOPS];
+    dce_status_t ds;
+    unsigned i, n, total;
+    dce_get_status(d, &ds);
+    h->retrains = ds.retrains;
+    n = dce_stop_log(d, k, STATUS_STOPS, &total);
+    h->n_stops = total;
+    h->kept_stops = n;
+    memset(h->stops, 0, sizeof h->stops);
+    for (i = 0; i < n; i++) {
+        st_stop_t *o = &h->stops[i];
+        st_mod_t mb, ma;
+        o->at_ms = k[i].at_ms;
+        o->dur_ms = k[i].dur_ms;
+        o->since_ip_ms = k[i].since_ip_ms < 0 ? -1 : k[i].since_ip_ms;
+        o->cause = k[i].cause != V90M_CAUSE_NONE ? v90m_cause_name((v90m_cause)k[i].cause) : NULL;
+        o->whose = srv_retrain_whose(k[i].cause);
+        o->tx_before = rate16(k[i].tx_before); o->rx_before = rate16(k[i].rx_before);
+        o->tx_after = rate16(k[i].tx_after); o->rx_after = rate16(k[i].rx_after);
+        o->retrain = k[i].retrain != 0;
+        o->open = k[i].open != 0;
+        srv_stop_mods(ds.modulation, ds.conn, &k[i], &mb, &ma);
+        o->mod_before = (uint8_t)mb; o->mod_after = (uint8_t)ma;
+    }
 }
 
 /* V.92's upstream given up (decision v92_no_rate): when on the timeline,
@@ -966,9 +1008,13 @@ static void refresh(srv_t *s)
         st->comp_tx_in = st->comp_tx_out = st->comp_rx_in = st->comp_rx_out = 0;
         st->rtd_ms = 0; st->rx_level_x10 = 0; st->snr_x10 = 0;
         st->step = ST_MOD_NONE; st->step_ms = -1;
+        st->retraining = 0; st->retrains = 0;
         return;
     }
     st->modulation = d->modem_connected ? srv_mod_of(d->conn) : ST_MOD_NONE;
+    /* (libv90modem 0.8.15) a retrain under way, this call's retrains */
+    st->retraining = d->modem_connected && d->retraining;
+    st->retrains = d->retrains;
     /* (libv90modem 0.8.14) the start-up step a caller without V.8 is on */
     st->step = ST_MOD_NONE; st->step_ms = -1;
     if (!d->modem_connected) {

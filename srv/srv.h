@@ -220,6 +220,12 @@ size_t  srv_data_end_text(const v90m_data_end *e, char *buf, size_t n);
 /* who began a retrain or renegotiation (a V90M_CAUSE_*), as the log says
  * it after "a retrain": " begun by ..." or "" for a cause it does not know */
 const char *srv_retrain_whose(int cause);
+/* A stop's modulation on either side of it, where its name says more than
+ * the call's (ST_MOD_NONE otherwise): V.32terbo at 16800 or 19200 on a
+ * V.32bis call, and a V.32 modem's (dce's conn V90M_CONN_V32) V.32, the
+ * other side then V.32bis or V.32. modulation and conn are the call's
+ * (dce_status_t). Other stops say nothing on either side. */
+void        srv_stop_mods(int modulation, int conn, const dce_stop_t *k, st_mod_t *before, st_mod_t *after);
 /* The MTU of a port's tunnel to the kernel: its MRU, less MPPE's 4 octets
  * when the port may encrypt (any login: MS-CHAPv2 lets the caller ask), so
  * an encrypted frame always fits. Every call's TCP MSS is held to it less
@@ -303,5 +309,9 @@ void     srv_vfc_record(const dce_t *d, st_vfc_start_t *o);
  * (v90m_get_step), each from call d; srv_neg_record does both too. */
 void     srv_no_rate_record(const dce_t *d, st_neg_t *h);
 void     srv_step_record(const dce_t *d, st_neg_t *h);
+/* (libv90modem 0.8.15) h's retrains (v90m_stats.retrains) and the call's
+ * stops of the data (dce_stop_log: the newest STATUS_STOPS, an open one
+ * the call ended in last), each from call d; srv_neg_record does it too. */
+void     srv_stops_record(const dce_t *d, st_neg_t *h);
 
 #endif

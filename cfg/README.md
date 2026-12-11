@@ -566,6 +566,39 @@ once data mode said which), the system log and the terminal menu. The
 library's own modulation, and the dial-out modem's CONNECT line ("V32"),
 name the whole family as before.
 
+A call's text says, after "Modem error", how many retrains it began
+(libv90modem's `v90m_stats.retrains`, either end's: "Retrains: 3"). From
+libv90modem 0.8.15 V.FC's answerer answers a retrain the caller asks for
+in data mode (a USR Courier's after its escape and `ATO1`), where before
+the call was lost, so a V.FC call counts them too. The timeline then goes
+on past data mode with each stop of the data, in time order, worded as the
+system log's "data stopped" line: "31.2  data stopped 0.12 s, 8.4 s after
+PPP came up: a retrain begun by the caller, 28800/28800 -> 28800/28800
+bit/s" (a rate renegotiation says so; who began it as libv90modem tells,
+nothing when it does not; V.32terbo and V.32 named on a V.32 family stop
+as the system log names them). The header then reads "... up to data
+mode, then the data's stops". A retrain the call ended in (or any stop of
+a call that ended "retrain failed") has the line with no length and its
+rates before it alone, and ends "data never moved again: the call ended
+30.01 s later". Each call keeps the newest 4 stops; "... N earlier stops
+of the data not kept" says how many went before. A call that ended in a
+retrain that failed says "retrain failed" as its end in the text, the
+JSON (`retrain_failed`) and its row; the modem error says why:
+`ANS_ERR_RETRAINS` for one more retrain than the limit (V.FC's fourth in a
+row, one forgotten a minute of data), `VFCA_ERR_RETRAIN` for a V.FC
+caller's that did not complete in 30 s (both by libv90modem's own
+`v90m_err_name`; v90d holds no table of its own).
+
+The JSON has them as `retrains`, `stops_total` (every stop of the call,
+the kept ones and those before them) and `stops`, oldest first, each with
+`at_ms` and `dur_ms` (the timeline's clock), `since_ip_ms` (null: PPP's
+IP was not up), `kind` (`retrain` or `renegotiation`), `cause`
+(libv90modem's `v90m_cause_name`: `far` the caller, `ours`, `rx_errors`,
+`rx_lost`, `host`, `rx_frames`; null not known), `mod_before` and
+`mod_after` (`v32terbo`, `v32bis` or `v32` where the line names one, else
+null), `tx_before`, `rx_before`, `open` (`true`: the call ended in it)
+and `tx_after`, `rx_after` (null when open), bit/s.
+
 On `/calls` the script (/ui.js) opens the text in a window on the page, with
 Copy and Close (Esc or a click outside close it too). Tab goes round inside
 it, and only the reply to the link followed last is shown. Copy uses the old
@@ -658,7 +691,11 @@ event.
   `down_bps`, `up_bps`, `rtd_ms`, `rx_level_dbm0`, `snr_db`, `step` and
   `step_ms` (while a caller without V.8 trains: the start-up step the modem
   is on, as `modulation` names it, and when it began, ms after our answer
-  tone; both `null` otherwise), `v42`,
+  tone; both `null` otherwise), `retraining` (`true` while the modem
+  retrains, data stopped: from libv90modem 0.8.15 a V.FC caller's retrain
+  answered too, which lasts some 0.12 s, so a page read once a second
+  catches few of them) and `retrains` (begun in this call, 0 with no
+  call), `v42`,
   `compression` (the modem's: V.42bis or V.44 in use), `ppp` (`phase`,
   `peer_name`, `peer_ip`, `local_ip`, and for PPP compression in this call
   `comp_tx` and `comp_rx`: `none`, `deflate`, `mppc` or `mppe` (encryption)
@@ -670,7 +707,10 @@ event.
   `rx_errors`, `tx_errors`), `calls_total` and `calls`, newest first, each
   with `number`, `log` (`true` when the call has a log, above), `start`
   (ISO 8601 UTC or `null` when the clock was not set), `start_unix`, `duration_s`, `dialed`, `tel_result`, `modulation`,
-  `down_bps`, `up_bps`, `end`.
+  `down_bps`, `up_bps`, `end`, `retrains` (libv90modem 0.8.15: the
+  retrains the call began, as its log says; `null` when no modem ran).
+  The status page's Line section has the same as "Retraining" and
+  "Retrains", and a line's box a "Retraining" row while it retrains.
 - `GET /config` is the redacted canonical config as plain text.
 
 A call record (`st_call_t`) carries, next to what the modem and PPP made of

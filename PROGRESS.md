@@ -4170,3 +4170,77 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
 - Bench (not done here): a V.32 modem and a V.32terbo one calling, a V.23
   terminal with `v23_early` on, a V.92 caller that gives up PCM upstream;
   fw/VERSION stays 0.18.1.
+
+## 0.18.2: libv90modem 0.8.15, V.FC answers a caller's retrain
+
+- **libv90modem 0.8.15 pinned** (tag v0.8.15, 2add090; `fw/setup.sh`).
+  Its one change (#105): V.FC's answerer answers a retrain the caller asks
+  for in data mode (a USR Courier's after its escape and `ATO1`), where
+  before the call was lost. While it runs `v90m_state.retraining` is 1 and
+  data is stopped; `v90m_stats.retrains` counts it; one not done in 30 s,
+  or a fourth in a row, ends `V90M_END_RETRAIN_FAILED`. No new option.
+  The fields themselves are not new to the API: `retraining`, `retrains`
+  and `V90M_END_RETRAIN_FAILED` were in 0.8.14's header, in structs that
+  carry no size, so they are read as they are; what is new is V.FC using
+  them, and `VFCA_ERR_RETRAIN` appended to `v90m_err_name`'s names.
+- **Retrains in the call's log.** "Retrains: N" after "Modem error" in the
+  text, `retrains` in the log's JSON and in each `status.json` call (null
+  when no modem ran). dce keeps the most `v90m_stats.retrains` it read
+  (calling, V.22bis and V.32bis read 0 once the call has ended).
+- **The data's stops on the call's timeline.** dce keeps the call's newest
+  4 finished stops (`dce_stop_log`) and the one under way when it is a
+  retrain or the call ended "retrain failed". The timeline goes on past
+  data mode with a line each, worded as the system log's: "31.2  data
+  stopped 0.12 s, 8.4 s after PPP came up: a retrain begun by the caller,
+  28800/28800 -> 28800/28800 bit/s"; the one a call ended in: "data
+  stopped, ...: a retrain begun by the caller, 28800/28800 bit/s; data
+  never moved again: the call ended 30.01 s later". "... N earlier stops of
+  the data not kept" when there were more. The header then says "up to
+  data mode, then the data's stops". JSON: `stops_total` and `stops`
+  (`at_ms`, `dur_ms`, `since_ip_ms`, `kind`, `cause` by
+  `v90m_cause_name`, `mod_before`/`mod_after`, the rates, `open`). The
+  system log's own "data stopped" line is unchanged; its V.32 family
+  naming moved to `srv_stop_mods`, which the log of a call uses too.
+- **Retraining live.** `retraining` and `retrains` in `status.json`,
+  "Retraining" and "Retrains" rows in the Line section, a "Retraining" row
+  in the line's box while it retrains. The status is read once a second,
+  so V.FC's 0.12 s retrains seldom show live; the log keeps every one.
+- **End reason.** `V90M_END_RETRAIN_FAILED` already mapped to "retrain
+  failed" (`retrain_failed`) in the log, the JSON and the row; now a V.FC
+  call can end so. The modem error is the library's name: `ANS_ERR_RETRAINS`
+  for the fourth in a row, `VFCA_ERR_RETRAIN` for one not done in 30 s.
+  v90d has no error-name table of its own to miss it.
+- The dial-out modem's ATI6 "Retrains" line is as it was (the stops of the
+  call): calling, V.FC answers no retrain.
+- Tests, end to end against the library's own V.FC caller
+  (`vfccall_retrain`): three retrains answered (retraining live, then data
+  again within 0.14 s, counted, a stop begun by the caller at 14400 both
+  ways and back), the fourth ending the call "retrain failed" with
+  `ANS_ERR_RETRAINS`, retrains 3 and three stops in its log text and JSON;
+  and a caller that never hears our answer, retraining live at 10 s, the
+  call ended at 30 s "retrain failed" with `VFCA_ERR_RETRAIN` and its log's
+  last stop open for 30 s. dce: a V.90 caller's retrain live in the status
+  and open in `dce_stop_log` while it runs, closed after; the V.90 fourth
+  retrain's three stops. cfg: the log text, header and JSON from a fixed
+  record (a retrain, a renegotiation, a decision between them, an open
+  one; stops not kept, V.32terbo named, none, the box calling), the
+  `status.json` call field, the live JSON and both HTML views, the worst
+  case log with every stop at its longest. srv: `srv_stop_mods`.
+- Counts against main 9ad9171 (run beside it): cfg 5658 checks (status 966,
+  was 928; config 1130, settings 1140, firmware 49, httpd 2312, vpn 61
+  unchanged), srv 2092 (was 1988), srv_orig 106, dialout 151, the other srv
+  suites unchanged (xlat 114, acts 41, webtv 11, dnsrelay 46, ra6 45,
+  update 14, rig 26, rfc2217 76, radius 229, radsvc 70), dce call 5253 (was
+  5221), dce_orig 56, ppp (test_e2e 13159 and the rest), tel 410, fw/drv
+  and arch all 0 failures; the release's loader test 22 of 22.
+  `make -C srv test-ns`: ns_nat 95 and ns_upnp 14 pass; ns_call 518 checks
+  fails the same 24 lines as main.
+- Size against main 9ad9171 (its build, 06a6c5c's tree): the ARM daemon's
+  text 1154500 (+5040, the library's retrain and ours), data 77560 (+4),
+  bss 2801760 (+8848: the stops kept in each call's line of history and in
+  dce). The HT802 package 3030024 octets (+2528), v90nv 3020156 (+2552),
+  the base 3020672 of 3145728: 125056 octets free (127584 on main).
+- `fw/VERSION` 0.18.2.
+- Bench (not done here): a Courier at 28800 calling, `ATO1` after its
+  escape, a few times in one call: the call log's stop lines and
+  "Retrains", and the fourth in a row ending "retrain failed".

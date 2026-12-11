@@ -194,6 +194,9 @@ int status_render_json(const status_t *s, char *buf, size_t cap)
         sb_putc(&b, '"'); sb_puts(&b, name_of(mod_json, COUNT(mod_json), (long)s->step));
         sb_puts(&b, "\",\"step_ms\":"); sb_i32(&b, s->step_ms); sb_putc(&b, ',');
     } else sb_puts(&b, "null,\"step_ms\":null,");
+    /* (libv90modem 0.8.15) a retrain under way, and this call's count */
+    j_key(&b, "retraining"); sb_puts(&b, s->retraining ? "true," : "false,");
+    j_num(&b, "retrains", s->retrains, ",");
     j_str(&b, "v42", name_of(v42_json, COUNT(v42_json), (long)s->v42), ",");
     j_key(&b, "compression"); sb_puts(&b, s->compression ? "true," : "false,");
 
@@ -235,7 +238,11 @@ int status_render_json(const status_t *s, char *buf, size_t cap)
         j_str(&b, "modulation", name_of(mod_json, COUNT(mod_json), (long)c->modulation), ",");
         j_num(&b, "down_bps", c->down_bps, ",");
         j_num(&b, "up_bps", c->up_bps, ",");
-        j_str(&b, "end", name_of(end_json, COUNT(end_json), (long)c->end), "}");
+        j_str(&b, "end", name_of(end_json, COUNT(end_json), (long)c->end), ",");
+        /* (libv90modem 0.8.15) retrains begun; null: no modem ran */
+        j_key(&b, "retrains");
+        if (c->neg.valid) sb_u64(&b, c->neg.retrains); else sb_puts(&b, "null");
+        sb_putc(&b, '}');
     }
     sb_puts(&b, "]}\n");
     return sb_end(&b);
@@ -721,10 +728,85 @@ static void step_log_text(sbuf_t *b, const st_neg_t *g)
     if (g->step.ans_ms >= 0) { sb_puts(b, " (which began "); sb_i32(b, g->step.ans_ms); sb_puts(b, " ms into the call)"); }
 }
 
+/* a figure of hundredths and tenths, as the system log writes them */
+static void put_frac(sbuf_t *b, uint32_t ms, int hundredths)
+{
+    unsigned f = hundredths ? (unsigned)(ms % 1000u / 10u) : (unsigned)(ms % 1000u / 100u);
+    sb_u64(b, ms / 1000u); sb_putc(b, '.');
+    if (hundredths) sb_putc(b, (char)('0' + f / 10u));
+    sb_putc(b, (char)('0' + f % 10u));
+}
+
+/* a V.32 family stop's modulation before or after it, "" where it says
+ * nothing (st_stop_t.mod_before) */
+static void stop_mod(sbuf_t *b, unsigned m)
+{
+    if (m == ST_MOD_NONE || m >= COUNT(mod_html)) return;
+    sb_puts(b, mod_html[m]); sb_putc(b, ' ');
+}
+
+/* (libv90modem 0.8.15) the timeline's line for a stop of the data, worded
+ * as the system log's: "data stopped 0.12 s, 8.4 s after PPP came up: a
+ * retrain begun by the caller, 28800/28800 -> 28800/28800 bit/s" */
+static void stop_text(sbuf_t *b, const st_stop_t *k)
+{
+    sb_puts(b, "  "); put_seconds(b, k->at_ms);
+    sb_puts(b, "  data stopped");
+    if (!k->open) { sb_putc(b, ' '); put_frac(b, k->dur_ms, 1); sb_puts(b, " s"); }
+    if (k->since_ip_ms >= 0) {
+        sb_puts(b, ", "); put_frac(b, (uint32_t)k->since_ip_ms, 0); sb_puts(b, " s after PPP came up");
+    }
+    sb_puts(b, k->retrain ? ": a retrain" : ": a rate renegotiation");
+    sb_puts(b, k->whose ? k->whose : "");
+    sb_puts(b, ", ");
+    stop_mod(b, k->mod_before);
+    sb_u64(b, k->tx_before); sb_putc(b, '/'); sb_u64(b, k->rx_before);
+    if (k->open) {
+        sb_puts(b, " bit/s; data never moved again: the call ended ");
+        put_frac(b, k->dur_ms, 1); sb_puts(b, " s later");
+    } else {
+        sb_puts(b, " -> "); stop_mod(b, k->mod_after);
+        sb_u64(b, k->tx_after); sb_putc(b, '/'); sb_u64(b, k->rx_after); sb_puts(b, " bit/s");
+    }
+    sb_putc(b, '\n');
+}
+
+static void stops_json(sbuf_t *b, const st_neg_t *g)
+{
+    unsigned i;
+    j_num(b, "retrains", g->retrains, ",");
+    j_num(b, "stops_total", g->n_stops, ",");
+    j_key(b, "stops"); sb_putc(b, '[');
+    for (i = 0; i < g->kept_stops && i < STATUS_STOPS; i++) {
+        const st_stop_t *k = &g->stops[i];
+        if (i) sb_putc(b, ',');
+        sb_putc(b, '{');
+        j_num(b, "at_ms", k->at_ms, ",");
+        j_num(b, "dur_ms", k->dur_ms, ",");
+        j_int_or_null(b, "since_ip_ms", k->since_ip_ms, -1, ",");
+        j_str(b, "kind", k->retrain ? "retrain" : "renegotiation", ",");
+        j_key(b, "cause");
+        if (k->cause) { sb_putc(b, '"'); sb_puts(b, k->cause); sb_puts(b, "\","); } else sb_puts(b, "null,");
+        j_key(b, "mod_before");
+        if (k->mod_before && k->mod_before < COUNT(mod_json)) { sb_putc(b, '"'); sb_puts(b, mod_json[k->mod_before]); sb_puts(b, "\","); }
+        else sb_puts(b, "null,");
+        j_num(b, "tx_before", k->tx_before, ",");
+        j_num(b, "rx_before", k->rx_before, ",");
+        j_key(b, "open"); sb_puts(b, k->open ? "true," : "false,");
+        j_key(b, "mod_after");
+        if (!k->open && k->mod_after && k->mod_after < COUNT(mod_json)) { sb_putc(b, '"'); sb_puts(b, mod_json[k->mod_after]); sb_puts(b, "\","); }
+        else sb_puts(b, "null,");
+        j_int_or_null(b, "tx_after", k->open ? -1 : k->tx_after, -1, ",");
+        j_int_or_null(b, "rx_after", k->open ? -1 : k->rx_after, -1, "}");
+    }
+    sb_puts(b, "],");
+}
+
 static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
 {
     const st_neg_t *g = &c->neg;
     unsigned i, n = g->n_events > STATUS_NEG_EVENTS ? STATUS_NEG_EVENTS : g->n_events;
+    unsigned ks = g->kept_stops > STATUS_STOPS ? STATUS_STOPS : g->kept_stops;
     int said;
     if (port == STATUS_PORT_FXO) sb_puts(b, "Dial-out modem (FXO)");
     else { sb_puts(b, "Port "); sb_u64(b, (uint64_t)port); }
@@ -764,8 +846,11 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
     if (!c->outgoing) step_log_text(b, g);
     sb_puts(b, "\nData mode reached: "); sb_puts(b, g->data_reached ? "yes" : "no");
     sb_puts(b, "\nModem error: "); sb_puts(b, known(g->error));
-    sb_puts(b, c->outgoing ? "\n\nTimeline (seconds after the modem started, once dialed, up to data mode)\n"
-                           : "\n\nTimeline (seconds after the answer, up to data mode)\n");
+    /* (libv90modem 0.8.15) retrains begun, either end's */
+    sb_puts(b, "\nRetrains: "); sb_u64(b, g->retrains);
+    sb_puts(b, c->outgoing ? "\n\nTimeline (seconds after the modem started, once dialed, up to data mode"
+                           : "\n\nTimeline (seconds after the answer, up to data mode");
+    sb_puts(b, ks ? ", then the data's stops)\n" : ")\n");
     for (i = 0, said = !g->no_rate.n; i < n; i++) {
         const st_neg_event_t *e = &g->events[i];
         if (!said && g->no_rate.at_ms < e->at_ms) { no_rate_text(b, g); said = 1; }
@@ -779,6 +864,15 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
             sb_puts(b, " ("); sb_puts(b, basis_tag[e->basis]); sb_putc(b, ')');
         }
         sb_putc(b, '\n');
+    }
+    /* the stops come after data mode; a decision of data mode's in its place */
+    if (ks && g->n_stops > ks) {
+        sb_puts(b, "  ... "); sb_u64(b, g->n_stops - ks); sb_puts(b, g->n_stops - ks > 1u ? " earlier stops" : " earlier stop");
+        sb_puts(b, " of the data not kept\n");
+    }
+    for (i = 0; i < ks; i++) {
+        if (!said && g->no_rate.at_ms < g->stops[i].at_ms) { no_rate_text(b, g); said = 1; }
+        stop_text(b, &g->stops[i]);
     }
     if (!said) no_rate_text(b, g);
     if (!n) sb_puts(b, "  nothing: the call ended before the modem ran\n");
@@ -823,6 +917,7 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
         j_int_or_null(b, "ans_ms", g->step.ans_ms, -1, "},");
     } else sb_puts(b, "null,");
     vfc_json(b, &g->vfc);
+    stops_json(b, g);           /* (libv90modem 0.8.15) */
     j_num(b, "events_dropped", g->dropped, ",");
     j_key(b, "events"); sb_putc(b, '[');
     for (i = 0; i < n; i++) {
@@ -913,6 +1008,7 @@ static void line_box(sbuf_t *b, const status_t *s, const char *title)
         h_str(b, "Modulation", name_of(mod_html, COUNT(mod_html), (long)s->modulation));
         h_open(b, "Rx / Tx Rate"); sb_u64(b, s->down_bps); sb_puts(b, " / "); sb_u64(b, s->up_bps);
         sb_puts(b, " bit/s"); h_close(b);
+        if (s->retraining) h_str(b, "Retraining", "yes: data stopped");     /* (libv90modem 0.8.15) */
         h_open(b, "Error Control"); sb_puts(b, name_of(v42_html, COUNT(v42_html), (long)s->v42));
         if (s->compression) sb_puts(b, ", V.42bis");
         h_close(b);
@@ -1055,6 +1151,9 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
     h_open(&b, "Start-up step");
     if (s->step) step_text(&b, s); else sb_puts(&b, "none");
     h_close(&b);
+    /* (libv90modem 0.8.15) a retrain under way, and this call's count */
+    h_str(&b, "Retraining", s->retraining ? "yes: data stopped" : "no");
+    h_num(&b, "Retrains", s->retrains, "");
     h_num(&b, "Downstream", s->down_bps, " bit/s");
     h_num(&b, "Upstream", s->up_bps, " bit/s");
     h_num(&b, "Round-trip delay", s->rtd_ms, " ms");

@@ -159,6 +159,24 @@ typedef struct {
     uint32_t    rec[6];         /* each tag << 20 | value as sent */
 } st_vfc_start_t;
 #define ST_VFC_NO_DB    (-999)  /* a level of st_vfc_start_t not measured */
+/* A stop of the data in a call, after data first moved: a retrain or a
+ * rate renegotiation (dce's dce_stop_t, for the call's log). Times on the
+ * timeline's clock (ms since the answer); rates in bit/s. */
+#define STATUS_STOPS 4
+typedef struct {
+    uint32_t    at_ms;          /* the data stopped */
+    uint32_t    dur_ms;         /* for how long; open: until the call ended */
+    int32_t     since_ip_ms;    /* after PPP's IP came up; -1 it was not up */
+    const char *cause;          /* who began it, libv90modem's name ("far", "ours",
+                                   "rx_errors", ...; v90m_cause_name), NULL not known */
+    const char *whose;          /* the same for people (" begun by the caller"), "" none */
+    uint16_t    tx_before, rx_before, tx_after, rx_after;
+    uint8_t     retrain;        /* 1 a retrain, 0 a rate renegotiation */
+    uint8_t     open;           /* 1: data never moved again: the call ended in it */
+    uint8_t     mod_before, mod_after;  /* ST_MOD_V32, _V32BIS or _V32TERBO named
+                                   on a V.32 family stop where it says something
+                                   (V.32terbo's rates, a V.32 modem), else ST_MOD_NONE */
+} st_stop_t;
 typedef struct {
     int         valid;          /* 0 = no modem ran for this call */
     uint32_t    offered;        /* what we offered: bit (1u << ST_MOD_x) each */
@@ -197,6 +215,15 @@ typedef struct {
      * answer tone began; and when the tone began, ms into the call by the
      * modem's clock. name NULL: no step (V.8, calling, or before the first) */
     struct { const char *name; int ms; int ans_ms; } step;
+    /* (libv90modem 0.8.15, whose V.FC answerer answers a caller's retrain)
+     * retrains begun in the call (v90m_stats.retrains), either role, every
+     * modulation that has them */
+    unsigned    retrains;
+    /* the call's stops of the data after it first moved, oldest first: the
+     * newest STATUS_STOPS of n_stops (the system log's "data stopped"
+     * lines, kept with the call) */
+    unsigned    n_stops, kept_stops;
+    st_stop_t   stops[STATUS_STOPS];
 } st_neg_t;
 #define ST_NO_FIGURE    (-32768)    /* a figure not measured (libv90modem's V90M_NA) */
 
@@ -244,6 +271,11 @@ typedef struct {
      * answer tone began. ST_MOD_NONE: none (V.8, calling, connected, idle) */
     st_mod_t  step;
     int32_t   step_ms;
+    /* (libv90modem 0.8.15) connected: the modem retrains now (a V.FC
+     * caller's retrain answered too, some 0.12 s: read once a second, the
+     * page catches few of them), and the retrains begun in this call */
+    int       retraining;
+    uint32_t  retrains;
     /* error control */
     st_v42_t  v42;
     int       compression;      /* V.42bis in use */

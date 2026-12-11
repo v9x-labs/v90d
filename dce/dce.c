@@ -368,6 +368,50 @@ unsigned dce_last_stop(const dce_t *d, dce_stop_t *k)
     return d->stops;
 }
 
+/* the stop under way (or the one the call ended in) is one for the log: a
+ * retrain, or the call ended "retrain failed" in it; the cleardown's own
+ * stop is not */
+static int stop_open(const dce_t *d)
+{
+    return d->stopped && (d->stop.retrain || d->end_reason == DCE_END_RETRAIN_FAILED);
+}
+
+unsigned dce_stop_log(const dce_t *d, dce_stop_t *k, unsigned max, unsigned *total)
+{
+    unsigned kept = d->stops < DCE_STOP_LOG ? d->stops : DCE_STOP_LOG;
+    unsigned open = stop_open(d) ? 1u : 0u;
+    unsigned want = kept + open, n = 0, i;
+    *total = d->stops + open;
+    if (!max) return 0;
+    if (want > max) want = max;
+    /* the newest finished ones, room left for the open one */
+    for (i = d->stops - (want - open); i < d->stops; i++) k[n++] = d->stop_log[i % DCE_STOP_LOG];
+    if (open && want) {
+        dce_stop_t *o = &k[n++];
+        *o = d->stop;
+        o->open = 1;
+        o->dur_ms = d->call_ms - d->stop.at_ms;
+        o->tx_after = o->rx_after = 0;
+        o->cause = V90M_CAUSE_NONE;
+        if (d->modem) {
+            v90m_restarts rs;
+            v90m_get_restarts(d->modem, &rs);
+            o->cause = (int)rs.last;
+            if (rs.last_retrain) o->retrain = 1;
+        }
+    }
+    return n;
+}
+
+/* v90m_stats.retrains, kept at its most: calling, V.22bis and V.32bis read
+ * 0 once the call has ended */
+static void note_retrains(dce_t *d)
+{
+    v90m_stats mx;
+    v90m_get_stats(d->modem, &mx);
+    if (mx.retrains > d->retrains) d->retrains = mx.retrains;
+}
+
 /* --------------------------------------------------------- ending a call */
 static void set_reason(dce_t *d, dce_end_t why)
 {
@@ -697,7 +741,12 @@ static int after_sample(dce_t *d)
         d->dec_pending = 0;
         while (v90m_get_decision(d->modem, &r, sizeof r) > 0) dce_note_decision(d, &r);
     }
+    if (ms.retraining != d->retraining) {    /* a retrain's edges: its count */
+        d->retraining = ms.retraining;
+        note_retrains(d);
+    }
     if (ms.end != V90M_END_NONE) {
+        note_retrains(d);
         end_now(d, ms.end == V90M_END_X2_FAILED ? DCE_END_X2_FAILED
                  : ms.end == V90M_END_K56_FAILED ? DCE_END_K56_FAILED
                  : ms.end == V90M_END_RETRAIN_FAILED ? DCE_END_RETRAIN_FAILED
@@ -731,7 +780,9 @@ static int after_sample(dce_t *d)
                 d->stopped = 0;
                 d->stop.dur_ms = d->call_ms - d->stop.at_ms;
                 d->stop.tx_after = ms.tx_bps; d->stop.rx_after = ms.rx_bps;
+                d->stop_log[d->stops % DCE_STOP_LOG] = d->stop;
                 d->stops++;
+                note_retrains(d);
             }
         }
         d->moving = ms.moving;
@@ -850,6 +901,8 @@ void dce_get_status(const dce_t *d, dce_status_t *st)
         st->used_v8 = ms.used_v8;
         st->snr_db10 = st->modem_connected ? mx.snr_db10 : -1;
         st->rtd = st->modem_connected ? mx.rtd : -1;
+        st->retraining = d->state != DCE_ENDED && ms.retraining;
+        st->retrains = mx.retrains > d->retrains ? mx.retrains : d->retrains;
     } else {
         st->snr_db10 = st->rtd = -1;
     }
