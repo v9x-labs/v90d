@@ -640,6 +640,21 @@ static void vfc_text(sbuf_t *b, const st_vfc_start_t *v)
         sb_puts(b, ", S drops "); sb_i32(b, v->s_drops);
         if (v->drop_bad) { sb_puts(b, " (bad "); sb_i32(b, v->drop_bad); sb_putc(b, ')'); }
     } else sb_puts(b, ": none; S late none, S drops none");
+    /* (0.8.16) the caller's clock; no line from a library without it */
+    if (v->have_clock) {
+        sb_puts(b, "\n  Caller clock: ");
+        if (!v->r_ours) sb_puts(b, "not measured (our sequence 2 not begun)");
+        else {
+            if (v->clock_ppm > 0) sb_putc(b, '+');
+            sb_i32(b, v->clock_ppm);
+            sb_puts(b, " ppm");
+            if (v->rockwell) sb_puts(b, " (Rockwell family: our sequence 2 and data at its clock)");
+            else if (v->clock_ppm >= ST_VFC_RW_PPM_MIN && v->clock_ppm <= ST_VFC_RW_PPM_MAX)
+                sb_puts(b, " (a Rockwell's, but ours sent at our clock: the WebTV adaptations off)");
+            else if (v->clock_ppm > -ST_VFC_RW_PPM_MIN && v->clock_ppm < ST_VFC_RW_PPM_MIN) sb_puts(b, " (Courier family)");
+            else sb_puts(b, " (neither family's: ours sent at our clock)");
+        }
+    }
     sb_puts(b, "\n  Us: switch at its symbol ");
     if (v->t1_sw) sb_i32(b, v->t1_sw); else sb_puts(b, "not reached");
     sb_puts(b, ", R ");
@@ -696,8 +711,14 @@ static void vfc_json(sbuf_t *b, const st_vfc_start_t *v)
             if (i) sb_putc(b, ',');
             sb_putc(b, '"'); put_hex(b, v->rec[i], v->rec[i] > 0xffffffu ? 8 : 6); sb_putc(b, '"');
         }
-        sb_puts(b, "]},");
-    } else sb_puts(b, "null},");
+        sb_puts(b, "],");
+    } else sb_puts(b, "null,");
+    /* (0.8.16) null each from a library without them; clock_ppm null too
+     * before our sequence 2 began */
+    j_key(b, "clock_ppm");
+    if (v->have_clock && v->r_ours) sb_i32(b, v->clock_ppm); else sb_puts(b, "null");
+    sb_putc(b, ',');
+    j_key(b, "rockwell"); sb_puts(b, !v->have_clock ? "null}," : v->rockwell ? "true}," : "false},");
 }
 
 /* the timeline's line for V.92's upstream given up (decision v92_no_rate) */

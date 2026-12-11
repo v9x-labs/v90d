@@ -121,7 +121,7 @@ typedef struct {
     int         basis;          /* why: ST_BASIS_* */
 } st_neg_event_t;
 /* V.FC's start-up as our answering receiver saw it (libv90modem's
- * v90m_vfc_start, 0.8.11 to 0.8.13): kept with a V.FC call's log. Symbols are our
+ * v90m_vfc_start, 0.8.11 to 0.8.16): kept with a V.FC call's log. Symbols are our
  * receiver's, 0 the caller's first 2-point symbol (a Courier switches at
  * 8191, a WebTV at 7936). */
 typedef struct {
@@ -157,8 +157,19 @@ typedef struct {
     int         drop_bad;       /* the last dropped lock's known_bad; 0 none */
     int         n_rec;          /* records of its sequence 2's message read, 0..6 */
     uint32_t    rec[6];         /* each tag << 20 | value as sent */
+    /* (0.8.16) the caller's clock, measured as our sequence 2 began (r_ours
+     * set): a Courier's within some 100 ppm of ours, a Rockwell's (D-Modem)
+     * about 1855 ppm longer. have_clock 0: the library did not fill them
+     * (by its size), all none */
+    int         have_clock;
+    int         clock_ppm;      /* its symbols against ours, ppm, positive: its longer */
+    int         rockwell;       /* 1: taken for a Rockwell's, our sequence 2 and data at it */
 } st_vfc_start_t;
 #define ST_VFC_NO_DB    (-999)  /* a level of st_vfc_start_t not measured */
+/* the clock_ppm libv90modem takes for a Rockwell's (its VFC_RW_PPM_MIN/MAX,
+ * 0.8.16): a caller in it not taken for one had the WebTV adaptations off */
+#define ST_VFC_RW_PPM_MIN 1000
+#define ST_VFC_RW_PPM_MAX 2700
 /* A stop of the data in a call, after data first moved: a retrain or a
  * rate renegotiation (dce's dce_stop_t, for the call's log). Times on the
  * timeline's clock (ms since the answer); rates in bit/s. */

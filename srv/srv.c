@@ -738,6 +738,12 @@ void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
         o->n_rec = v.n_rec < 0 ? 0 : v.n_rec > 6 ? 6 : v.n_rec;
         for (i = 0; i < o->n_rec; i++) o->rec[i] = v.rec[i];
     }
+    /* 0.8.16's, the same way */
+    if (v.size >= offsetof(v90m_vfc_start, rockwell) + sizeof v.rockwell) {
+        o->have_clock = 1;
+        o->clock_ppm = v.clock_ppm;
+        o->rockwell = v.rockwell != 0;
+    }
 }
 
 static void call_start(srv_t *s)

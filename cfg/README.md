@@ -532,6 +532,21 @@ symbols missed and the last 64 bits decoded. The JSON has it as
 records as `rec`, a list of hex strings, with `n_rec`, `s_late`, `s_drops`
 and `drop_bad`; all null from a library before 0.8.13).
 
+From libv90modem 0.8.16 the block also has the caller's clock, as our
+receiver held it when our sequence 2 began: "Caller clock: +12 ppm
+(Courier family)", positive when the caller's symbols are longer than
+ours. A Courier's is within some 100 ppm of ours. A Rockwell V.FC modem
+(D-Modem among them) runs at 3422.22 baud, about 1855 ppm longer; the
+library takes a clock 1000 to 2700 ppm longer for a Rockwell's and sends
+our sequence 2 and data at it: "(Rockwell family: our sequence 2 and data
+at its clock)". With `vfc_webtv` off it never does, and such a clock reads
+"(a Rockwell's, but ours sent at our clock: the WebTV adaptations off)".
+A clock 1000 ppm or more off that is not a Rockwell's reads "(neither
+family's: ours sent at our clock)"; before our sequence 2 began, "not
+measured". The JSON has `clock_ppm` (null when not measured) and
+`rockwell` (true or false). A library before 0.8.16 fills neither: no
+line, and both null.
+
 When V.92's answerer gives its PCM upload up because no upload rate the
 caller's modem allows fits its design (libv90modem's decision
 `v92_no_rate`, a retrain to V.90), the timeline has a line for it at its
