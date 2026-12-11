@@ -29,6 +29,7 @@
 #include <arpa/inet.h>
 #include "stun.h"
 #include "vfccall.h"     /* libv90modem's V.FC test caller (the dev archive) */
+#include "resamp.h"      /* ... and its clock-offset stage */
 #include "v92call.h"     /* ... and its V.92 caller */
 #include "caller.h"
 #include "channel.h"
@@ -400,6 +401,54 @@ static int vfc_run(unsigned options, int webtv, int no_e, int32_t late)
     return k < 8000L * 25;
 }
 
+/* (0.8.16) the same call with the caller's sample clock off ours by the
+ * line's ppm, as libv90modem's test_ans: -1851.85 is a Rockwell's (D-Modem,
+ * 539/540 of ours: its symbols 1855 ppm longer). Both directions through
+ * the simulator's windowed sinc (sim/resamp), a Courier's layout. 1 if both
+ * ends reached data mode */
+#define VCK_Q 256u              /* the caller's samples on their way to us */
+static int16_t vck_s16(double x)
+{
+    return (int16_t)(x > 32767.0 ? 32767 : x < -32768.0 ? -32768 : x < 0 ? x - 0.5 : x + 0.5);
+}
+static int vfc_run_clock(unsigned options, double ppm)
+{
+    static sresamp_t to_c, to_a;
+    static double q[VCK_Q];
+    unsigned qr = 0, qn = 0, lost = 0;
+    dce_cfg_t c;
+    long k;
+    int err;
+    dce_cfg_default(&c);
+    c.modulations = V90M_MOD_VFC | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21;
+    c.options = options;
+    c.rx_linear = 1;
+    dce_init(&VD, &c);
+    vc_a = v90m_async_create(&err);
+    vfccall_init(&VC, v90m_async_getbit, v90m_async_putbit, vc_a);
+    sresamp_init(&to_c, ppm_ratio(ppm));
+    sresamp_init(&to_a, 1.0 / ppm_ratio(ppm));
+    for (k = 0; k < 8000L * 25; k++) {
+        double o[4], p[4];
+        int16_t rx = 0;
+        uint8_t tx;
+        int n, m, i, j;
+        if (qn) { rx = vck_s16(q[qr]); qr = (qr + 1) % VCK_Q; qn--; }
+        if (!dce_tick_lin(&VD, rx, &tx)) break;
+        n = sresamp_push(&to_c, v90m_g711_decode(0, tx), o, 4);
+        for (i = 0; i < n; i++) {
+            m = sresamp_push(&to_a, vfccall_tick(&VC, vck_s16(o[i])), p, 4);
+            for (j = 0; j < m; j++) {
+                if (qn < VCK_Q) { q[(qr + qn) % VCK_Q] = p[j]; qn++; } else lost++;
+            }
+        }
+        if (VD.state != DCE_TRAINING && vfccall_data(&VC)) break;
+    }
+    CHECK_EQ_I(lost, 0);                /* the two clocks never drift a queue apart */
+    v90m_async_destroy(vc_a);
+    return k < 8000L * 25;
+}
+
 /* the caller gone (its line silent) after data mode: 1 once our end ends */
 static int vfc_gone(void)
 {
@@ -507,7 +556,7 @@ static void test_vfc_start(void)
     CHECK(h.neg.vfc.valid && h.neg.vfc.n_rec == 6);
     status_add_call(&st, &h);
     CHECK(status_render_call_log(only, 1, 3, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n  Caller records (6): 0x") != NULL && strstr(text, "; S late yes, S drops 0\n  Us: ") != NULL);
+    CHECK(strstr(text, "\n  Caller records (6): 0x") != NULL && strstr(text, "; S late yes, S drops 0\n  Caller clock: ") != NULL);
     /* the adaptations off: a Courier's waits, its E missed; nothing read */
     vfc_run(V90M_OPT_NO_VFC_WEBTV_T1, 0, 0, 18000);
     srv_vfc_record(&VD, &v);
@@ -527,6 +576,39 @@ static void test_vfc_start(void)
     srv_vfc_record(&VD, &v);
     CHECK(v.valid && v.error == NULL);
     vc_rev800 = 0;
+    /* (0.8.16) the caller's clock: ours on this line with no clocks apart
+     * (a Courier's family) */
+    CHECK(vfc_run(0, 0, 0, 0));
+    srv_vfc_record(&VD, &v);
+    printf("    our clock: have %d, %+d ppm, a Rockwell's %d\n", v.have_clock, v.clock_ppm, v.rockwell);
+    CHECK(v.valid && v.have_clock && v.r_ours != 0);
+    CHECK(v.clock_ppm > -100 && v.clock_ppm < 100);
+    CHECK_EQ_I(v.rockwell, 0);
+    /* a Rockwell's clock (D-Modem's): taken for one, our sequence 2 and
+     * data at it, through to data mode; the log's line and the JSON */
+    CHECK(vfc_run_clock(0, -1851.85));
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED;
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    printf("    a Rockwell's clock: data %d, error %s, %+d ppm, a Rockwell's %d\n", h.neg.data_reached,
+           h.neg.vfc.error ? h.neg.vfc.error : "none", h.neg.vfc.clock_ppm, h.neg.vfc.rockwell);
+    CHECK(h.neg.vfc.valid && h.neg.data_reached && h.neg.vfc.error == NULL && h.neg.vfc.have_clock);
+    CHECK(h.neg.vfc.clock_ppm > 1755 && h.neg.vfc.clock_ppm < 1955);
+    CHECK_EQ_I(h.neg.vfc.rockwell, 1);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 4, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n  Caller clock: +18") != NULL);
+    CHECK(strstr(text, " ppm (Rockwell family: our sequence 2 and data at its clock)\n  Us: ") != NULL);
+    CHECK(status_render_call_log(only, 1, 4, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "\"clock_ppm\":18") != NULL && strstr(text, ",\"rockwell\":true},") != NULL);
+    /* the same with the adaptations off: measured, never taken for one */
+    vfc_run_clock(V90M_OPT_NO_VFC_WEBTV_T1, -1851.85);
+    srv_vfc_record(&VD, &v);
+    printf("    the same, the adaptations off: error %s, R ours %04x, %+d ppm, a Rockwell's %d\n",
+           v.error ? v.error : "none", (unsigned)v.r_ours, v.clock_ppm, v.rockwell);
+    CHECK(v.valid && v.have_clock);
+    CHECK_EQ_I(v.rockwell, 0);
+    CHECK(!v.r_ours || (v.clock_ppm > 1755 && v.clock_ppm < 1955));
     /* any other call: nothing (V.22bis here, from srv's own test call) */
     srv_vfc_record(&S.dce, &v);
     CHECK_EQ_I(v.valid, 0);

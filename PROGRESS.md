@@ -4244,3 +4244,53 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
 - Bench (not done here): a Courier at 28800 calling, `ATO1` after its
   escape, a few times in one call: the call log's stop lines and
   "Retrains", and the fourth in a row ending "retrain failed".
+
+## 0.18.3: libv90modem 0.8.16, a V.FC caller's clock in the call's log
+
+- **libv90modem 0.8.16 pinned** (tag v0.8.16, c5d2bf80; `fw/setup.sh`).
+  Two changes, neither with a new option. V.34 B1, either role: a B1 the
+  caller cut short on a clean line passes (the prefix rule), where before
+  it failed `DX_ERR_B1` in Phase 4. V.FC answering: the answerer
+  measures the caller's clock as our sequence 2 begins and, for a
+  Rockwell's (3422.22 baud, 1855 ppm longer than a Courier's; D-Modem),
+  sends our sequence 2 and data at it; a Courier is answered as before.
+  Off with `vfc_webtv` (`V90M_OPT_NO_VFC_WEBTV_T1`).
+- **The caller's clock in the call's log.** `v90m_vfc_start` gains
+  `clock_ppm` and `rockwell`, appended; `srv_vfc_record` reads them only
+  when the library's size covers them (`have_clock`). The V.FC start-up
+  block gets "Caller clock: -7 ppm (Courier family)" after the records
+  line: "(Rockwell family: our sequence 2 and data at its clock)", "(a
+  Rockwell's, but ours sent at our clock: the WebTV adaptations off)" for
+  1000 to 2700 ppm not taken, "(neither family's: ours sent at our
+  clock)" for any other clock 1000 ppm or more off, "not measured (our
+  sequence 2 not begun)" before it. JSON `vfc_start`: `clock_ppm` (null
+  when not measured) and `rockwell`; both null, and no line, from an
+  older library. cfg/README.md has it.
+- Tests: cfg, the text and JSON from fixed records (a Rockwell's, an
+  older library, not measured, Courier clocks either side and at 0, clocks
+  of neither family, a Rockwell's with the adaptations off). srv, end to
+  end against the library's V.FC test caller: our clock (-15 ppm, Courier
+  family), and the caller's sample clock 1851.85 ppm slow both ways through
+  the simulator's windowed sinc (sim/resamp): data mode, +1840 ppm, taken
+  for a Rockwell's, the log's line and JSON; the same with the adaptations
+  off, +1840 ppm and not taken.
+- Counts against the pinned 0.8.16: cfg status 996 checks (966 on
+  main), srv 2110 (2092), the other srv suites unchanged (srv_orig 106,
+  dialout 151, xlat 114, acts 41, webtv 11, dnsrelay 46, ra6 45, update
+  14, rig 26, rfc2217 76, radius 229, radsvc 70); dce call 5253, dce_orig
+  56; ppp (test_e2e 13159 and the rest), tel 410, arch (e2e 133), fw/drv
+  and fw/loader all 0 failures. `make -C srv test-ns`: ns_nat 95 and
+  ns_upnp 14 pass; ns_call 518 checks fails the same 24 lines as main
+  (2e05870 with 0.8.15, run beside it).
+- Size against v0.18.2: the ARM daemon's text 1168772 (+14272), data
+  77568 (+8), bss 2802736 (+976). The HT802 package 3037640 octets
+  (+7616), v90nv 3027764 (+7608), the base 3028288 of 3145728: 117440
+  octets free (125056 on v0.18.2). The loader test 22 of 22.
+- Bench (2026-12-11, HT802, a USR Courier forced to V.FC, port 2 V.FC
+  and V.21 only), on a build against the 9226daa source (0.8.16's code,
+  before its version bump): three Courier calls at 28800, 60 s of pings
+  each with none lost, one with `ATO1` (one retrain, data stopped 0.12
+  s); its clock -7, -7 and -9 ppm, Courier family, in the log and the
+  JSON. Two calls from the box to the Courier on a bench build of the
+  same library, 28800, no pings lost.
+- `fw/VERSION` stays 0.18.2.
