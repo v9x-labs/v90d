@@ -102,6 +102,7 @@ daemon's decision.
 | modem | `hst_fwd_full` | `on`, `off`: with `hst`, our forward channel up to 14400, not 9600. Experimental | `off` |
 | modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering, the WebTV adaptations: our answer to every caller's 800 Hz timed to its phase reversal, to the sample, as a Courier answers; for a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; for any caller that trains after us (a WebTV, D-Modem), longer waits for its late training 1 and its late E, and a failed lock on its training dropped and listened for again (the late-caller handling); a Courier keeps a Courier's waits. Off: a Courier's start-up (8191) for every caller, and the old, later answer timing | `on` |
 | modem | `v92_up_lc` | `on`, `off`: with `v92`, answering, V.92's upload design at most LC (42666), as up to libv90modem 0.8.11; off, up to 2 LC for a caller whose modem allows only faster upload rates. Either way a design that fits none gives V.92's upload up and retrains to V.90 (decision `v92_no_rate`) | `off` |
+| modem | `v23_early` | `on`, `off`: with `v23`, answering a caller without V.8, V.23 tried 8 s into V.22bis's wait (13 s after our answer tone began; a V.23 terminal connects at about 14 s, not 34 s). With `v21` in `modulations`, a 3 s V.23 trial there, then V.21 as before, 3 s later, and V.23 still last; a V.21 caller that answers our 1300 Hz with its 980 Hz ends the trial at once. With `v23_half`, `v23_caller_fwd`, or `bell103` on and `v21` off, V.23 stays last (libv90modem's `V90M_OPT_V23_EARLY`, 0.8.14) | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -176,6 +177,9 @@ set. Their defaults are the library's. What they do:
 - `x2_*`, `k56_*`: act only with `x2 = on` or `k56 = on`, answering.
 - `v23_*`: act only with `v23 = on`, either role. V.23 has nothing to agree
   the direction or duplex with: both ends must be set the same.
+  `v23_early` acts only answering a caller without V.8: a V.23 terminal
+  (a Minitel) otherwise waits through every other start-up, some 33 s, for
+  its connection.
 - `hst_*`: act only with `hst = on`. From libv90modem 0.8.9 HST is sent 6
   dB under `tx_level` and forward at 9600 at most, as a Courier on the
   bench lost fewer of our frames that way; these turn either back up, or
@@ -533,7 +537,34 @@ caller's modem allows fits its design (libv90modem's decision
 `v92_no_rate`, a retrain to V.90), the timeline has a line for it at its
 time, and the JSON lists it in `decisions` (`at_ms`, `rule`, `action`,
 `count`; an empty list otherwise). The system log has every decision as
-before.
+before. From libv90modem 0.8.14 the line ends with the first record's own
+figures, "record: 8412 ms, V.92, down 48000, up 0 bit/s, SNR 38.5 dB",
+and the JSON entry has them as `ms`, `modulation`, `tx_bps`, `rx_bps` and
+`snr_db10` (null when not measured). A record made in the call's first
+start-up has the call's time from its first sample, V.92, the downstream
+rate the caller chose (0 before it chose one), no upstream rate and the
+PCM upstream training's SNR; one made later, data mode's. A library
+before 0.8.14 gave a start-up's record 0 ms, no modulation, 0/0 and no
+SNR.
+
+An answered call's text says, after "Last on", the start-up step our
+modem began last for a caller without V.8 (libv90modem's `v90m_get_step`,
+0.8.14): HST, V.22bis (its wait, and V.22 and Bell 212A on the caller's
+signal), Bell 212A, V.21, Bell 103, V.23, V.32bis or V.FC, and when, ms
+after our answer tone began (65535 at most) and when the tone began in
+the call: "Last step without V.8: V.21, 18000 ms after our answer tone
+(which began 612 ms into the call)", "none" after V.8. That is the step
+a call that failed in its start-up failed in. The JSON has it as `step`
+(`name`, `step_ms`, `ans_ms`; null with no step). The status page shows
+the step live while such a caller trains ("Start-up Step").
+
+The modulation is named as libv90modem 0.8.14 names it (`v90m_get_conn`):
+a V.32 modem's call (its rate signal without V.32bis's bits) is V.32, one
+at 16800 or 19200 bit/s V.32terbo, on the status page, in `status.json`,
+the calls and their log ("Modulation chosen", the timeline and "Last on",
+once data mode said which), the system log and the terminal menu. The
+library's own modulation, and the dial-out modem's CONNECT line ("V32"),
+name the whole family as before.
 
 On `/calls` the script (/ui.js) opens the text in a window on the page, with
 Copy and Close (Esc or a click outside close it too). Tab goes round inside
@@ -620,8 +651,14 @@ event.
   `ppp_compression` and `ppp_encryption` (the settings `service` of the port,
   `v92`, `[ppp] compression` and `[ppp] encryption`,
   `true` or `false`), `line`, `modulation` (`none`,
-  `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21` or `v92`),
-  `down_bps`, `up_bps`, `rtd_ms`, `rx_level_dbm0`, `snr_db`, `v42`,
+  `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21`, `v92`, `bell103`,
+  `bell212a`, `x2`, `k56flex`, `v23`, `hst`, `vfc`, `v32terbo` or `v32`:
+  from libv90modem 0.8.14 a V.32 modem's call is `v32` and one at 16800 or
+  19200 `v32terbo`, where both were `v32bis` before),
+  `down_bps`, `up_bps`, `rtd_ms`, `rx_level_dbm0`, `snr_db`, `step` and
+  `step_ms` (while a caller without V.8 trains: the start-up step the modem
+  is on, as `modulation` names it, and when it began, ms after our answer
+  tone; both `null` otherwise), `v42`,
   `compression` (the modem's: V.42bis or V.44 in use), `ppp` (`phase`,
   `peer_name`, `peer_ip`, `local_ip`, and for PPP compression in this call
   `comp_tx` and `comp_rx`: `none`, `deflate`, `mppc` or `mppe` (encryption)

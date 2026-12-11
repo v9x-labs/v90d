@@ -42,9 +42,12 @@ typedef enum {
     ST_MOD_V23,         /* appended: V.23 (1200 / 75) */
     ST_MOD_HST,         /* appended: U.S. Robotics HST */
     ST_MOD_VFC,         /* appended: V.FC (Rockwell's V.Fast Class, experimental) */
-    ST_MOD_V32TERBO     /* appended, offered only: V.32terbo. A call on it is
-                         * ST_MOD_V32BIS (status_mod_name says which) */
+    ST_MOD_V32TERBO,    /* appended: V.32terbo, V.32bis with 16800 and 19200 (offered as
+                         * a modulation of its own; libv90modem 0.8.14 names a call on it) */
+    ST_MOD_V32          /* appended (libv90modem 0.8.14): V.32, a caller whose rate signal
+                         * is V.32's (4800, 9600). Never offered: V.32bis answers it */
 } st_mod_t;
+#define ST_MOD_COUNT (ST_MOD_V32 + 1)
 
 typedef enum {
     ST_V42_OFF = 0,     /* no error control */
@@ -173,8 +176,29 @@ typedef struct {
     /* (libv90modem 0.8.12) V.92's answerer gave PCM upstream up, no rate the
      * caller's Ja enables fitting its design: a retrain to V.90 (decision
      * v92_no_rate). n 0: none this call; at_ms on the timeline's clock */
-    struct { unsigned n; uint32_t at_ms; const char *action; } no_rate;
+    struct {
+        unsigned    n;
+        uint32_t    at_ms;
+        const char *action;
+        /* (libv90modem 0.8.14) the first record's own figures: made in the
+         * call's first start-up, its ms is the call's from its first sample,
+         * the modulation V.92, tx_bps the downstream rate the caller chose
+         * (0 before it), rx_bps 0, snr_db10 the PCM upstream training's;
+         * made later, the data mode's. Before 0.8.14 a start-up's record
+         * had 0, none, 0/0 and no SNR */
+        uint32_t    ms;
+        const char *modulation; /* its modulation named exactly (v90m_conn_name), NULL none */
+        int         tx_bps, rx_bps;
+        int         snr_db10;   /* 0.1 dB; ST_NO_FIGURE not measured */
+    } no_rate;
+    /* (libv90modem 0.8.14, v90m_get_step) answering a caller without V.8:
+     * the start-up step our modem began last (HST, V.22bis, Bell 212A, V.21,
+     * Bell 103, V.23, V.32bis, V.FC; v90m_conn_name) and when, ms after our
+     * answer tone began; and when the tone began, ms into the call by the
+     * modem's clock. name NULL: no step (V.8, calling, or before the first) */
+    struct { const char *name; int ms; int ans_ms; } step;
 } st_neg_t;
+#define ST_NO_FIGURE    (-32768)    /* a figure not measured (libv90modem's V90M_NA) */
 
 typedef struct {
     uint32_t number;        /* set by status_add_call: 1, 2, ... since start-up */
@@ -214,6 +238,12 @@ typedef struct {
     uint32_t  rtd_ms;           /* round-trip delay */
     int32_t   rx_level_x10;     /* receive level, tenths of dBm0 */
     int32_t   snr_x10;          /* receive SNR, tenths of dB */
+    /* (libv90modem 0.8.14) while it trains, answering a caller without V.8:
+     * the start-up step the modem is on (ST_MOD_*: HST, V.22bis, Bell 212A,
+     * V.21, Bell 103, V.23, V.32bis, V.FC) and when it began, ms after our
+     * answer tone began. ST_MOD_NONE: none (V.8, calling, connected, idle) */
+    st_mod_t  step;
+    int32_t   step_ms;
     /* error control */
     st_v42_t  v42;
     int       compression;      /* V.42bis in use */
@@ -273,8 +303,10 @@ void status_model(const char *model);
 #define STATUS_PORTS    3
 #define STATUS_PORT_FXO 3
 int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, size_t cap);
-/* a modulation's name for people (ST_MOD_*), at the rate bps: V.32bis above
- * 14400 is V.32terbo (V.32bis with its two more rates, 16800 and 19200) */
+/* a modulation's name for people (ST_MOD_*), at the rate bps. Calls are
+ * named exactly since libv90modem 0.8.14 (ST_MOD_V32, ST_MOD_V32TERBO); a
+ * V.32bis above 14400 still reads V.32terbo (V.32bis with its two more
+ * rates, 16800 and 19200), whoever named it */
 const char *status_mod_name(int modulation, uint32_t bps);
 /* The BBS page: what to dial for the bulletin boards, and the boards, in
  * pages of STATUS_BBS_PAGE with a search. rows writes the boards that

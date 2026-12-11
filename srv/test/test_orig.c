@@ -62,14 +62,25 @@ static void call(unsigned modes, int want_st, int want_ans, const char *what)
 
 /* terbo = on, the box calling: it offers V.32terbo too. The far end is
  * libv90modem's answerer (public API, V.32bis and terbo, no V.34), back to
- * back; want = the rate both ways */
+ * back; want = the rate both ways. v32: the answerer made a V.32 modem as
+ * its V.32 start-up begins (V.32's rate signals: 4800 and 9600). From
+ * libv90modem 0.8.14 the box names the call as it is (v90m_get_conn):
+ * V.32terbo above 14400, V.32 for a V.32 modem, else V.32bis; the
+ * modem's own modulation stays V.32bis for all three. */
 static v90m_async_t *ta;
 static int  t_get(void *u) { (void)u; return v90m_async_getbit(ta); }
 static void t_put(void *u, int b) { (void)u; v90m_async_putbit(ta, b); }
-static void terbo_call(int terbo, int want)
+static void terbo_call(int terbo, int v32, int want)
 {
-    cfg_t c; v90m_cfg ac; v90m_t *am; int err;
+    cfg_t c; v90m_cfg ac; v90m_t *am; int err, made_v32 = 0;
     int16_t rx = 0, atx = 0; long n, connected_at = -1;
+    st_neg_t g;
+    static status_t st;
+    static char text[8192];
+    const status_t *only[STATUS_PORTS] = { &st, NULL, NULL };
+    st_call_t h;
+    int want_st = v32 ? ST_MOD_V32 : want > 14400 ? ST_MOD_V32TERBO : ST_MOD_V32BIS;
+    const char *want_name = v32 ? "V.32" : want > 14400 ? "V.32terbo" : "V.32bis";
     cfg_default(&c);
     if (terbo) c.opts |= CFG_OPT(CFG_OPT_TERBO);
     memset(&S, 0, sizeof S);
@@ -86,18 +97,55 @@ static void terbo_call(int terbo, int want)
     for (n = 0; n < MS(30000); n++) {
         uint8_t tx = srv_tick_lin(&S, 1, rx);
         int16_t lin = v90m_g711_decode(0, tx);
+        if (v32 && !made_v32 && v90m__answer(am)->phase == ANS_V32) { v32_set_v32(&v90m__answer(am)->u.v32); made_v32 = 1; }
         v90m_process_linear(am, &lin, &atx, 1);
         rx = atx;
         if (connected_at < 0 && S.status.line == ST_LINE_CONNECTED) connected_at = n;
         if (connected_at >= 0 && n > connected_at + MS(500)) break;
     }
-    printf("  terbo = %s, calling a terbo answerer: offered %s, connected at %.2f s, modulation %d, %u / %u bit/s\n",
-           terbo ? "on" : "off", S.dce.cfg.modulations & V90M_MOD_V32TERBO ? "terbo" : "no terbo", connected_at / (double)FS,
-           S.status.modulation, S.status.down_bps, S.status.up_bps);
+    printf("  terbo = %s, calling a %s answerer: offered %s, connected at %.2f s, modulation %d (the modem's %s, named %s), %u / %u bit/s\n",
+           terbo ? "on" : "off", v32 ? "V.32" : "terbo", S.dce.cfg.modulations & V90M_MOD_V32TERBO ? "terbo" : "no terbo",
+           connected_at / (double)FS, S.status.modulation, v90m_conn_name((v90m_conn)S.ds.modulation),
+           v90m_conn_name((v90m_conn)S.ds.conn), S.status.down_bps, S.status.up_bps);
     CHECK_EQ_I((int)(S.dce.cfg.modulations & V90M_MOD_V32TERBO), terbo ? (int)V90M_MOD_V32TERBO : 0);
+    CHECK_EQ_I(made_v32, v32);
     CHECK(connected_at > 0);
-    CHECK_EQ_I(S.status.modulation, ST_MOD_V32BIS);
+    CHECK_EQ_I(S.status.modulation, want_st);
+    CHECK_EQ_I(S.ds.modulation, V90M_CONN_V32BIS);
+    CHECK_EQ_I(S.ds.conn, v32 ? V90M_CONN_V32 : want > 14400 ? V90M_CONN_V32TERBO : V90M_CONN_V32BIS);
     CHECK_EQ_I((int)S.status.down_bps, want); CHECK_EQ_I((int)S.status.up_bps, want);
+    /* the page and status.json, live */
+    CHECK(status_render_json(&S.status, text, sizeof text) > 0);
+    CHECK(strstr(text, v32 ? "\"modulation\":\"v32\"," : want > 14400 ? "\"modulation\":\"v32terbo\"," : "\"modulation\":\"v32bis\",") != NULL);
+    CHECK(strstr(text, "\"step\":null,") != NULL);     /* calling: no step */
+    /* the call's log: chosen, and the timeline, by its name */
+    memset(&h, 0, sizeof h);
+    h.outgoing = 1; h.tel_result = ST_TEL_DIALED; h.modulation = S.status.modulation;
+    h.down_bps = S.status.down_bps; h.up_bps = S.status.up_bps;
+    srv_neg_record(&S.dce, srv_offered_of(S.dce.cfg.modulations), &h.neg);
+    g = h.neg;
+    CHECK(g.modulation && strcmp(g.modulation, want_name) == 0);
+    CHECK(g.step.name == NULL);
+    status_init(&st);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 1, 0, text, sizeof text) > 0);
+    if (v32 && terbo) printf("%s", strstr(text, "Furthest stage") ? strstr(text, "Furthest stage") : text);
+    {
+        char want_line[64];
+        snprintf(want_line, sizeof want_line, "\nModulation chosen: %s\n", want_name);
+        CHECK(strstr(text, want_line) != NULL);
+        snprintf(want_line, sizeof want_line, ", modulation %s, ", want_name);
+        CHECK(strstr(text, want_line) != NULL);
+        /* no line of the timeline calls it V.32bis any more, and none says
+         * it was on V.32bis's start-up */
+        if (strcmp(want_name, "V.32bis")) CHECK(strstr(text, ", modulation V.32bis,") == NULL && strstr(text, " on V.32bis (") == NULL);
+    }
+    CHECK(status_render_calls(only, text, sizeof text) > 0);
+    {
+        char want_row[64];
+        snprintf(want_row, sizeof want_row, "<td>dialed</td><td>%s</td><td>%d</td>", want_name, want);
+        CHECK(strstr(text, want_row) != NULL);
+    }
     v90m_destroy(am); v90m_async_destroy(ta);
 }
 
@@ -146,7 +194,9 @@ int main(void)
     test_orig_masks();
     call(V8_MOD_V22 | V8_MOD_V21, ST_MOD_V22BIS, ANS_MOD_V22BIS, "a V.22bis answerer");
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, ST_MOD_V34, ANS_MOD_V34, "a V.34 answerer");
-    terbo_call(1, 19200);
-    terbo_call(0, 14400);
+    terbo_call(1, 0, 19200);
+    terbo_call(0, 0, 14400);
+    terbo_call(1, 1, 9600);         /* (libv90modem 0.8.14) a V.32 modem: V.32, terbo offered or not */
+    terbo_call(0, 1, 9600);
     T_REPORT("srv_orig");
 }

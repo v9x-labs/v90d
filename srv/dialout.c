@@ -59,7 +59,9 @@ static void logm(dialout_t *d, const char *fmt, ...)
 }
 
 /* AT\V1's CONNECT names, as the common single-line form has them (US
- * Robotics' "CONNECT 49333/ARQ/V90/LAPM/V42BIS"); NULL: none */
+ * Robotics' "CONNECT 49333/ARQ/V90/LAPM/V42BIS"); NULL: none. It names
+ * the V.32 family "V32", V.32 and V.32terbo too (the rate before it tells
+ * them apart), so it takes dce_status_t.modulation, not .conn */
 static const char *conn_name(int m)
 {
     switch (m) {
@@ -207,7 +209,7 @@ static void ati6(dialout_t *d)
     snprintf(b, sizeof b, "Blocks resent %10lu\r\n\r\n", s->lapm_retx); outs(d, b);
     snprintf(b, sizeof b, "Retrains      %10u      Blers            %10lu\r\n", stops, s->lapm_rx_bad); outs(d, b);
     snprintf(b, sizeof b, "Link timeouts %10lu\r\n\r\n", s->lapm_t401_expiries); outs(d, b);
-    snprintf(b, sizeof b, "Modulation      %s\r\n", s->modulation ? v90m_conn_name(s->modulation) : "None"); outs(d, b);
+    snprintf(b, sizeof b, "Modulation      %s\r\n", s->conn ? v90m_conn_name(s->conn) : "None"); outs(d, b);
     snprintf(b, sizeof b, "Protocol        %s\r\n", d->ec_seen ? "LAPM" : "None"); outs(d, b);
     snprintf(b, sizeof b, "Data compression %s\r\n", comp); outs(d, b);
     snprintf(b, sizeof b, "Speed           %d/%d\r\n", s->rx_bitrate, s->bitrate); outs(d, b);
@@ -521,7 +523,7 @@ static void call_block(dialout_t *d)
         d->idle_n = 0;
         result(d, R_CONNECT);
         logm(d, "dial-out: connected, modulation %s, %d / %d bit/s (from / to the far end), SNR %d.%d dB%s",
-             v90m_conn_name(d->ds.modulation), d->ds.rx_bitrate, d->ds.bitrate, d->ds.snr_db10 / 10, d->ds.snr_db10 % 10,
+             v90m_conn_name(d->ds.conn), d->ds.rx_bitrate, d->ds.bitrate, d->ds.snr_db10 / 10, d->ds.snr_db10 % 10,
              d->ds.error_control ? (d->ds.comp_tx || d->ds.comp_rx ? ", V.42 with compression" : ", V.42") : ", no error control");
     }
     if (d->state == DIALOUT_CONNECTING && d->st_n >= d->deadline) {
@@ -556,7 +558,7 @@ static void record(dialout_t *d)
         for (i = 0; d->num[i] && k < STATUS_DIALED_MAX; i++)
             if (d->num[i] > 0x20 && d->num[i] < 0x7f) h->dialed[k++] = d->num[i];
     h->duration_s = d->ds.call_ms / 1000u;
-    h->modulation = up ? srv_mod_of(d->ds.modulation) : ST_MOD_NONE;
+    h->modulation = up ? srv_mod_of(d->ds.conn) : ST_MOD_NONE;
     /* down: what came from the far end, as for the ports' calls */
     h->down_bps = up ? (uint32_t)d->ds.rx_bitrate : 0;
     h->up_bps = up ? (uint32_t)d->ds.bitrate : 0;

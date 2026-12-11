@@ -344,7 +344,7 @@ void dce_note_decision(dce_t *d, const v90m_decision *r)
      * record's own ms counts from data mode, still to come) */
     if (r->rule == V90M_RULE_V92_NO_RATE && !r->shadow && !d->no_rate_n++) {
         d->no_rate_ms = d->call_ms;
-        d->no_rate_action = (int)r->action;
+        d->no_rate_rec = *r;
     }
     if (d->dec_n == DCE_DEC_RING) {
         d->dec_head = (d->dec_head + 1) % DCE_DEC_RING; d->dec_n--; d->dec_lost++;
@@ -605,6 +605,27 @@ static void ms_step(dce_t *d, int retraining)
  * names the one before) */
 static int moving_mod(const dce_t *d, const v90m_state *ms) { return d->moving && ms->modulation != V90M_CONN_NONE; }
 
+/* d->modulation named exactly (libv90modem 0.8.14, v90m_get_conn): the
+ * V.32 family's V.32 and V.32terbo; any other modulation as it is */
+static int conn_of(const dce_t *d)
+{
+    int c = (int)v90m_get_conn(d->modem);
+    return d->modulation == V90M_CONN_V32BIS && (c == V90M_CONN_V32 || c == V90M_CONN_V32TERBO) ? c : d->modulation;
+}
+
+/* A name of the negotiation log (v90m_conn_name), V.32bis named exactly
+ * as the call's first data mode was (d->conn_start): the diagnosis and the
+ * start-up name the whole V.32 family V.32bis, and whether the far end is
+ * a V.32 modem, or the rate a V.32terbo one, is known only once it is
+ * agreed. Before data mode, or for any other name, as it is. */
+static const char *neg_name(const dce_t *d, const char *name)
+{
+    if ((d->conn_start == V90M_CONN_V32 || d->conn_start == V90M_CONN_V32TERBO)
+        && name && !strcmp(name, v90m_conn_name(V90M_CONN_V32BIS)))
+        return v90m_conn_name((v90m_conn)d->conn_start);
+    return name;
+}
+
 /* a line of the negotiation log, after the sample at which the modem said
  * that something of it changed (it says nothing more once data mode was
  * reached: the stops after it are logged apart) */
@@ -639,6 +660,7 @@ void dce_get_neg(const dce_t *d, dce_neg_t *n)
     v90m_state ms;
     v90m_negotiation o;
     v90m_qc qc;
+    unsigned i;
     *n = d->neg;
     v90m_get_diag(d->modem, &g);
     v90m_get_state(d->modem, &ms);
@@ -655,6 +677,13 @@ void dce_get_neg(const dce_t *d, dce_neg_t *n)
     n->far_menu = o.far_menu;
     n->cm_modes = o.cm_modes; n->cm_pcm = o.cm_pcm;
     n->jm_modes = o.jm_modes; n->jm_pcm = o.jm_pcm;
+    /* (0.8.14) V.32 and V.32terbo by their names, once data mode said which */
+    n->selected = neg_name(d, n->selected);
+    n->trying = neg_name(d, n->trying);
+    for (i = 0; i < n->n_events && i < DCE_NEG_EVENTS; i++) {
+        n->events[i].selected = neg_name(d, n->events[i].selected);
+        n->events[i].trying = neg_name(d, n->events[i].trying);
+    }
 }
 
 /* after every modem sample; returns 1 while the call is alive */
@@ -716,12 +745,14 @@ static int after_sample(dce_t *d)
          * caller chose the other upstream (V.92 PCM or V.90's V.34, 9.3);
          * HST: a channel reversal or a back channel's new rate */
         if (moving_mod(d, &ms)) d->modulation = (int)ms.modulation;
+        d->conn = conn_of(d);       /* V.32terbo renegotiated to 14400 is V.32bis */
         d->bitrate = ms.tx_bps;
         d->rx_bitrate = ms.rx_bps;
         if (d->v42_on && ms.tx_bps > 0 && ms.rx_bps > 0) v90m_ec_set_rates(d->v42, ms.tx_bps, ms.rx_bps);
     }
     if (d->state == DCE_TRAINING && ms.connected) {
         d->modulation = (int)ms.modulation;
+        d->conn = d->conn_start = conn_of(d);
         d->bitrate = ms.tx_bps;
         d->rx_bitrate = ms.rx_bps;
         d->connect_ms = d->call_ms;
@@ -823,6 +854,7 @@ void dce_get_status(const dce_t *d, dce_status_t *st)
         st->snr_db10 = st->rtd = -1;
     }
     st->modulation = d->modulation;
+    st->conn = d->conn;
     st->bitrate = d->bitrate;
     st->rx_bitrate = d->rx_bitrate;
     st->connect_ms = d->connect_ms;

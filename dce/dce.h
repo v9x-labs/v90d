@@ -152,7 +152,12 @@ typedef struct {
     int modem_connected;       /* carrier up, data mode */
     int used_v8;
     int modulation;            /* V90M_CONN_* (kept after the call ends; V.92 and V.90 can
-                                  follow each other across a retrain) */
+                                  follow each other across a retrain). The V.32 family is
+                                  V90M_CONN_V32BIS here, whichever of the three */
+    int conn;                  /* (libv90modem 0.8.14) the same named exactly, as
+                                  v90m_get_conn names it: V90M_CONN_V32 for a V.32 modem,
+                                  V90M_CONN_V32TERBO at 16800 or 19200, else modulation.
+                                  For what people read: the pages, the logs, the menu */
     /* line rates, bit/s (kept after the call ends). They differ on a V.90
      * call (for example 50666 and 28800) and are equal otherwise. */
     int snr_db10;              /* receiver's signal to error ratio, 0.1 dB; -1 = not known */
@@ -257,6 +262,9 @@ typedef struct dce {
     int         linger_bits;   /* line bits still to send in the linger step */
     uint32_t    call_ms, online_ms, connect_ms;
     int         modulation;
+    int         conn;          /* modulation named exactly (dce_status_t.conn) */
+    int         conn_start;    /* conn at the call's first data mode, for the negotiation
+                                  log (dce_get_neg); V90M_CONN_NONE before it */
     int         bitrate, rx_bitrate;   /* transmit, receive */
     dce_neg_t   neg;           /* the events only: the rest is read when asked */
     int         neg_changed;   /* V90M_EV_NEGOTIATION since the last line */
@@ -270,7 +278,9 @@ typedef struct dce {
      * which the owner empties into its own log as they come. */
     unsigned    no_rate_n;     /* such decisions this call; 0 none */
     uint32_t    no_rate_ms;    /* call_ms when the first was taken from the modem */
-    int         no_rate_action;    /* its v90m_action (V90M_ACT_RETRAIN) */
+    v90m_decision no_rate_rec; /* the first as the modem gave it: its action (V90M_ACT_RETRAIN);
+                                  from libv90modem 0.8.14 one made in the call's first
+                                  start-up has its own time, V.92, the rates and the SNR */
     uint32_t    peer_ip;
     uint32_t    ip_ms;         /* call_ms when PPP's IP was first seen up; 0 = not yet */
     unsigned    stops;         /* stops finished in this call */

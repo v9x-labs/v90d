@@ -147,6 +147,13 @@
  *                             LC alone (42666 bit/s at most), as up to
  *                             libv90modem 0.8.11. Off: up to 2 LC where the
  *                             caller's Ja enables no rate LC carries.
+ *   v23_early [off]           V.23 answering a caller without V.8: tried 8 s
+ *                             into V.22bis's wait (13 s after our answer
+ *                             tone began), not last at about 33 s; with
+ *                             v21 offered a 3 s trial there, then V.21 as
+ *                             before, 3 s later, and V.23 still last. Not
+ *                             with v23_half or v23_caller_fwd, nor with
+ *                             bell103 on and v21 off: V.23 stays last.
  *   rings = 1                rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -320,6 +327,8 @@ enum {
                                off = V90M_OPT_NO_VFC_WEBTV_T1) */
     CFG_OPT_V92_UP_LC,      /* v92_up_lc: V.92 answering, the PCM upstream design on LC alone, as
                                up to libv90modem 0.8.11 (V90M_OPT_V92_UP_LC) */
+    CFG_OPT_V23_EARLY,      /* v23_early: answering a caller without V.8, V.23 tried 8 s into
+                               V.22bis's wait, not last (V90M_OPT_V23_EARLY, libv90modem 0.8.14) */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
