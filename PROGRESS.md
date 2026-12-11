@@ -4245,7 +4245,7 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   escape, a few times in one call: the call log's stop lines and
   "Retrains", and the fourth in a row ending "retrain failed".
 
-## libv90modem 0.8.16: a V.FC caller's clock in the call's log
+## 0.18.3: libv90modem 0.8.16, a V.FC caller's clock in the call's log
 
 - **libv90modem 0.8.16 pinned** (tag v0.8.16, c5d2bf80; `fw/setup.sh`).
   Two changes, neither with a new option. V.34 B1, either role: a B1 the
