@@ -744,6 +744,18 @@ static void test_modem_switches(void)
     CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_V92_UP_LC)));
     CHECK_EQ_I(apply(&c, "v92_up_lc=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_V92_UP_LC));
+    /* (libv90modem 0.8.14) V.23 tried early: off by default, on from the
+     * page, in the HST and V.23 section after the V.23 direction */
+    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_V23_EARLY)));
+    CHECK(has(html, "<th>V.23: try early (8 s into the V.22bis wait)</th>") && has(html, "name=\"v23_early\""));
+    CHECK(strstr(html, "name=\"v23_caller_fwd\"") < strstr(html, "name=\"v23_early\"")
+          && strstr(html, "name=\"v23_early\"") < strstr(html, "<section><h2>V.FC</h2>"));
+    CHECK(has(html, "Off: V.23 last, some 33 s after our answer tone"));
+    CHECK(has(html, "trying it early connects it at about 14 s"));
+    CHECK_EQ_I(apply(&c, "v23_early=on", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_V23_EARLY));
+    CHECK_EQ_I(apply(&c, "v23_early=off", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS);
     CHECK_EQ_I(apply(&c, "x2_retrain=on&x2_alaw=on&x2_up31200=on&k56_v1=on&k56_real=on&k56_alaw=on"
                          "&v23_half=on&v23_caller_fwd=on&hst_adapt=on&hst_full_level=on&hst_fwd_full=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_X2_RETRAIN) | CFG_OPT(CFG_OPT_X2_ALAW) | CFG_OPT(CFG_OPT_X2_UP31200)
@@ -760,7 +772,7 @@ static void test_modem_switches(void)
     CHECK_EQ_I(out.opts, c.opts);
     CHECK_EQ_I(out.port2.opts, c.port2.opts | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_VFC));
     /* the Modem page posted untouched gives the config back, switches and all */
-    c.opts = CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_V23_HALF);
+    c.opts = CFG_OPT(CFG_OPT_TERBO) | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_V23_HALF) | CFG_OPT(CFG_OPT_V23_EARLY);
     CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
     submit(html, body, sizeof body);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);

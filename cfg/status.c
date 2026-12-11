@@ -16,9 +16,9 @@ char page_mark[9];          /* page.h; httpd_init */
 
 /* names: machine form for JSON, display form for HTML */
 static const char *const line_names[]  = { "idle", "ringing", "negotiating", "connected", "hanging up" };
-static const char *const mod_json[]    = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a", "x2", "k56flex", "v23", "hst", "vfc", "v32terbo" };
-static const char *const mod_html[]    = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
-typedef char mod_names_whole[COUNT(mod_json) == ST_MOD_V32TERBO + 1 && COUNT(mod_html) == ST_MOD_V32TERBO + 1 ? 1 : -1];
+static const char *const mod_json[]    = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a", "x2", "k56flex", "v23", "hst", "vfc", "v32terbo", "v32" };
+static const char *const mod_html[]    = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo", "V.32" };
+typedef char mod_names_whole[COUNT(mod_json) == ST_MOD_COUNT && COUNT(mod_html) == ST_MOD_COUNT ? 1 : -1];
 static const char *const v42_json[]    = { "off", "detect", "lapm", "async" };
 static const char *const v42_html[]    = { "off", "detecting", "LAPM", "async fallback" };
 static const char *const ppp_names[]   = { "dead", "establish", "authenticate", "network",
@@ -188,6 +188,12 @@ int status_render_json(const status_t *s, char *buf, size_t cap)
     j_num(&b, "rtd_ms", s->rtd_ms, ",");
     j_key(&b, "rx_level_dbm0"); sb_fix1(&b, s->rx_level_x10); sb_putc(&b, ',');
     j_key(&b, "snr_db"); sb_fix1(&b, s->snr_x10); sb_putc(&b, ',');
+    /* (libv90modem 0.8.14) the start-up step while a caller without V.8 trains */
+    j_key(&b, "step");
+    if (s->step) {
+        sb_putc(&b, '"'); sb_puts(&b, name_of(mod_json, COUNT(mod_json), (long)s->step));
+        sb_puts(&b, "\",\"step_ms\":"); sb_i32(&b, s->step_ms); sb_putc(&b, ',');
+    } else sb_puts(&b, "null,\"step_ms\":null,");
     j_str(&b, "v42", name_of(v42_json, COUNT(v42_json), (long)s->v42), ",");
     j_key(&b, "compression"); sb_puts(&b, s->compression ? "true," : "false,");
 
@@ -694,7 +700,25 @@ static void no_rate_text(sbuf_t *b, const st_neg_t *g)
     sb_puts(b, "  decision v92_no_rate, "); sb_puts(b, known(g->no_rate.action));
     sb_puts(b, ": no V.92 upload rate the caller allows fits our design; V.90 from here");
     if (g->no_rate.n > 1) { sb_puts(b, " ("); sb_u64(b, g->no_rate.n); sb_puts(b, " times)"); }
+    /* (0.8.14) the (first) record's own: its ms, modulation, rates and SNR */
+    sb_puts(b, "; record: "); sb_u64(b, g->no_rate.ms); sb_puts(b, " ms, ");
+    sb_puts(b, g->no_rate.modulation ? g->no_rate.modulation : "none");
+    sb_puts(b, ", down "); sb_i32(b, g->no_rate.tx_bps);
+    sb_puts(b, ", up "); sb_i32(b, g->no_rate.rx_bps);
+    sb_puts(b, " bit/s, SNR ");
+    if (g->no_rate.snr_db10 != ST_NO_FIGURE) { sb_fix1(b, g->no_rate.snr_db10); sb_puts(b, " dB"); } else sb_puts(b, "none");
     sb_putc(b, '\n');
+}
+
+/* (0.8.14) answering a caller without V.8: the start-up step begun last */
+static void step_log_text(sbuf_t *b, const st_neg_t *g)
+{
+    sb_puts(b, "\nLast step without V.8: ");
+    if (!g->step.name) { sb_puts(b, "none"); return; }
+    sb_puts(b, g->step.name); sb_puts(b, ", ");
+    sb_i32(b, g->step.ms); sb_puts(b, g->step.ms >= 65535 ? " ms or more" : " ms");
+    sb_puts(b, " after our answer tone");
+    if (g->step.ans_ms >= 0) { sb_puts(b, " (which began "); sb_i32(b, g->step.ans_ms); sb_puts(b, " ms into the call)"); }
 }
 
 static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
@@ -737,6 +761,7 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
         sb_puts(b, known(g->trying)); sb_puts(b, " (");
         sb_puts(b, (c->outgoing ? basis_text_out : basis_text)[g->basis]); sb_putc(b, ')');
     } else sb_puts(b, "nothing");
+    if (!c->outgoing) step_log_text(b, g);
     sb_puts(b, "\nData mode reached: "); sb_puts(b, g->data_reached ? "yes" : "no");
     sb_puts(b, "\nModem error: "); sb_puts(b, known(g->error));
     sb_puts(b, c->outgoing ? "\n\nTimeline (seconds after the modem started, once dialed, up to data mode)\n"
@@ -789,6 +814,14 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
     j_str(b, "basis", name_of(basis_json, COUNT(basis_json), (long)g->basis), ",");
     j_key(b, "data_reached"); sb_puts(b, g->data_reached ? "true," : "false,");
     j_str(b, "error", known(g->error), ",");
+    /* (0.8.14) the step begun last answering a caller without V.8; null none */
+    j_key(b, "step");
+    if (g->step.name) {
+        sb_putc(b, '{');
+        j_str(b, "name", g->step.name, ",");
+        j_int_or_null(b, "step_ms", g->step.ms, -1, ",");
+        j_int_or_null(b, "ans_ms", g->step.ans_ms, -1, "},");
+    } else sb_puts(b, "null,");
     vfc_json(b, &g->vfc);
     j_num(b, "events_dropped", g->dropped, ",");
     j_key(b, "events"); sb_putc(b, '[');
@@ -810,7 +843,15 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
         j_num(b, "at_ms", g->no_rate.at_ms, ",");
         j_str(b, "rule", "v92_no_rate", ",");
         j_str(b, "action", known(g->no_rate.action), ",");
-        j_num(b, "count", g->no_rate.n, "}");
+        j_num(b, "count", g->no_rate.n, ",");
+        /* (0.8.14) the first record's own figures */
+        j_num(b, "ms", g->no_rate.ms, ",");
+        j_key(b, "modulation");
+        if (g->no_rate.modulation) { sb_putc(b, '"'); sb_puts(b, g->no_rate.modulation); sb_puts(b, "\","); }
+        else sb_puts(b, "null,");
+        j_key(b, "tx_bps"); sb_i32(b, g->no_rate.tx_bps); sb_putc(b, ',');
+        j_key(b, "rx_bps"); sb_i32(b, g->no_rate.rx_bps); sb_putc(b, ',');
+        j_int_or_null(b, "snr_db10", g->no_rate.snr_db10, ST_NO_FIGURE, "}");
     }
     sb_puts(b, "]}\n");
 }
@@ -845,6 +886,15 @@ int status_render_ports(const status_t *const ports[2], int sel, char *buf, size
     return render(ports[sel], ports, sel, buf, cap);
 }
 
+/* (libv90modem 0.8.14) the start-up step a caller without V.8 is on, and
+ * since when: "V.21, 13.0 s after our answer tone" */
+static void step_text(sbuf_t *b, const status_t *s)
+{
+    sb_puts(b, name_of(mod_html, COUNT(mod_html), (long)s->step));
+    sb_puts(b, ", "); put_seconds(b, s->step_ms < 0 ? 0u : (uint32_t)s->step_ms);
+    sb_puts(b, " s after our answer tone");
+}
+
 /* a line in a box of its own, as a router shows a port: its state in the
  * title bar, then the call on it, or the last one */
 static void line_box(sbuf_t *b, const status_t *s, const char *title)
@@ -858,6 +908,7 @@ static void line_box(sbuf_t *b, const status_t *s, const char *title)
     sb_puts(b, ">"); sb_puts(b, title); sb_puts(b, "<span class=\"b s"); sb_u64(b, l); sb_puts(b, "\">");
     sb_puts(b, state[l]); sb_puts(b, "</span></h2>\n<table>\n");
     h_str(b, "Service", s->service >= 1 && s->service <= 4 ? svc[s->service] : svc[0]);
+    if (!s->modulation && s->step) { h_open(b, "Start-up Step"); step_text(b, s); h_close(b); }
     if (s->modulation) {
         h_str(b, "Modulation", name_of(mod_html, COUNT(mod_html), (long)s->modulation));
         h_open(b, "Rx / Tx Rate"); sb_u64(b, s->down_bps); sb_puts(b, " / "); sb_u64(b, s->up_bps);
@@ -1001,6 +1052,9 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
     sb_puts(&b, "<section><h2>Line</h2>\n<table>\n");
     h_str(&b, "State", name_of(line_names, COUNT(line_names), (long)s->line));
     h_str(&b, "Modulation", name_of(mod_html, COUNT(mod_html), (long)s->modulation));
+    h_open(&b, "Start-up step");
+    if (s->step) step_text(&b, s); else sb_puts(&b, "none");
+    h_close(&b);
     h_num(&b, "Downstream", s->down_bps, " bit/s");
     h_num(&b, "Upstream", s->up_bps, " bit/s");
     h_num(&b, "Round-trip delay", s->rtd_ms, " ms");

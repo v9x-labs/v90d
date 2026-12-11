@@ -286,6 +286,8 @@ static const opt_row_t opt_hst[] = {
                                               "On: 1200 both ways, one at a time" } },
     { CFG_OPT_V23_CALLER_FWD, "V.23 direction", { "Off: the box sends the 1200 (Minitel, Prestel)",
                                                   "On: the caller sends the 1200" } },
+    { CFG_OPT_V23_EARLY, "V.23: try early (8 s into the V.22bis wait)", { "Off: V.23 last, some 33 s after our answer tone",
+                                                                          "On: V.23 13 s after our answer tone (with V.21 on, a 3 s trial there)" } },
 };
 static const opt_row_t opt_vfc[] = {
     { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits) and our answer on the old, later timing",
@@ -589,7 +591,11 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 "<p>These act only on a port that offers HST or V.23. HST is sent 6 dB under the"
                 " transmit level and forward at 9600 at most unless turned up here: a USR Courier on the"
                 " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
-                " agree its direction: both ends must be set the same.</p></section>\n");
+                " agree its direction: both ends must be set the same. A V.23 terminal that calls without"
+                " V.8 waits some 33 s for its connection, through every other start-up; trying it early"
+                " connects it at about 14 s, and with V.21 on a V.21 caller loses only 3 s (one that answers"
+                " our 1300 Hz with its 980 Hz, none). Half duplex, the caller's direction, and Bell 103"
+                " without V.21 keep V.23 last.</p></section>\n");
     opt_section(&b, c, "V.FC", opt_vfc, (int)(sizeof opt_vfc / sizeof opt_vfc[0]),
                 "<p>This acts only on a port with V.FC on, when it answers. On by default. Our answer to"
                 " every caller's 800 Hz is timed to its phase reversal, to the sample, as a Courier answers"

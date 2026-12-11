@@ -106,6 +106,7 @@ static void load_poll(void)
 
 /* ---- what the menu shows of the box ----------------------------------- */
 
+/* m: dce_status_t.conn, the modulation named exactly (libv90modem 0.8.14) */
 static const char *mod_name(int m, int dotted)
 {
     switch (m) {
@@ -115,6 +116,8 @@ static const char *mod_name(int m, int dotted)
     case V90M_CONN_K56FLEX: return "K56flex";
     case V90M_CONN_V34: return dotted ? "V.34" : "V34";
     case V90M_CONN_V32BIS: return dotted ? "V.32bis" : "V32B";
+    case V90M_CONN_V32: return dotted ? "V.32" : "V32";
+    case V90M_CONN_V32TERBO: return dotted ? "V.32terbo" : "V32T";
     case V90M_CONN_V22BIS: return dotted ? "V.22bis" : "V22B";
     case V90M_CONN_V22: return dotted ? "V.22" : "V22";
     case V90M_CONN_BELL212A: return dotted ? "Bell 212A" : "B212";
@@ -167,7 +170,7 @@ static int tonight(void *ctx, int i, char label[20], char value[16], int *colour
     char v[48];
     switch (i) {
     case 0: fit(label, 20, "Lines busy");   snprintf(v, sizeof v, "%d of %d", busy_lines(), n_ports); *colour = TS_LG; break;
-    case 1: fit(label, 20, "This call");    snprintf(v, sizeof v, "%s %d", mod_name(d->modulation, 1), d->bitrate); *colour = TS_YL; break;
+    case 1: fit(label, 20, "This call");    snprintf(v, sizeof v, "%s %d", mod_name(d->conn, 1), d->bitrate); *colour = TS_YL; break;
     case 2: fit(label, 20, "BBS boards");
         if (dir.n >= 1000) snprintf(v, sizeof v, "%d,%03d", dir.n / 1000, dir.n % 1000); else snprintf(v, sizeof v, "%d", dir.n);
         *colour = TS_WH; break;
@@ -187,7 +190,10 @@ static int who(void *ctx, int i, tmenu_who *r)
         snprintf(r->node, sizeof r->node, "%d", p + 1);
         snprintf(r->who, sizeof r->who, "Line %d", p + 1);
         snprintf(r->where, sizeof r->where, "%s", termsvc_where(p));
-        snprintf(r->speed, sizeof r->speed, "%s %d", mod_name(S[p].ds.modulation, 1), S[p].ds.bitrate);
+        /* the column is narrow: the short name where the long one would be cut
+         * ("V32T 19200" for "V.32terbo 19200") */
+        if (snprintf(r->speed, sizeof r->speed, "%s %d", mod_name(S[p].ds.conn, 1), S[p].ds.bitrate) >= (int)sizeof r->speed)
+            snprintf(r->speed, sizeof r->speed, "%s %d", mod_name(S[p].ds.conn, 0), S[p].ds.bitrate);
         r->minutes = (int)(S[p].call_s / 60u);
         r->you = p == k;
         return 1;
@@ -203,12 +209,12 @@ static void start(int k, uint32_t now, int op)
     char a[16];
     memset(&c, 0, sizeof c);
     snprintf(t->dialed, sizeof t->dialed, "%s", srv_dialed(&S[k]));
-    snprintf(t->connect, sizeof t->connect, "CONNECT %d/%s%s%s", d->bitrate, mod_name(d->modulation, 0),
+    snprintf(t->connect, sizeof t->connect, "CONNECT %d/%s%s%s", d->bitrate, mod_name(d->conn, 0),
              d->error_control ? "/LAPM" : "", d->comp_alg == V90M_EC_COMP_V44 ? "/V44" : d->comp_alg ? "/V42BIS" : "");
     snprintf(t->node, sizeof t->node, "Line %d", k + 1);
     if (d->rx_bitrate && d->rx_bitrate != d->bitrate)
-        snprintf(t->speed, sizeof t->speed, "%s %d/%d", mod_name(d->modulation, 1), d->bitrate, d->rx_bitrate);
-    else snprintf(t->speed, sizeof t->speed, "%s %d", mod_name(d->modulation, 1), d->bitrate);
+        snprintf(t->speed, sizeof t->speed, "%s %d/%d", mod_name(d->conn, 1), d->bitrate, d->rx_bitrate);
+    else snprintf(t->speed, sizeof t->speed, "%s %d", mod_name(d->conn, 1), d->bitrate);
     snprintf(t->user, sizeof t->user, "Line %d", k + 1);
     snprintf(t->hello, sizeof t->hello, "Hello. You are on line %d of %d of this box.", k + 1, n_ports);
     snprintf(t->addr, sizeof t->addr, "%s", ip_str(S[k].cfg.ppp_peer, a));

@@ -34,7 +34,15 @@ static void to_host(void *ctx, const uint8_t *o, size_t n)
 }
 static void logline(void *ctx, const char *m) { (void)ctx; printf("    log: %s\n", m); }
 static int16_t clip(double x) { long q = lrint(x); return (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q); }
-static double peer(void *u, double rx) { (void)u; return answer_tick(&A, clip(rx)); }
+/* (libv90modem 0.8.14) 1: the far end is a V.32 modem, made one as its V.32
+ * start-up begins */
+static int far_v32;
+static double peer(void *u, double rx)
+{
+    (void)u;
+    if (far_v32 && A.phase == ANS_V32) { v32_set_v32(&A.u.v32); far_v32 = 0; }
+    return answer_tick(&A, clip(rx));
+}
 /* the band of 62.5 Hz with the highest level in slice i of s */
 static int loudest(const v90m_spec_t *s, unsigned i)
 {
@@ -274,6 +282,35 @@ static void test_far_hangs_up_and_dtr(void)
     CHECK_EQ_I(D.dtr_mode, 0);
 }
 
+/* (libv90modem 0.8.14) a V.32 modem answers: the box's modem says V.32bis
+ * all along, the call is named V.32 (v90m_get_conn) in ATI6 and its line
+ * of history; CONNECT keeps the family's "V32" */
+static void test_v32_answerer(void)
+{
+    char digits[32];
+    printf("  a V.32 answerer:\n");
+    setup();
+    far_v32 = 1;
+    call(V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, "5", digits);
+    CHECK_EQ_I(far_v32, 0);
+    CHECK_EQ_I(D.state, DIALOUT_ONLINE);
+    printf("    the host saw: %s\n", host);
+    CHECK(strstr(host, "/V32") != NULL && strstr(host, "/V.32") == NULL);
+    CHECK_EQ_I(D.ds.modulation, V90M_CONN_V32BIS);
+    CHECK_EQ_I(D.ds.conn, V90M_CONN_V32);
+    CHECK_EQ_I((int)D.ds.bitrate, 9600);
+    host_n = 0; host[0] = 0;
+    dialout_dtr(&D, 0);
+    run(MS(6000), 0);
+    CHECK_EQ_I(D.state, DIALOUT_IDLE);
+    say("ATI6\r");
+    printf("    ATI6 after it:%s", host);
+    CHECK(strstr(host, "Modulation      V.32\r\n") != NULL);
+    CHECK_EQ_I((int)D.calls_ended, 1);
+    CHECK_EQ_I(D.call.modulation, ST_MOD_V32);
+    CHECK(D.call.neg.modulation && strcmp(D.call.neg.modulation, "V.32") == 0);
+}
+
 static void test_failures(void)
 {
     long n;
@@ -410,5 +447,6 @@ int main(void)
     test_failures();
     test_connect_and_data();
     test_far_hangs_up_and_dtr();
+    test_v32_answerer();
     T_REPORT("dialout");
 }

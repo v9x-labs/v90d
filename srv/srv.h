@@ -285,7 +285,8 @@ uint32_t srv_lib_options(const cfg_t *c);
 
 /* For a call's line of history (also the dial-out modem's, dialout.h):
  * the library's modulation bits (V90M_MOD_*) as st_neg_t.offered; a
- * connection (V90M_CONN_*) as the status page's; how the modem's side of
+ * connection (V90M_CONN_*, V.32 and V.32terbo of v90m_get_conn too) as
+ * the status page's; how the modem's side of
  * the call ended (DCE_END_*, as the call ended); and the negotiation log
  * of the call d, offered being what its modem offered. */
 uint32_t srv_offered_of(unsigned modulations);
@@ -296,5 +297,11 @@ void     srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h);
  * (v90m_get_vfc_start), at the end of the call: valid 0 for any other
  * call. srv_neg_record does it too. */
 void     srv_vfc_record(const dce_t *d, st_vfc_start_t *o);
+/* (libv90modem 0.8.14) h's decision v92_no_rate (when on the timeline,
+ * and the first record's own time, modulation, rates and SNR) and the
+ * answerer's last start-up step for a caller without V.8
+ * (v90m_get_step), each from call d; srv_neg_record does both too. */
+void     srv_no_rate_record(const dce_t *d, st_neg_t *h);
+void     srv_step_record(const dce_t *d, st_neg_t *h);
 
 #endif

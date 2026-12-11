@@ -48,6 +48,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -393,8 +394,8 @@ static int on_save(void *ctx, const cfg_t *n)
 }
 
 static const char *const tel_name[] = { "answered", "busy", "wrong number", "abandoned", "line dropped", "session limit", "idle timeout", "dialed" };
-static const char *const mod_name[] = { "no carrier", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
-typedef char mod_names_whole[sizeof mod_name / sizeof mod_name[0] == ST_MOD_V32TERBO + 1 ? 1 : -1];
+static const char *const mod_name[] = { "no carrier", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo", "V.32" };
+typedef char mod_names_whole[sizeof mod_name / sizeof mod_name[0] == ST_MOD_COUNT ? 1 : -1];
 
 /* each PPP control packet of a call, at debug level (set the log level to
  * debug to see a call's LCP, authentication, IPCP and CCP exchange) */
@@ -502,11 +503,13 @@ static void log_stops(int port)
     /* who began it, as libv90modem tells (v90m_get_restarts) */
     whose = srv_retrain_whose(k.cause);
     /* V.32terbo is V.32bis with two more rates: named on either side of a
-     * stop that has one of them (other stops read as they always did) */
+     * stop that has one of them; a V.32 modem's stops (libv90modem 0.8.14,
+     * dce_status_t.conn) say V.32 (other stops read as they always did) */
     dce_get_status(&S[port].dce, &ds);
-    if (ds.modulation == V90M_CONN_V32BIS && (k.tx_before > 14400 || k.tx_after > 14400)) {
-        mb = k.tx_before > 14400 ? "V.32terbo " : "V.32bis ";
-        ma = k.tx_after > 14400 ? "V.32terbo " : "V.32bis ";
+    if (ds.modulation == V90M_CONN_V32BIS && (ds.conn == V90M_CONN_V32 || k.tx_before > 14400 || k.tx_after > 14400)) {
+        const char *fam = ds.conn == V90M_CONN_V32 ? "V.32 " : "V.32bis ";
+        mb = k.tx_before > 14400 ? "V.32terbo " : fam;
+        ma = k.tx_after > 14400 ? "V.32terbo " : fam;
     }
     logf_(CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %s%d/%d -> %s%d/%d bit/s",
           who, (unsigned long)k.dur_ms / 1000, (unsigned long)k.dur_ms % 1000 / 10, since,
@@ -537,13 +540,15 @@ static void log_decisions(int port)
     }
     while (dce_take_decision(d, &r)) {
         char to[32] = "";
+        /* (0.8.14) the modulation named exactly, if the library filled it */
+        v90m_conn m = r.size >= offsetof(v90m_decision, conn) + sizeof r.conn ? r.conn : r.modulation;
         if (r.rx_bps_to) snprintf(to, sizeof to, ", rx to %d", r.rx_bps_to);
         logf_(r.shadow ? CFG_LOG_DEBUG : CFG_LOG_INFO,
               "%s  decision %lu%s at %lu.%03lu s: %s -> %s, %s %d/%d bit/s%s, "
               "snr %s avg %s margin %s step %s level %s dB, evid 0x%04x, echo_move %d",
               who, (unsigned long)r.seq, r.shadow ? " (shadow)" : "",
               (unsigned long)r.ms / 1000, (unsigned long)r.ms % 1000,
-              v90m_rule_name(r.rule), v90m_action_name(r.action), v90m_conn_name(r.modulation),
+              v90m_rule_name(r.rule), v90m_action_name(r.action), v90m_conn_name(m),
               r.tx_bps, r.rx_bps, to,
               db10(snr, sizeof snr, r.snr_db10), db10(avg, sizeof avg, r.avg_db10),
               db10(mg, sizeof mg, r.margin_db10), db10(st, sizeof st, r.step_db10),

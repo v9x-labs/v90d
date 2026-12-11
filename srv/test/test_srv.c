@@ -609,11 +609,22 @@ static void test_v92_no_rate(void)
         CHECK(h.neg.no_rate.action && strcmp(h.neg.no_rate.action, "retrain") == 0);
         CHECK(h.neg.no_rate.at_ms > 1000 && h.neg.n_events > 0
               && h.neg.no_rate.at_ms < h.neg.events[h.neg.n_events - 1].at_ms);   /* before data mode */
+        /* (libv90modem 0.8.14) made in the first start-up, the record has its
+         * own: the call's time (the modem's clock, within a block of ours),
+         * V.92, the downstream the caller's CPu chose, no upstream, and the
+         * PCM upstream training's SNR */
+        printf("    its record: %u ms, %s, down %d, up %d bit/s, SNR %d.%d dB\n", (unsigned)h.neg.no_rate.ms,
+               h.neg.no_rate.modulation ? h.neg.no_rate.modulation : "none", h.neg.no_rate.tx_bps,
+               h.neg.no_rate.rx_bps, h.neg.no_rate.snr_db10 / 10, h.neg.no_rate.snr_db10 % 10);
+        CHECK(h.neg.no_rate.ms + 50 >= h.neg.no_rate.at_ms && h.neg.no_rate.ms <= h.neg.no_rate.at_ms + 50);
+        CHECK(h.neg.no_rate.modulation && strcmp(h.neg.no_rate.modulation, "V.92") == 0);
+        CHECK(h.neg.no_rate.tx_bps >= 0 && h.neg.no_rate.tx_bps <= 56000 && h.neg.no_rate.rx_bps == 0);
+        CHECK(h.neg.no_rate.snr_db10 != ST_NO_FIGURE && h.neg.no_rate.snr_db10 > 0 && h.neg.no_rate.snr_db10 <= 600);
         status_add_call(&st, &h);
         CHECK(status_render_call_log(only, 1, st.n_calls, 0, text, sizeof text) > 0);
         at = strstr(text, "  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
-                          " V.90 from here\n");
-        CHECK(at != NULL);
+                          " V.90 from here; record: ");
+        CHECK(at != NULL && strstr(at, " ms, V.92, down ") && strstr(at, ", up 0 bit/s, SNR ") && strstr(at, " dB\n"));
         if (at) {       /* in the timeline, with V.90's start-up after it */
             char *line = at;
             while (line > text && line[-1] != '\n') line--;
@@ -622,7 +633,10 @@ static void test_v92_no_rate(void)
         }
         CHECK(status_render_call_log(only, 1, st.n_calls, 1, json, sizeof json) > 0);
         CHECK(strstr(json, "\"decisions\":[{\"at_ms\":") != NULL
-              && strstr(json, ",\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1}]}") != NULL);
+              && strstr(json, ",\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1,\"ms\":") != NULL
+              && strstr(json, ",\"modulation\":\"V.92\",\"tx_bps\":") != NULL && strstr(json, ",\"rx_bps\":0,\"snr_db10\":") != NULL
+              && strstr(json, "\"snr_db10\":null") == NULL);
+        CHECK(h.neg.step.name == NULL);        /* V.8 answered: no step */
     }
 }
 
@@ -775,10 +789,30 @@ static void test_silent_caller_log(void)
     srv_init(&S, &c, 31, lan_rx, NULL);
     place_call("5551234", 6000);
     CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
-    for (i = 0; i < 90L * FS && S.tel.state == TEL_ANSWERED; i++) step(0);
-    CHECK_EQ_I(S.tel.state, TEL_ENDED);
-    hang_up();
-    h = status_call(&S.status, 0);
+    {
+        /* (libv90modem 0.8.14) the live page names the step it is on, from
+         * the first one; the last is the one the log keeps */
+        int steps = 0, last = ST_MOD_NONE, last_ms = -1, json_said = 0;
+        static char js[STATUS_JSON_MAX];
+        for (i = 0; i < 90L * FS && S.tel.state == TEL_ANSWERED; i++) {
+            step(0);
+            if (S.status.step != ST_MOD_NONE && ((int)S.status.step != last || S.status.step_ms != last_ms)) {
+                CHECK_EQ_I(S.status.line, ST_LINE_TRAINING);
+                CHECK(S.status.step_ms >= last_ms);
+                if (status_render_json(&S.status, js, sizeof js) > 0 && strstr(js, ",\"step_ms\":") && !strstr(js, "\"step\":null"))
+                    json_said++;
+                printf("    live: step %d at %d ms after our answer tone\n", (int)S.status.step, (int)S.status.step_ms);
+                last = S.status.step; last_ms = S.status.step_ms; steps++;
+            }
+        }
+        CHECK(steps >= 2 && json_said == steps);
+        CHECK_EQ_I(S.status.step, ST_MOD_NONE);         /* the call is over */
+        CHECK_EQ_I(S.tel.state, TEL_ENDED);
+        hang_up();
+        h = status_call(&S.status, 0);
+        CHECK(h && h->neg.step.name && h->neg.step.ms == last_ms && h->neg.step.ans_ms > 0);
+        CHECK(h && h->neg.step.name && strcmp(h->neg.step.name, "V.21") == 0 && last == ST_MOD_V21);
+    }
     CHECK(h && h->neg.valid && !h->neg.used_v8 && !h->neg.data_reached);
     CHECK(h && h->neg.error && strcmp(h->neg.error, "none") != 0);
     /* no menu from it, and the fallbacks tried show, nothing heard on any */
@@ -795,6 +829,8 @@ static void test_silent_caller_log(void)
     CHECK(h && status_render_call_log(one, 1, h->number, 0, page, sizeof page) > 0);
     if (h) printf("%s", page);
     CHECK(h && strstr(page, "Caller's V.8 menu (CM): not received\n") && strstr(page, ", on V.21 (fallback)\n"));
+    CHECK(h && strstr(page, "\nLast step without V.8: V.21, ") && strstr(page, " ms after our answer tone (which began "));
+    CHECK(h && status_render_call_log(one, 1, h->number, 1, page, sizeof page) > 0 && strstr(page, "\"step\":{\"name\":\"V.21\",\"step_ms\":"));
 
     place_call("5551234", 6000);
     run_ms(3000);
@@ -2863,6 +2899,47 @@ static void test_legacy_mods(void)
 /* the Modem page's further switches (cfg_t.opts): each its own bit of
  * libv90modem's options, in .options only, none by default; vfc and terbo
  * modulations, each only where the library takes it */
+/* (libv90modem 0.8.14) v23_early: a caller without V.8 that sends nothing,
+ * V.23 on; when the answerer's V.23 step begins (v90m_get_step, through
+ * the live page), ms after our answer tone: about 13 s with the switch
+ * (V.21 offered: its trial, then V.21, then V.23 last again), last
+ * without it, and last with it and half duplex. Returns the first V.23
+ * step's time and the number of V.23 steps; -1 none. */
+static int v23_steps(unsigned opts, int *n_v23)
+{
+    cfg_t c; long i;
+    int first = -1, last = ST_MOD_NONE, last_ms = -1;
+    base_cfg(&c); c.rings = 0; c.v23 = 1; c.opts |= opts;
+    line_init();
+    srv_init(&S, &c, 31, lan_rx, NULL);
+    place_call("5551234", 6000);
+    CHECK_EQ_I((int)(S.dce.cfg.options & V90M_OPT_V23_EARLY), (opts & CFG_OPT(CFG_OPT_V23_EARLY)) ? (int)V90M_OPT_V23_EARLY : 0);
+    CHECK((S.dce.cfg.modulations & V90M_MOD_V23) != 0);
+    *n_v23 = 0;
+    for (i = 0; i < 90L * FS && S.tel.state == TEL_ANSWERED; i++) {
+        step(0);
+        if (S.status.step != ST_MOD_NONE && ((int)S.status.step != last || S.status.step_ms != last_ms)) {
+            last = S.status.step; last_ms = S.status.step_ms;
+            if (last == ST_MOD_V23) { (*n_v23)++; if (first < 0) first = last_ms; }
+        }
+    }
+    hang_up();
+    return first;
+}
+static void test_v23_early(void)
+{
+    int n, off, on, half;
+    off = v23_steps(0, &n);
+    printf("  V.23 without V.8, early off: V.23 begins %d ms after our answer tone (%d step)\n", off, n);
+    CHECK(off > 25000 && n == 1);
+    on = v23_steps(CFG_OPT(CFG_OPT_V23_EARLY), &n);
+    printf("  V.23 without V.8, early on: V.23 begins %d ms after our answer tone (%d steps: the trial, then last)\n", on, n);
+    CHECK(on >= 12500 && on <= 13500 && n == 2);
+    half = v23_steps(CFG_OPT(CFG_OPT_V23_EARLY) | CFG_OPT(CFG_OPT_V23_HALF), &n);
+    printf("  V.23 without V.8, early on, half duplex: V.23 begins %d ms after our answer tone (%d step)\n", half, n);
+    CHECK(half > 25000 && n == 1);
+}
+
 static void test_further_switches(void)
 {
     static const struct { int opt; uint32_t bit; } on[] = {
@@ -2876,6 +2953,7 @@ static void test_further_switches(void)
         { CFG_OPT_V23_CALLER_FWD, V90M_OPT_V23_CALLER_FWD }, { CFG_OPT_HST_ADAPT, V90M_OPT_HST_ADAPT },
         { CFG_OPT_HST_FULL_LEVEL, V90M_OPT_HST_FULL_LEVEL }, { CFG_OPT_HST_FWD_FULL, V90M_OPT_HST_FWD_FULL },
         { CFG_OPT_V92_UP_LC, V90M_OPT_V92_UP_LC },        /* 0x0004: V.32bis in .modulations */
+        { CFG_OPT_V23_EARLY, V90M_OPT_V23_EARLY },        /* 0x0010: V.90 in .modulations */
     };
     static const struct { int opt; uint32_t bit; } off[] = {
         { CFG_OPT_ECHO_SEARCH, V90M_OPT_NO_ECHO_SEARCH }, { CFG_OPT_QC, V90M_OPT_NO_QC },
@@ -3123,6 +3201,7 @@ int main(void)
     test_vfc_start();
     test_v92_no_rate();
     test_silent_caller_log();
+    test_v23_early();
     test_wrong_password_then_reconfigure();
     test_drop_and_limit();
     test_v90_call();

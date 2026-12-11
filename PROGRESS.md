@@ -4110,3 +4110,63 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   build, so take the last few hundred octets as noise.
 - Bench (not done here): a WebTV and a Courier on V.FC, the records line
   from a WebTV's call; fw/VERSION stays 0.18.1.
+
+## 0.18.1-rc5: libv90modem 0.8.14
+
+- **libv90modem 0.8.14 pinned** (tag v0.8.14, 1078843; `fw/setup.sh`).
+- **V.32 and V.32terbo by their names.** dce keeps the library's
+  modulation (V.32bis for the whole family) and adds `conn`, read with
+  `v90m_get_conn` at data mode and at each rate change: V.32 for a V.32
+  modem, V.32terbo at 16800 or 19200, else the modulation. The status page,
+  `status.json` (`v32`, `v32terbo`), the calls and their line of history,
+  the call log's "Modulation chosen", "Last on" and timeline (named after
+  the fact from the first data mode's name: the library's diagnosis says
+  V.32bis before it knows), the system log's call, stop and decision
+  lines, ATI6 and the terminal menu use it. `ST_MOD_V32` is appended
+  (never offered; the offered list and the config keys are unchanged).
+  The dial-out modem's CONNECT keeps "V32" for the family, as a US
+  Robotics modem says; the terminal menu's CONNECT says V32, V32B or V32T.
+- **v92_no_rate's record.** The call log's decision line ends "record: N
+  ms, V.92, down X, up Y bit/s, SNR Z dB" (none when not measured), and the
+  JSON `decisions` entry gains `ms`, `modulation`, `tx_bps`, `rx_bps`,
+  `snr_db10`. A library before 0.8.14 gives 0, none, 0/0, none.
+- **The last start-up step without V.8** (`v90m_get_step`, read by its
+  size). An answered call's text: "Last step without V.8: V.21, 5400 ms
+  after our answer tone (which began 612 ms into the call)", "none" after
+  V.8, "ms or more" at the library's 65535 cap; JSON `step` (`name`,
+  `step_ms`, `ans_ms`) or null. Live: a "Start-up Step" row in the line's
+  box while a caller without V.8 trains, a "Start-up step" row in the Line
+  section, and `step`/`step_ms` in `status.json` (null otherwise), read
+  once a second with the rest.
+- **New switch: "V.23: try early (8 s into the V.22bis wait)"** (`v23_early`,
+  per port, off by default): sets `V90M_OPT_V23_EARLY`. Config key, Modem
+  page row under the V.23 direction, the section's paragraph, option
+  mapping, `config.h` and `cfg/README.md`.
+- Tests: config, settings (row, place, default, on and off, round trip)
+  and status (the names, the live step in JSON and HTML, the step line and
+  JSON with the cap and without the tone, a V.8 call, no line for the FXO,
+  the record with and without SNR and from an older library). srv: a silent
+  caller's steps seen live in order and kept (V.21 last); v23_early's
+  switch to the library bit, and V.23's step at 13075 ms with it, 33075 ms
+  without it and with half duplex; v92_no_rate's record end to end (its ms
+  within 50 of the timeline's, V.92, up 0, SNR measured). srv_orig: terbo
+  at 19200 now V.32terbo, at 14400 V.32bis, and a V.32 answerer (the
+  library's engine made V.32) V.32 at 9600, terbo offered or not, in
+  status, `status.json`, the log and the Calls row. dialout: a V.32
+  answerer: CONNECT 9600/V32, ATI6 "Modulation V.32", history V.32.
+- Counts: cfg 5620 checks (config 1130, status 928, settings 1140,
+  firmware 49, httpd 2312, vpn 61), srv 1988, srv_orig 106, dialout 151,
+  the other srv suites (xlat 114, acts 41, webtv 11, dnsrelay 46, ra6 45,
+  update 14, rig 26, rfc2217 76, radius 229, radsvc 70), dce (call 5221,
+  dce_orig 56), ppp (test_e2e 13159 and the rest), tel 410, fw/drv and
+  arch all 0 failures; the release's loader test 22 of 22.
+  `make -C srv test-ns`: ns_nat 95 and ns_upnp 14 pass; ns_call 518 checks
+  fails the same 24 as main (4914e44, run beside it: the same lines).
+- Size against 4914e44 (rc4), both built here: the ARM daemon's text
+  1149460 (+3872), data 77556 (+8), bss 2792912 (+2600: the record and the
+  step in each call's line of history). The HT802 package 3027496 octets
+  (+1600), v90nv 3017604 (+1600), the base 3018144 of 3145728: 127584
+  octets free (129184 on main).
+- Bench (not done here): a V.32 modem and a V.32terbo one calling, a V.23
+  terminal with `v23_early` on, a V.92 caller that gives up PCM upstream;
+  fw/VERSION stays 0.18.1.

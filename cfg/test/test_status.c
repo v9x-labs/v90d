@@ -340,9 +340,9 @@ static void test_enums(void)
 {
     static const char *const lines[] = { "idle", "ringing", "negotiating", "connected", "hanging up" };
     static const char *const mods[] = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a",
-                                        "x2", "k56flex", "v23", "hst", "vfc", "v32terbo" };
+                                        "x2", "k56flex", "v23", "hst", "vfc", "v32terbo", "v32" };
     static const char *const modh[] = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A",
-                                        "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo" };
+                                        "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo", "V.32" };
     static const char *const v42s[] = { "off", "detect", "lapm", "async" };
     static const char *const ppps[] = { "dead", "establish", "authenticate", "network", "running", "terminate" };
     status_t s;
@@ -359,7 +359,8 @@ static void test_enums(void)
     }
     CHECK_EQ_I(ST_MOD_V21, 6); CHECK_EQ_I(ST_MOD_V92, 7); CHECK_EQ_I(ST_MOD_BELL103, 8); CHECK_EQ_I(ST_MOD_BELL212A, 9);      /* appended: the old values stay */
     CHECK_EQ_I(ST_MOD_HST, 13); CHECK_EQ_I(ST_MOD_VFC, 14); CHECK_EQ_I(ST_MOD_V32TERBO, 15);
-    for (i = 0; i <= ST_MOD_V32TERBO; i++) {
+    CHECK_EQ_I(ST_MOD_V32, 16); CHECK_EQ_I(ST_MOD_COUNT, 17);     /* (libv90modem 0.8.14) */
+    for (i = 0; i < ST_MOD_COUNT; i++) {
         st_call_t call;
         status_init(&s); s.modulation = (st_mod_t)i;
         CHECK(status_render_json(&s, json, sizeof json) > 0);
@@ -386,7 +387,7 @@ static void test_enums(void)
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Modulation</th><td>V.92</td></tr>"));
     CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>52000 / 44000 bit/s</td></tr>"));
-    s.modulation = (st_mod_t)(ST_MOD_V32TERBO + 1);
+    s.modulation = (st_mod_t)ST_MOD_COUNT;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"modulation\":\"unknown\""));
     status_init(&s); s.line = ST_LINE_CONNECTED; s.modulation = ST_MOD_V34;
@@ -395,6 +396,34 @@ static void test_enums(void)
     s.modulation = ST_MOD_V32BIS;
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "V.32bis"));
+    /* (libv90modem 0.8.14) a V.32 and a V.32terbo call named as they are,
+     * live and in the history (whatever the rate) */
+    s.modulation = ST_MOD_V32; s.down_bps = s.up_bps = 9600;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Modulation</th><td>V.32</td></tr>") && !has(html, "V.32bis"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(has(json, "\"modulation\":\"v32\",\"down_bps\":9600,"));
+    s.modulation = ST_MOD_V32TERBO; s.down_bps = s.up_bps = 19200;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Modulation</th><td>V.32terbo</td></tr>") && !has(html, "V.32bis"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(has(json, "\"modulation\":\"v32terbo\",\"down_bps\":19200,"));
+    /* (libv90modem 0.8.14) the start-up step a caller without V.8 is on,
+     * while it trains: none at rest */
+    status_init(&s);
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, ",\"step\":null,\"step_ms\":null,\"v42\":"));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Start-up step</th><td>none</td></tr>") && !has(html, "Start-up Step"));
+    s.line = ST_LINE_TRAINING; s.step = ST_MOD_V21; s.step_ms = 13020;
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, ",\"step\":\"v21\",\"step_ms\":13020,\"v42\":"));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Start-up Step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
+    CHECK(has(html, "<tr><th>Start-up step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
+    s.step = ST_MOD_V22BIS; s.step_ms = 0;
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(has(json, ",\"step\":\"v22bis\",\"step_ms\":0,"));
     for (i = 0; i < 4; i++) {
         status_init(&s); s.v42 = (st_v42_t)i;
         CHECK(status_render_json(&s, json, sizeof json) > 0);
@@ -901,6 +930,8 @@ static void test_call_log(void)
     c.neg.events[0].trying = "none";
     c.neg.events[1].trying = "V.21"; c.neg.events[1].basis = ST_BASIS_TRYING;
     c.neg.trying = "V.21"; c.neg.basis = ST_BASIS_TRYING;
+    /* (libv90modem 0.8.14) the step it failed in, from our answer tone */
+    c.neg.step.name = "V.21"; c.neg.step.ms = 5400; c.neg.step.ans_ms = 612;
     status_add_call(&p1, &c);
     CHECK_EQ_I(status_call(&p1, 0)->number, 2);
 
@@ -927,6 +958,7 @@ static void test_call_log(void)
     CHECK(has(html, "\nOffered: V.22bis, V.22, V.21\nCaller used V.8: no\n"
                     "Caller's V.8 menu (CM): not received\nFurthest stage: train\nModulation chosen: none\n"
                     "Last on: V.21 (our fallback, nothing heard from the caller)\n"
+                    "Last step without V.8: V.21, 5400 ms after our answer tone (which began 612 ms into the call)\n"
                     "Data mode reached: no\nModem error: V21_ERR_NO_CARRIER\n"));
     CHECK(!has(html, "(JM)"));
     CHECK(has(html, "\n  0.0  stage tone, modulation none, V.8 no\n"
@@ -937,6 +969,20 @@ static void test_call_log(void)
     CHECK(has(json, "\"modulation\":\"none\",\"trying\":\"V.21\",\"basis\":\"trying\",\"data_reached\":false"));
     CHECK(has(json, "{\"at_ms\":6150,\"stage\":\"train\",\"modulation\":\"none\",\"used_v8\":false,"
                     "\"trying\":\"V.21\",\"basis\":\"trying\"}],\"decisions\":[]}"));
+    CHECK(has(json, "\"error\":\"V21_ERR_NO_CARRIER\",\"step\":{\"name\":\"V.21\",\"step_ms\":5400,\"ans_ms\":612},"));
+    /* the step's time is the library's, 65535 at most; a tone not yet begun */
+    {
+        static status_t ps;
+        const status_t *sone[STATUS_PORTS] = { &ps, NULL, NULL };
+        st_call_t t = c;
+        status_init(&ps);
+        t.neg.step.ms = 65535; t.neg.step.ans_ms = -1;
+        status_add_call(&ps, &t);
+        CHECK(status_render_call_log(sone, 1, 1, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nLast step without V.8: V.21, 65535 ms or more after our answer tone\n"));
+        CHECK(status_render_call_log(sone, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"step\":{\"name\":\"V.21\",\"step_ms\":65535,\"ans_ms\":null},"));
+    }
     /* the login: none here; and who decided one, in words and in JSON */
     CHECK(has(html, "after 0:00:34\nLogin: none\n\nOffered:"));
     CHECK(has(json, "\"end\":\"train_failed\",\"login\":\"none\",\"offered\""));
@@ -979,13 +1025,15 @@ static void test_call_log(void)
         m.neg.used_v8 = 1; m.neg.far_menu = 1; m.neg.trying = "V.90"; m.neg.basis = ST_BASIS_V8;
         m.neg.cm_modes = ST_V8_V34 | ST_V8_V32 | ST_V8_V22 | ST_V8_V23 | ST_V8_V21; m.neg.cm_pcm = ST_V8_PCM_ANALOG;
         m.neg.jm_modes = ST_V8_V34; m.neg.jm_pcm = ST_V8_PCM_DIGITAL;
+        m.neg.step.name = NULL; m.neg.step.ms = -1; m.neg.step.ans_ms = 480;    /* V.8: no step */
         status_add_call(&p3, &m);
         CHECK(status_render_call_log(three, 1, 1, 0, html, sizeof html) > 0);
         CHECK(has(html, "\nCaller used V.8: yes\n"
                         "Caller's V.8 menu (CM): V.34, V.32bis, V.22bis, V.23, V.21; PCM (Analog)\n"
                         "Our joint menu (JM): V.34; PCM (Digital)\n"));
-        CHECK(has(html, "\nLast on: V.90 (chosen by V.8)\n"));
+        CHECK(has(html, "\nLast on: V.90 (chosen by V.8)\nLast step without V.8: none\n"));
         CHECK(status_render_call_log(three, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, ",\"step\":null,"));
         CHECK(has(json, "\"v8_menu\":{\"cm\":{\"modes\":[\"v34\",\"v32\",\"v22\",\"v23\",\"v21\"],\"pcm\":[\"analog\"]},"
                         "\"jm\":{\"modes\":[\"v34\"],\"pcm\":[\"digital\"]}},"));
         /* Quick Connect: V.8 used, and no menus to show */
@@ -1039,7 +1087,8 @@ static void test_call_log(void)
         CHECK(has(html, "Dial-out modem (FXO), call 1, 2023-11-14 22:15:00 UTC\nDialed: 5000\nResult: dialed\n"
                         "Ended: far end hung up after 0:00:40\n"));
         CHECK(has(html, "\nV.8 used: yes\nOur V.8 menu (CM): V.34, V.21\nThe far end's joint menu (JM): V.34\n"));
-        CHECK(has(html, "\nLast on: V.34 (chosen by V.8)\n"));
+        CHECK(has(html, "\nLast on: V.34 (chosen by V.8)\nData mode reached: yes\n"));
+        CHECK(!has(html, "Last step without V.8"));      /* an answerer's only */
         CHECK(has(html, "Timeline (seconds after the modem started, once dialed, up to data mode)\n"
                         "  2.1  stage v8, modulation V.34, V.8 yes, on V.34 (V.8)\n"));
         CHECK(!has(html, "Caller"));
@@ -1086,7 +1135,7 @@ static void test_call_log(void)
                         "  Us: switch at its symbol 7936, R 0xffc5, line estimate 31.4 dB\n"
                         "  Known symbols missed: 3; last bits: 0x0123456789abcdef (64 decoded, newest first)\n"));
         CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
-        CHECK(has(json, "\"error\":\"VFCA_ERR_NO_E\",\"vfc_start\":{\"error\":\"VFCA_ERR_NO_E\",\"rx_sw\":7936,"
+        CHECK(has(json, "\"error\":\"VFCA_ERR_NO_E\",\"step\":null,\"vfc_start\":{\"error\":\"VFCA_ERR_NO_E\",\"rx_sw\":7936,"
                         "\"r_far\":null,\"r_ours\":65477,\"line_db10\":314,\"known_bad\":3,\"t1_sw\":7936,"
                         "\"webtv\":true,\"c0_webtv\":true,\"c0\":19088743,\"cx\":703710,"
                         "\"win\":\"0x0123456789abcdef\",\"win_bits\":64,\"s_ms\":2530,\"s_dbm10\":-382,\"res_dbm10\":-550,"
@@ -1144,26 +1193,89 @@ static void test_call_log(void)
         v.neg.events[1].at_ms = 13220; v.neg.events[1].stage = "data"; v.neg.events[1].modulation = "V.90";
         v.neg.events[1].trying = "V.90"; v.neg.events[1].basis = ST_BASIS_V8; v.neg.events[1].used_v8 = 1;
         v.neg.no_rate.n = 1; v.neg.no_rate.at_ms = 8420; v.neg.no_rate.action = "retrain";
+        /* (libv90modem 0.8.14) the record's own: the call's time, V.92, the
+         * downstream the caller's CPu chose, no upstream, the PCM training's SNR */
+        v.neg.no_rate.ms = 8412; v.neg.no_rate.modulation = "V.92";
+        v.neg.no_rate.tx_bps = 48000; v.neg.no_rate.rx_bps = 0; v.neg.no_rate.snr_db10 = 385;
         status_add_call(&pn, &v);
         CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
         CHECK(has(html, "  6.9  stage train, modulation V.92, V.8 yes, on V.92 (V.8)\n"
                         "  8.4  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
-                        " V.90 from here\n"
+                        " V.90 from here; record: 8412 ms, V.92, down 48000, up 0 bit/s, SNR 38.5 dB\n"
                         "  13.2  stage data, modulation V.90, V.8 yes, on V.90 (V.8)\n"));
         CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
-        CHECK(has(json, "],\"decisions\":[{\"at_ms\":8420,\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1}]}"));
-        /* after the last event, and twice in one call */
+        CHECK(has(json, "],\"decisions\":[{\"at_ms\":8420,\"rule\":\"v92_no_rate\",\"action\":\"retrain\",\"count\":1,"
+                        "\"ms\":8412,\"modulation\":\"V.92\",\"tx_bps\":48000,\"rx_bps\":0,\"snr_db10\":385}]}"));
+        /* after the last event, and twice in one call; the CPu not yet come,
+         * no SNR measured */
         v.neg.no_rate.n = 2; v.neg.no_rate.at_ms = 14000;
+        v.neg.no_rate.ms = 13990; v.neg.no_rate.tx_bps = 0; v.neg.no_rate.snr_db10 = ST_NO_FIGURE;
         status_add_call(&pn, &v);
         CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
         CHECK(has(html, "  13.2  stage data, modulation V.90, V.8 yes, on V.90 (V.8)\n"
                         "  14.0  decision v92_no_rate, retrain: no V.92 upload rate the caller allows fits our design;"
-                        " V.90 from here (2 times)\n"));
+                        " V.90 from here (2 times); record: 13990 ms, V.92, down 0, up 0 bit/s, SNR none\n"));
+        CHECK(status_render_call_log(only, 1, 2, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"count\":2,\"ms\":13990,\"modulation\":\"V.92\",\"tx_bps\":0,\"rx_bps\":0,\"snr_db10\":null}]}"));
+        /* a library before 0.8.14: a start-up's record had nothing of its own */
+        v.neg.no_rate.n = 1; v.neg.no_rate.ms = 0; v.neg.no_rate.modulation = NULL;
+        status_add_call(&pn, &v);
+        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0);
+        CHECK(has(html, " V.90 from here; record: 0 ms, none, down 0, up 0 bit/s, SNR none\n"));
+        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"count\":1,\"ms\":0,\"modulation\":null,\"tx_bps\":0,\"rx_bps\":0,\"snr_db10\":null}]}"));
         /* none: no line, an empty list */
         v.neg.no_rate.n = 0;
         status_add_call(&pn, &v);
-        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0 && !has(html, "v92_no_rate"));
-        CHECK(status_render_call_log(only, 1, 3, 1, json, sizeof json) > 0 && has(json, ",\"decisions\":[]}"));
+        CHECK(status_render_call_log(only, 1, 4, 0, html, sizeof html) > 0 && !has(html, "v92_no_rate"));
+        CHECK(status_render_call_log(only, 1, 4, 1, json, sizeof json) > 0 && has(json, ",\"decisions\":[]}"));
+    }
+
+    /* (libv90modem 0.8.14) a V.32 and a V.32terbo call: their log, row and
+     * JSON name them; a V.32bis call stays V.32bis */
+    {
+        static status_t pt;
+        const status_t *only[STATUS_PORTS] = { &pt, NULL, NULL };
+        static const struct { st_mod_t m; uint32_t bps; const char *lib, *html, *json; } t[] = {
+            { ST_MOD_V32, 9600, "V.32", "V.32", "v32" },
+            { ST_MOD_V32TERBO, 19200, "V.32terbo", "V.32terbo", "v32terbo" },
+            { ST_MOD_V32BIS, 14400, "V.32bis", "V.32bis", "v32bis" },
+        };
+        char want[160];
+        unsigned k;
+        status_init(&pt);
+        for (k = 0; k < sizeof t / sizeof t[0]; k++) {
+            st_call_t v;
+            memset(&v, 0, sizeof v);
+            v.tel_result = ST_TEL_ANSWERED; v.end = ST_END_CALLER_HANGUP; v.duration_s = 60;
+            v.modulation = t[k].m; v.down_bps = v.up_bps = t[k].bps;
+            v.neg.valid = 1; v.neg.data_reached = 1; v.neg.offered = (1u << ST_MOD_V32TERBO) | (1u << ST_MOD_V32BIS);
+            v.neg.stage = "data"; v.neg.modulation = t[k].lib; v.neg.error = "none";
+            v.neg.trying = t[k].lib; v.neg.basis = ST_BASIS_HEARD;
+            v.neg.n_events = 1; v.neg.events[0].at_ms = 3100; v.neg.events[0].stage = "data";
+            v.neg.events[0].modulation = t[k].lib; v.neg.events[0].trying = t[k].lib; v.neg.events[0].basis = ST_BASIS_HEARD;
+            v.neg.step.name = "V.32bis"; v.neg.step.ms = 1020; v.neg.step.ans_ms = 300;
+            status_add_call(&pt, &v);
+            CHECK(status_render_call_log(only, 1, k + 1, 0, html, sizeof html) > 0);
+            snprintf(want, sizeof want, "\nModulation chosen: %s\nLast on: %s (", t[k].lib, t[k].lib);
+            CHECK(has(html, want));
+            snprintf(want, sizeof want, "  3.1  stage data, modulation %s, V.8 no, on %s (heard)\n", t[k].lib, t[k].lib);
+            CHECK(has(html, want));
+            CHECK(has(html, "\nLast step without V.8: V.32bis, 1020 ms after our answer tone (which began 300 ms into the call)\n"));
+            CHECK(status_render_call_log(only, 1, k + 1, 1, json, sizeof json) > 0 && json_ok(json));
+            snprintf(want, sizeof want, "\"stage\":\"data\",\"modulation\":\"%s\",\"trying\":\"%s\",", t[k].lib, t[k].lib);
+            CHECK(has(json, want));
+            CHECK(status_render_calls(only, html, sizeof html) > 0);
+            snprintf(want, sizeof want, "<td>answered</td><td>%s</td><td>%u</td>", t[k].html, (unsigned)t[k].bps);
+            CHECK(has(html, want));
+            CHECK(status_render_json(&pt, json, sizeof json) > 0 && json_ok(json));
+            snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":%u,", t[k].json, (unsigned)t[k].bps);
+            CHECK(has(json, want));
+            CHECK(status_render_html(&pt, html, sizeof html) > 0);
+            snprintf(want, sizeof want, "<tr><th>Last Connection</th><td>%s, %u / %u bit/s</td></tr>", t[k].html,
+                     (unsigned)t[k].bps, (unsigned)t[k].bps);
+            CHECK(has(html, want));
+        }
     }
 
     /* no log, no such call, no such port */

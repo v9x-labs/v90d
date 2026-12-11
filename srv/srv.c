@@ -563,6 +563,7 @@ uint32_t srv_lib_options(const cfg_t *c)
         { CFG_OPT_HST_FWD_FULL,   V90M_OPT_HST_FWD_FULL,      0 },
         { CFG_OPT_VFC_WEBTV,      0,                          V90M_OPT_NO_VFC_WEBTV_T1 },
         { CFG_OPT_V92_UP_LC,      V90M_OPT_V92_UP_LC,         0 },
+        { CFG_OPT_V23_EARLY,      V90M_OPT_V23_EARLY,         0 },
     };
     uint32_t o = 0;
     size_t i;
@@ -625,9 +626,42 @@ void srv_neg_record(const dce_t *d, uint32_t offered, st_neg_t *h)
     }
     h->n_events = i;
     srv_vfc_record(d, &h->vfc);
+    srv_no_rate_record(d, h);
+    srv_step_record(d, h);
+}
+
+/* V.92's upstream given up (decision v92_no_rate): when on the timeline,
+ * and the first record's own figures */
+void srv_no_rate_record(const dce_t *d, st_neg_t *h)
+{
+    const v90m_decision *r = &d->no_rate_rec;
+    v90m_conn m = r->modulation;
+    memset(&h->no_rate, 0, sizeof h->no_rate);
+    h->no_rate.snr_db10 = ST_NO_FIGURE;
+    if (!d->no_rate_n) return;
     h->no_rate.n = d->no_rate_n;
     h->no_rate.at_ms = d->no_rate_ms;
-    h->no_rate.action = d->no_rate_n ? v90m_action_name((v90m_action)d->no_rate_action) : NULL;
+    h->no_rate.action = v90m_action_name(r->action);
+    /* 0.8.14's conn, if the library filled it (versioned by size) */
+    if (r->size >= offsetof(v90m_decision, conn) + sizeof r->conn) m = r->conn;
+    h->no_rate.ms = r->ms;
+    h->no_rate.modulation = m != V90M_CONN_NONE ? v90m_conn_name(m) : NULL;
+    h->no_rate.tx_bps = r->tx_bps; h->no_rate.rx_bps = r->rx_bps;
+    h->no_rate.snr_db10 = r->snr_db10 == V90M_NA ? ST_NO_FIGURE : r->snr_db10;
+}
+
+/* the answerer's last start-up step for a caller without V.8
+ * (v90m_get_step, libv90modem 0.8.14), read by the library's size */
+void srv_step_record(const dce_t *d, st_neg_t *h)
+{
+    v90m_step sp;
+    h->step.name = NULL; h->step.ms = -1; h->step.ans_ms = -1;
+    if (!d->modem || v90m_get_step(d->modem, &sp, sizeof sp) < 0) return;
+    if (sp.size < offsetof(v90m_step, ans_ms) + sizeof sp.ans_ms) return;
+    h->step.ans_ms = sp.ans_ms < 0 ? -1 : sp.ans_ms;
+    if (sp.step == V90M_CONN_NONE) return;
+    h->step.name = v90m_conn_name(sp.step);
+    h->step.ms = sp.step_ms < 0 ? 0 : sp.step_ms;
 }
 
 void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
@@ -899,6 +933,8 @@ st_mod_t srv_mod_of(int m)
     case V90M_CONN_K56FLEX: return ST_MOD_K56FLEX;
     case V90M_CONN_V34: return ST_MOD_V34;
     case V90M_CONN_V32BIS: return ST_MOD_V32BIS;
+    case V90M_CONN_V32: return ST_MOD_V32;
+    case V90M_CONN_V32TERBO: return ST_MOD_V32TERBO;
     case V90M_CONN_V22BIS: return ST_MOD_V22BIS;
     case V90M_CONN_V22: return ST_MOD_V22;
     case V90M_CONN_V21: return ST_MOD_V21;
@@ -929,9 +965,20 @@ static void refresh(srv_t *s)
         st->ppp_comp_tx = st->ppp_comp_rx = ST_COMP_NONE;
         st->comp_tx_in = st->comp_tx_out = st->comp_rx_in = st->comp_rx_out = 0;
         st->rtd_ms = 0; st->rx_level_x10 = 0; st->snr_x10 = 0;
+        st->step = ST_MOD_NONE; st->step_ms = -1;
         return;
     }
-    st->modulation = d->modem_connected ? srv_mod_of(d->modulation) : ST_MOD_NONE;
+    st->modulation = d->modem_connected ? srv_mod_of(d->conn) : ST_MOD_NONE;
+    /* (libv90modem 0.8.14) the start-up step a caller without V.8 is on */
+    st->step = ST_MOD_NONE; st->step_ms = -1;
+    if (!d->modem_connected) {
+        v90m_step sp;
+        if (s->dce.modem && v90m_get_step(s->dce.modem, &sp, sizeof sp) >= 0
+            && sp.size >= offsetof(v90m_step, step_ms) + sizeof sp.step_ms && sp.step != V90M_CONN_NONE) {
+            st->step = srv_mod_of((int)sp.step);
+            st->step_ms = sp.step_ms < 0 ? 0 : sp.step_ms;
+        }
+    }
     st->down_bps = d->modem_connected ? (uint32_t)d->bitrate : 0;
     st->up_bps = d->modem_connected ? (uint32_t)d->rx_bitrate : 0;
     st->snr_x10 = d->modem_connected && d->snr_db10 > 0 ? d->snr_db10 : 0;
@@ -992,7 +1039,7 @@ static void episode_end(srv_t *s)
         if (s->neg_offered) h.login = srv_login_how(s);
         h.start_time = s->call_start;
         h.duration_s = s->call_s;
-        h.modulation = srv_mod_of(d->modulation);
+        h.modulation = srv_mod_of(d->conn);
         h.down_bps = (uint32_t)d->bitrate; h.up_bps = (uint32_t)d->rx_bitrate;
         switch (s->tel.end) {
         case TEL_END_DROP:  h.tel_result = ST_TEL_DROPPED; h.end = ST_END_LOCAL; break;
