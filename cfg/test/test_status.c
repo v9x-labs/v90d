@@ -412,12 +412,12 @@ static void test_enums(void)
      * while it trains: none at rest */
     status_init(&s);
     CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
-    CHECK(has(json, ",\"step\":null,\"step_ms\":null,\"v42\":"));
+    CHECK(has(json, ",\"step\":null,\"step_ms\":null,\"retraining\":false,\"retrains\":0,\"v42\":"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Start-up step</th><td>none</td></tr>") && !has(html, "Start-up Step"));
     s.line = ST_LINE_TRAINING; s.step = ST_MOD_V21; s.step_ms = 13020;
     CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
-    CHECK(has(json, ",\"step\":\"v21\",\"step_ms\":13020,\"v42\":"));
+    CHECK(has(json, ",\"step\":\"v21\",\"step_ms\":13020,\"retraining\":false,\"retrains\":0,\"v42\":"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Start-up Step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
     CHECK(has(html, "<tr><th>Start-up step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
@@ -556,7 +556,7 @@ static void test_calls(void)
     CHECK(a && b && a < b);                         /* newest first */
     CHECK(has(json, "{\"number\":24,\"log\":false,\"start\":\"2023-11-15T04:53:20Z\",\"start_unix\":1700024000,\"duration_s\":7024,"
                     "\"dialed\":\"5551234\",\"tel_result\":\"answered\","
-                    "\"modulation\":\"v90\",\"down_bps\":40024,\"up_bps\":30024,\"end\":\"caller_hangup\"}"));
+                    "\"modulation\":\"v90\",\"down_bps\":40024,\"up_bps\":30024,\"end\":\"caller_hangup\",\"retrains\":null}"));
     CHECK(calls_html(&s) > 0);
     CHECK(has(html, "<th>Start (UTC)</th><th>Duration</th><th>Dialed</th><th>Result</th>"
                     "<th>Modulation</th><th>Down bit/s</th><th>Up bit/s</th><th>Ended</th>"));
@@ -906,6 +906,15 @@ static void full_log(st_call_t *c)
         c->neg.events[i].at_ms = 4294967295u;
         c->neg.events[i].stage = "phase4"; c->neg.events[i].modulation = "Bell 212A";
     }
+    /* (libv90modem 0.8.15) every stop kept, each at its longest */
+    c->neg.retrains = 0xffffffffu; c->neg.n_stops = 0xffffffffu; c->neg.kept_stops = STATUS_STOPS;
+    for (i = 0; i < STATUS_STOPS; i++) {
+        st_stop_t *k = &c->neg.stops[i];
+        k->at_ms = k->dur_ms = 4294967295u; k->since_ip_ms = 2147483647;
+        k->cause = "rx_frames"; k->whose = " begun by us: out of step with the caller's data frames";
+        k->tx_before = k->rx_before = k->tx_after = k->rx_after = 65535;
+        k->mod_before = k->mod_after = ST_MOD_V32TERBO;
+    }
 }
 
 static void test_call_log(void)
@@ -1140,7 +1149,7 @@ static void test_call_log(void)
                         "\"webtv\":true,\"c0_webtv\":true,\"c0\":19088743,\"cx\":703710,"
                         "\"win\":\"0x0123456789abcdef\",\"win_bits\":64,\"s_ms\":2530,\"s_dbm10\":-382,\"res_dbm10\":-550,"
                         "\"e_after_sw\":27104,\"s_late\":true,\"s_drops\":1,\"drop_bad\":503,\"n_rec\":6,"
-                        "\"rec\":[\"0x1c0123\",\"0x2c4567\",\"0x3c89ab\",\"0x4ccdef\",\"0x5c0001\",\"0x1f00c000\"]},\"events_dropped\":0,"));
+                        "\"rec\":[\"0x1c0123\",\"0x2c4567\",\"0x3c89ab\",\"0x4ccdef\",\"0x5c0001\",\"0x1f00c000\"]},\"retrains\":0,\"stops_total\":0,\"stops\":[],\"events_dropped\":0,"));
         /* early in the start-up: nothing heard yet, nothing sent */
         v.neg.vfc.error = NULL; v.neg.vfc.rx_sw = -1; v.neg.vfc.r_ours = 0; v.neg.vfc.line_db10 = -1;
         v.neg.vfc.known_bad = 0; v.neg.vfc.t1_sw = 0; v.neg.vfc.webtv = 0; v.neg.vfc.c0_webtv = 0;
@@ -1229,6 +1238,127 @@ static void test_call_log(void)
         status_add_call(&pn, &v);
         CHECK(status_render_call_log(only, 1, 4, 0, html, sizeof html) > 0 && !has(html, "v92_no_rate"));
         CHECK(status_render_call_log(only, 1, 4, 1, json, sizeof json) > 0 && has(json, ",\"decisions\":[]}"));
+    }
+
+    /* (libv90modem 0.8.15) a call's retrains and its stops of the data, as a
+     * fixed record: "Retrains", the timeline's stop lines worded as the
+     * system log's (in time order with a decision of data mode's, an open
+     * one the call ended in last, the stops not kept counted), the JSON;
+     * "retrain failed" as the end, in the log, the JSON and the row */
+    {
+        static status_t pr;
+        const status_t *only[STATUS_PORTS] = { &pr, NULL, NULL };
+        st_call_t v;
+        memset(&v, 0, sizeof v);
+        status_init(&pr);
+        v.tel_result = ST_TEL_ANSWERED; v.end = ST_END_RETRAIN_FAILED; v.duration_s = 95;
+        v.modulation = ST_MOD_VFC; v.down_bps = v.up_bps = 28800;
+        v.neg.valid = 1; v.neg.data_reached = 1;
+        v.neg.stage = "data"; v.neg.modulation = "V.FC"; v.neg.error = "VFCA_ERR_RETRAIN";
+        v.neg.n_events = 1; v.neg.events[0].at_ms = 9100; v.neg.events[0].stage = "data";
+        v.neg.events[0].modulation = "V.FC"; v.neg.events[0].trying = "V.FC"; v.neg.events[0].basis = ST_BASIS_HEARD;
+        v.neg.retrains = 3;
+        v.neg.n_stops = 3; v.neg.kept_stops = 3;
+        v.neg.stops[0].at_ms = 31250; v.neg.stops[0].dur_ms = 120; v.neg.stops[0].since_ip_ms = 8460;
+        v.neg.stops[0].cause = "far"; v.neg.stops[0].whose = " begun by the caller"; v.neg.stops[0].retrain = 1;
+        v.neg.stops[0].tx_before = v.neg.stops[0].rx_before = v.neg.stops[0].tx_after = v.neg.stops[0].rx_after = 28800;
+        v.neg.stops[1] = v.neg.stops[0];
+        v.neg.stops[1].at_ms = 47000; v.neg.stops[1].dur_ms = 1530; v.neg.stops[1].since_ip_ms = -1;
+        v.neg.stops[1].retrain = 0; v.neg.stops[1].cause = "ours"; v.neg.stops[1].whose = " begun by us";
+        v.neg.stops[1].tx_after = v.neg.stops[1].rx_after = 26400;
+        v.neg.stops[2] = v.neg.stops[0];
+        v.neg.stops[2].at_ms = 64900; v.neg.stops[2].dur_ms = 30010; v.neg.stops[2].open = 1;
+        v.neg.stops[2].tx_after = v.neg.stops[2].rx_after = 0;
+        v.neg.no_rate.n = 1; v.neg.no_rate.at_ms = 40000; v.neg.no_rate.action = "retrain";
+        v.neg.no_rate.snr_db10 = ST_NO_FIGURE;
+        status_add_call(&pr, &v);
+        CHECK(status_render_call_log(only, 1, 1, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nEnded: retrain failed after 0:01:35\n"));
+        CHECK(has(html, "\nModem error: VFCA_ERR_RETRAIN\nRetrains: 3\n\n"
+                        "Timeline (seconds after the answer, up to data mode, then the data's stops)\n"
+                        "  9.1  stage data, modulation V.FC, V.8 no, on V.FC (heard)\n"
+                        "  31.2  data stopped 0.12 s, 8.4 s after PPP came up: a retrain begun by the caller,"
+                        " 28800/28800 -> 28800/28800 bit/s\n"
+                        "  40.0  decision v92_no_rate, retrain: "));
+        CHECK(has(html, " SNR none\n"
+                        "  47.0  data stopped 1.53 s: a rate renegotiation begun by us, 28800/28800 -> 26400/26400 bit/s\n"
+                        "  64.9  data stopped, 8.4 s after PPP came up: a retrain begun by the caller, 28800/28800 bit/s;"
+                        " data never moved again: the call ended 30.01 s later\n"));
+        CHECK(status_render_call_log(only, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"end\":\"retrain_failed\","));
+        CHECK(has(json, "\"error\":\"VFCA_ERR_RETRAIN\","));
+        CHECK(has(json, "\"vfc_start\":null,\"retrains\":3,\"stops_total\":3,\"stops\":["
+                        "{\"at_ms\":31250,\"dur_ms\":120,\"since_ip_ms\":8460,\"kind\":\"retrain\",\"cause\":\"far\","
+                        "\"mod_before\":null,\"tx_before\":28800,\"rx_before\":28800,\"open\":false,"
+                        "\"mod_after\":null,\"tx_after\":28800,\"rx_after\":28800},"
+                        "{\"at_ms\":47000,\"dur_ms\":1530,\"since_ip_ms\":null,\"kind\":\"renegotiation\",\"cause\":\"ours\","));
+        CHECK(has(json, "{\"at_ms\":64900,\"dur_ms\":30010,\"since_ip_ms\":8460,\"kind\":\"retrain\",\"cause\":\"far\","
+                        "\"mod_before\":null,\"tx_before\":28800,\"rx_before\":28800,\"open\":true,"
+                        "\"mod_after\":null,\"tx_after\":null,\"rx_after\":null}],\"events_dropped\":0,"));
+        CHECK(status_render_json(&pr, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"end\":\"retrain_failed\",\"retrains\":3}"));
+        CHECK(status_render_calls(only, html, sizeof html) > 0);
+        CHECK(has(html, "<td>retrain failed</td>"));
+        /* more stops than kept, a V.32terbo one named, no cause known; none:
+         * the plain timeline header and no stop line */
+        v.end = ST_END_CALLER_HANGUP; v.neg.no_rate.n = 0; v.neg.error = "none";
+        v.neg.retrains = 0; v.neg.n_stops = 7; v.neg.kept_stops = 1;
+        v.neg.stops[0].retrain = 0; v.neg.stops[0].cause = NULL; v.neg.stops[0].whose = "";
+        v.neg.stops[0].tx_before = v.neg.stops[0].rx_before = 19200;
+        v.neg.stops[0].tx_after = v.neg.stops[0].rx_after = 14400;
+        v.neg.stops[0].mod_before = ST_MOD_V32TERBO; v.neg.stops[0].mod_after = ST_MOD_V32BIS;
+        status_add_call(&pr, &v);
+        CHECK(status_render_call_log(only, 1, 2, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nRetrains: 0\n"));
+        CHECK(has(html, "  ... 6 earlier stops of the data not kept\n"
+                        "  31.2  data stopped 0.12 s, 8.4 s after PPP came up: a rate renegotiation,"
+                        " V.32terbo 19200/19200 -> V.32bis 14400/14400 bit/s\n"));
+        CHECK(status_render_call_log(only, 1, 2, 1, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"retrains\":0,\"stops_total\":7,\"stops\":[{\"at_ms\":31250,\"dur_ms\":120,\"since_ip_ms\":8460,"
+                        "\"kind\":\"renegotiation\",\"cause\":null,\"mod_before\":\"v32terbo\",\"tx_before\":19200,"
+                        "\"rx_before\":19200,\"open\":false,\"mod_after\":\"v32bis\",\"tx_after\":14400,\"rx_after\":14400}],"));
+        v.neg.n_stops = 2; v.neg.kept_stops = 1;
+        status_add_call(&pr, &v);
+        CHECK(status_render_call_log(only, 1, 3, 0, html, sizeof html) > 0);
+        CHECK(has(html, "  ... 1 earlier stop of the data not kept\n"));
+        v.neg.n_stops = 0; v.neg.kept_stops = 0;
+        status_add_call(&pr, &v);
+        CHECK(status_render_call_log(only, 1, 4, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nTimeline (seconds after the answer, up to data mode)\n  9.1  stage data,"));
+        CHECK(!has(html, "data stopped") && !has(html, "then the data's stops"));
+        CHECK(status_render_call_log(only, 1, 4, 1, json, sizeof json) > 0 && has(json, "\"stops_total\":0,\"stops\":[],"));
+        /* the box calling: the same lines, its own timeline header */
+        v.outgoing = 1; v.neg.n_stops = 1; v.neg.kept_stops = 1;
+        status_add_call(&pr, &v);
+        CHECK(status_render_call_log(only, 1, 5, 0, html, sizeof html) > 0);
+        CHECK(has(html, "\nTimeline (seconds after the modem started, once dialed, up to data mode, then the data's stops)\n"));
+    }
+
+    /* (libv90modem 0.8.15) live: a retrain under way and the call's count,
+     * in status.json, the Line section and the line's box (only while it
+     * retrains there) */
+    {
+        static status_t pl;
+        status_init(&pl);
+        pl.line = ST_LINE_CONNECTED; pl.modulation = ST_MOD_VFC; pl.down_bps = pl.up_bps = 28800;
+        pl.retraining = 1; pl.retrains = 2;
+        CHECK(status_render_json(&pl, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, ",\"step_ms\":null,\"retraining\":true,\"retrains\":2,\"v42\":"));
+        CHECK(status_render_html(&pl, html, sizeof html) > 0);
+        CHECK(has(html, "<tr><th>Retraining</th><td>yes: data stopped</td></tr>\n<tr><th>Retrains</th><td>2</td></tr>"));
+        {
+            const status_t *two[2] = { &pl, &pl };
+            CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
+            CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>28800 / 28800 bit/s</td></tr>\n"
+                            "<tr><th>Retraining</th><td>yes: data stopped</td></tr>\n<tr><th>Error Control</th>"));
+            pl.retraining = 0;
+            CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
+            CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>28800 / 28800 bit/s</td></tr>\n<tr><th>Error Control</th>"));
+        }
+        CHECK(status_render_json(&pl, json, sizeof json) > 0);
+        CHECK(has(json, ",\"retraining\":false,\"retrains\":2,"));
+        CHECK(status_render_html(&pl, html, sizeof html) > 0);
+        CHECK(has(html, "<tr><th>Retraining</th><td>no</td></tr>"));
     }
 
     /* (libv90modem 0.8.14) a V.32 and a V.32terbo call: their log, row and

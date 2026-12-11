@@ -1068,15 +1068,37 @@ static void test_v90_endings(void)
     {
         long r[2];
         dce_stop_t k;
+        dce_stop_t lg[DCE_STOP_LOG];
+        unsigned total;
+        int seen_rt = 0;
         CHECK_EQ_I((int)dce_last_stop(&D, &k), 0);     /* none yet in this call */
         CHECK_EQ_I(k.since_ip_ms, -1);
+        CHECK_EQ_I((int)dce_stop_log(&D, lg, DCE_STOP_LOG, &total), 0); CHECK_EQ_I((int)total, 0);
+        CHECK_EQ_I(status()->retraining, 0); CHECK_EQ_I((int)status()->retrains, 0);
         caller_retrain(&C);
+        /* (libv90modem 0.8.15) the retrain live in the status while it
+         * runs, its stop open in the log until data moves again */
+        for (t = 0; t < 30000 && !seen_rt; t++) {
+            run_ms(1);
+            if (status()->retraining) {
+                seen_rt = 1;
+                CHECK_EQ_I((int)status()->retrains, 1);
+                if (D.stopped) {
+                    CHECK_EQ_I((int)dce_stop_log(&D, lg, DCE_STOP_LOG, &total), 1); CHECK_EQ_I((int)total, 1);
+                    CHECK_EQ_I(lg[0].open, 1); CHECK_EQ_I(lg[0].retrain, 1); CHECK_EQ_I(lg[0].tx_after, 0);
+                }
+            }
+        }
+        CHECK(seen_rt);
         t = run_until(p_retrained, 30000);
         run_ms(200);
         CHECK_EQ_I((int)dce_last_stop(&D, &k), 1);
         CHECK_EQ_I(k.retrain, 1);
         CHECK_EQ_I(k.cause, V90M_CAUSE_FAR);
         CHECK(k.dur_ms > 0 && k.since_ip_ms >= 0);
+        CHECK_EQ_I(status()->retraining, 0); CHECK_EQ_I((int)status()->retrains, 1);
+        CHECK_EQ_I((int)dce_stop_log(&D, lg, DCE_STOP_LOG, &total), 1); CHECK_EQ_I((int)total, 1);
+        CHECK_EQ_I(lg[0].open, 0); CHECK_EQ_I((int)lg[0].at_ms, (int)k.at_ms); CHECK_EQ_I((int)lg[0].dur_ms, (int)k.dur_ms);
         s = status();
         printf("    caller retrains: data again after %d ms, state %d, %d bit/s down, %d up\n",
                t, (int)s->state, s->bitrate, s->rx_bitrate);
@@ -1122,6 +1144,19 @@ static void test_v90_endings(void)
     printf("    fourth retrain in a row: ended after %d ms: %s\n", t, dce_end_name(s->end_reason));
     CHECK(t > 0);
     CHECK_EQ_I(s->end_reason, DCE_END_RETRAIN_FAILED);
+    {
+        /* (libv90modem 0.8.15) the three counted and kept for the log, each
+         * a retrain of the caller's; none under way once it has ended */
+        dce_stop_t lg[DCE_STOP_LOG];
+        unsigned total, n = dce_stop_log(&D, lg, DCE_STOP_LOG, &total), i;
+        printf("      retrains %u, stops %u (%u kept), the last open %d\n", s->retrains, total, n, n ? lg[n - 1].open : -1);
+        CHECK_EQ_I((int)s->retrains, 3); CHECK_EQ_I(s->retraining, 0);
+        CHECK(n >= 3 && total == n);
+        for (i = 0; i < 3 && i < n; i++) { CHECK_EQ_I(lg[i].retrain, 1); CHECK_EQ_I(lg[i].cause, V90M_CAUSE_FAR); CHECK_EQ_I(lg[i].open, 0); }
+        /* a smaller room: the newest, an open one last */
+        CHECK_EQ_I((int)dce_stop_log(&D, lg, 1, &total), 1);
+        CHECK_EQ_I((int)dce_stop_log(&D, lg, 0, &total), 0);
+    }
     check_all_down();
 
     /* the calling modem releases the error-corrected connection: our UA

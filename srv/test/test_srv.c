@@ -366,6 +366,8 @@ static v90m_async_t *vc_a;
 static int32_t vc_rev800;      /* (0.8.13) the caller's 800 Hz reversal (vfccall_t.rev800), 0 none */
 static int32_t vc_t1_wait;     /* (0.8.13) a late caller's training 1 this many samples after our
                                    carrier has gone (vfccall_t.t1_wait), 0 at once */
+static int vc_keep;            /* (0.8.15) vfc_run leaves the caller's line (vc_a) to the test,
+                                   which goes on with the call and destroys it */
 
 /* the call to its end or both ends in data mode: 1 if it got there. late:
  * a WebTV that trains after us and sends its E that many symbols late
@@ -394,7 +396,7 @@ static int vfc_run(unsigned options, int webtv, int no_e, int32_t late)
         rx = vfccall_tick(&VC, v90m_g711_decode(0, tx));
         if (VD.state != DCE_TRAINING && vfccall_data(&VC)) break;
     }
-    v90m_async_destroy(vc_a);
+    if (!vc_keep) v90m_async_destroy(vc_a);
     return k < 8000L * 25;
 }
 
@@ -528,6 +530,152 @@ static void test_vfc_start(void)
     /* any other call: nothing (V.22bis here, from srv's own test call) */
     srv_vfc_record(&S.dce, &v);
     CHECK_EQ_I(v.valid, 0);
+}
+
+/* ---- (libv90modem 0.8.15) a V.FC caller's retrain answered ----
+ * Our dce answering libv90modem's V.FC test caller to data mode, then the
+ * caller's retrain requests (vfccall_retrain, as a Courier's after ATO1).
+ * One sample of the call each way, *rx the caller's next sample to us;
+ * deaf: the caller hears silence, so it never reads our answer. 0 once
+ * our end has ended */
+static int vr_tick(int16_t *rx, int deaf)
+{
+    uint8_t tx;
+    if (!dce_tick_lin(&VD, *rx, &tx)) return 0;
+    *rx = vfccall_tick(&VC, deaf ? 0 : v90m_g711_decode(0, tx));
+    return 1;
+}
+
+static void test_vfc_retrain(void)
+{
+    static status_t st;
+    static char text[8192], js[8192];
+    const status_t *only[STATUS_PORTS] = { &st, NULL, NULL };
+    st_call_t h;
+    dce_status_t ds;
+    dce_stop_t k;
+    int16_t rx = 0;
+    long t;
+    int i, alive = 1;
+    printf("  a V.FC caller's retrains:\n");
+    status_init(&st);
+    vc_keep = 1;
+    CHECK(vfc_run(0, 0, 0, 0));
+    vc_keep = 0;
+    for (t = 0; t < 8000 && alive; t++) alive = vr_tick(&rx, 0);     /* a second of data */
+    CHECK(alive);
+    dce_get_status(&VD, &ds);
+    CHECK_EQ_I(ds.retraining, 0); CHECK_EQ_I((int)ds.retrains, 0);
+    CHECK_EQ_I(ds.modulation, V90M_CONN_VFC);
+    /* three in a row, each answered: retraining live while it runs, counted,
+     * a stop begun by the caller at the same rates; the fourth ends the call
+     * "retrain failed" as it begins */
+    for (i = 1; i <= 4 && alive; i++) {
+        long req = -1, back = -1;
+        unsigned n;
+        CHECK_EQ_I(vfccall_retrain(&VC), 0);
+        for (t = 0; t < 8000L * 3; t++) {
+            if (!(alive = vr_tick(&rx, 0))) break;
+            dce_get_status(&VD, &ds);
+            if (req < 0 && ds.retraining) req = t;
+            if (req >= 0 && !ds.retraining && VD.moving && vfccall_data(&VC)) { back = t; break; }
+        }
+        n = dce_last_stop(&VD, &k);
+        dce_get_status(&VD, &ds);
+        printf("    retrain %d: retraining from %.3f s, data again at %.3f s; retrains %u, stops %u (the last %u ms,"
+               " a %s%s, %d/%d -> %d/%d), the call %s\n", i, req / 8000.0, back / 8000.0, ds.retrains, n,
+               (unsigned)k.dur_ms, k.retrain ? "retrain" : "renegotiation", srv_retrain_whose(k.cause),
+               k.tx_before, k.rx_before, k.tx_after, k.rx_after, alive ? "goes on" : dce_end_name(ds.end_reason));
+        if (i < 4) {
+            CHECK(alive && req >= 0 && req < 8000 / 10 && back > req && back < 8000 / 2);
+            CHECK_EQ_I((int)ds.retrains, i); CHECK_EQ_I((int)n, i);
+            CHECK_EQ_I(k.retrain, 1); CHECK_EQ_I(k.cause, V90M_CAUSE_FAR); CHECK_EQ_I(k.since_ip_ms, -1);
+            CHECK(k.dur_ms >= 50 && k.dur_ms <= 500);
+            CHECK_EQ_I(k.tx_before, 14400); CHECK_EQ_I(k.rx_before, 14400);
+            CHECK_EQ_I(k.tx_after, 14400); CHECK_EQ_I(k.rx_after, 14400);
+            CHECK_EQ_I(ds.retraining, 0);
+            for (t = 0; t < 8000 && alive; t++) alive = vr_tick(&rx, 0);
+        } else {
+            CHECK(!alive);
+            CHECK_EQ_I(ds.end_reason, DCE_END_RETRAIN_FAILED);
+            CHECK_EQ_I((int)ds.retrains, 3); CHECK_EQ_I(ds.retraining, 0);
+        }
+    }
+    v90m_async_destroy(vc_a);
+    /* the call's line of history: "retrain failed", its retrains and stops */
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED; h.modulation = srv_mod_of(ds.conn);
+    h.end = srv_end_of(&ds);
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    printf("    its log: end %d, error %s, retrains %u, stops %u (%u kept)\n", (int)h.end, h.neg.error,
+           h.neg.retrains, h.neg.n_stops, h.neg.kept_stops);
+    CHECK_EQ_I(h.end, ST_END_RETRAIN_FAILED);
+    CHECK(h.neg.error && strcmp(h.neg.error, "ANS_ERR_RETRAINS") == 0);
+    CHECK_EQ_I((int)h.neg.retrains, 3);
+    CHECK_EQ_I((int)h.neg.n_stops, 3); CHECK_EQ_I((int)h.neg.kept_stops, 3);
+    CHECK(h.neg.stops[0].at_ms < h.neg.stops[1].at_ms && h.neg.stops[1].at_ms < h.neg.stops[2].at_ms);
+    for (i = 0; i < 3; i++) {
+        CHECK_EQ_I(h.neg.stops[i].retrain, 1); CHECK_EQ_I(h.neg.stops[i].open, 0);
+        CHECK(h.neg.stops[i].cause && strcmp(h.neg.stops[i].cause, "far") == 0);
+        CHECK_EQ_I(h.neg.stops[i].mod_before, ST_MOD_NONE);
+    }
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 1, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\nEnded: retrain failed after ") != NULL);
+    CHECK(strstr(text, "\nModem error: ANS_ERR_RETRAINS\nRetrains: 3\n\nTimeline (seconds after the answer,"
+                       " up to data mode, then the data's stops)\n") != NULL);
+    {
+        const char *l = strstr(text, "  data stopped 0.");
+        printf("    %.*s", l ? (int)(strchr(l, '\n') - l + 1) : 0, l ? l : "");
+        CHECK(l != NULL && strstr(l, " s: a retrain begun by the caller, 14400/14400 -> 14400/14400 bit/s\n") == l + 19);
+    }
+    CHECK(status_render_call_log(only, 1, 1, 1, js, sizeof js) > 0);
+    CHECK(strstr(js, "\"end\":\"retrain_failed\",") != NULL && strstr(js, "\"retrains\":3,\"stops_total\":3,") != NULL);
+    CHECK(strstr(js, "\"kind\":\"retrain\",\"cause\":\"far\",\"mod_before\":null,\"tx_before\":14400,\"rx_before\":14400,"
+                     "\"open\":false,\"mod_after\":null,\"tx_after\":14400,\"rx_after\":14400}") != NULL);
+    CHECK(status_render_json(&st, js, sizeof js) > 0 && strstr(js, "\"end\":\"retrain_failed\",\"retrains\":3}") != NULL);
+
+    /* a request our answer never gets through to (the caller hears
+     * silence, so it holds its carrier and sends no E): after 30 s the
+     * answerer gives up, VFCA_ERR_RETRAIN by v90m_err_name, "retrain
+     * failed", and the stop it ended in is the log's last, open */
+    vc_keep = 1;
+    CHECK(vfc_run(0, 0, 0, 0));
+    vc_keep = 0;
+    rx = 0; alive = 1;
+    for (t = 0; t < 8000 && alive; t++) alive = vr_tick(&rx, 0);
+    CHECK(alive);
+    CHECK_EQ_I(vfccall_retrain(&VC), 0);
+    for (t = 0; t < 8000L * 40 && alive; t++) {
+        alive = vr_tick(&rx, 1);
+        if (t == 8000L * 10) {          /* ten seconds in: still retraining, live */
+            dce_get_status(&VD, &ds);
+            CHECK_EQ_I(ds.retraining, 1); CHECK_EQ_I((int)ds.retrains, 1); CHECK_EQ_I(ds.modem_connected, 1);
+        }
+    }
+    v90m_async_destroy(vc_a);
+    dce_get_status(&VD, &ds);
+    memset(&h, 0, sizeof h);
+    h.tel_result = ST_TEL_ANSWERED; h.end = srv_end_of(&ds);
+    srv_neg_record(&VD, 1u << ST_MOD_VFC, &h.neg);
+    printf("    unanswered: ended after %.1f s of it (%s), error %s, retrains %u, stops %u, the last open %d for %u ms\n",
+           t / 8000.0, dce_end_name(ds.end_reason), h.neg.error, h.neg.retrains, h.neg.n_stops,
+           h.neg.kept_stops ? h.neg.stops[h.neg.kept_stops - 1].open : -1,
+           h.neg.kept_stops ? (unsigned)h.neg.stops[h.neg.kept_stops - 1].dur_ms : 0u);
+    CHECK(!alive && t > 8000L * 29 && t < 8000L * 32);
+    CHECK_EQ_I(ds.end_reason, DCE_END_RETRAIN_FAILED); CHECK_EQ_I(ds.retraining, 0);
+    CHECK_EQ_I(h.end, ST_END_RETRAIN_FAILED);
+    CHECK(h.neg.error && strcmp(h.neg.error, "VFCA_ERR_RETRAIN") == 0);
+    CHECK_EQ_I((int)h.neg.retrains, 1);
+    CHECK_EQ_I((int)h.neg.n_stops, 1); CHECK_EQ_I((int)h.neg.kept_stops, 1);
+    CHECK_EQ_I(h.neg.stops[0].open, 1); CHECK_EQ_I(h.neg.stops[0].retrain, 1);
+    CHECK(h.neg.stops[0].cause && strcmp(h.neg.stops[0].cause, "far") == 0);
+    CHECK(h.neg.stops[0].dur_ms > 29000 && h.neg.stops[0].dur_ms < 31000);
+    status_add_call(&st, &h);
+    CHECK(status_render_call_log(only, 1, 2, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\nModem error: VFCA_ERR_RETRAIN\nRetrains: 1\n") != NULL);
+    CHECK(strstr(text, " data stopped: a retrain begun by the caller, 14400/14400 bit/s; data never moved again:"
+                       " the call ended 3") != NULL);
 }
 
 /* ---- V.92's upstream given up in the call's log (decision v92_no_rate,
@@ -2739,6 +2887,24 @@ static void test_retrain_whose(void)
     CHECK(strcmp(srv_retrain_whose(V90M_CAUSE_RX_FRAMES),
                  " begun by us: out of step with the caller's data frames") == 0);
     CHECK(strcmp(srv_retrain_whose(-1), "") == 0);           /* unknown: nothing */
+    /* (0.8.15) a stop's modulations, named where they say something: the
+     * system log's "data stopped" line and the call log's alike */
+    {
+        dce_stop_t k;
+        st_mod_t b, a;
+        memset(&k, 0, sizeof k);
+        k.tx_before = 19200; k.tx_after = 14400;
+        srv_stop_mods(V90M_CONN_V32BIS, V90M_CONN_V32TERBO, &k, &b, &a);
+        CHECK_EQ_I(b, ST_MOD_V32TERBO); CHECK_EQ_I(a, ST_MOD_V32BIS);
+        k.tx_before = k.tx_after = 9600;
+        srv_stop_mods(V90M_CONN_V32BIS, V90M_CONN_V32, &k, &b, &a);
+        CHECK_EQ_I(b, ST_MOD_V32); CHECK_EQ_I(a, ST_MOD_V32);
+        srv_stop_mods(V90M_CONN_V32BIS, V90M_CONN_V32BIS, &k, &b, &a);    /* plain V.32bis: nothing */
+        CHECK_EQ_I(b, ST_MOD_NONE); CHECK_EQ_I(a, ST_MOD_NONE);
+        k.tx_before = k.tx_after = 28800;
+        srv_stop_mods(V90M_CONN_VFC, V90M_CONN_VFC, &k, &b, &a);          /* any other: nothing */
+        CHECK_EQ_I(b, ST_MOD_NONE); CHECK_EQ_I(a, ST_MOD_NONE);
+    }
 }
 
 /* the line of a call's log that says how a call that reached data mode
@@ -3199,6 +3365,7 @@ int main(void)
     test_v22bis_call();
     test_not_answered();
     test_vfc_start();
+    test_vfc_retrain();
     test_v92_no_rate();
     test_silent_caller_log();
     test_v23_early();
