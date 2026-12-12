@@ -64,6 +64,8 @@ jobs:
         run: |
           make -C fw/drv test
           make -C cfg test
+          # The v0.18.5 tag expects the test output directory to exist.
+          if [ "$TAG" = v0.18.5 ]; then mkdir -p srv/build; fi
           make -C srv test
 
       - name: The version is the tag

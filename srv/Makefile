@@ -107,6 +107,9 @@ $(BUILD)/v90capup-late: $(CAPUP_DEPS) $(BUILD)/capup_testroots.h $(MB_HOST)/.bui
 $(BUILD)/v90capup-isrg: $(CAPUP_DEPS) $(MB_HOST)/.built
 	$(CC) $(CFLAGS) $(TLS_HOST) -o $@ capup.c $(TLS_HOST_LD)
 
+$(BUILD):
+	@mkdir -p $@
+
 .PHONY: test test-arm test-ns test-ns-nat test-ns-upnp test-ns-pppd v90d v90d-arm v90d-obi clean
 v90d: $(BUILD)/v90d
 v90d-arm: $(BUILD)/v90d-arm
