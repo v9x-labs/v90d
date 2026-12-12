@@ -89,6 +89,7 @@ void diagsvc_drop(void);
 const char *diagsvc_result(void);
 /* 1 while a recording waits to be sent or is being sent */
 int  diagsvc_pending(void);
+int  diagsvc_delivered(void); /* last offer received a 2xx */
 /* end the child, if any (the daemon stops) */
 void diagsvc_stop(void);
 

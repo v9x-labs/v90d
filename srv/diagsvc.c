@@ -58,7 +58,8 @@ static struct {
     size_t      err_n;
 } q = { 0, NULL, 0, NULL, 0, 0, "", 0, "", 0, 0, 0, 0, 0, -1, "", 0 };
 static char result[STATUS_DIAG_UPLOAD_MAX + 1];
-static int  have_result;
+static int  have_result, delivered;
+int diagsvc_delivered(void) { return delivered; }
 
 void diagsvc_set_prog(const char *p) { prog = p; }
 void diagsvc_set_waits(const uint32_t *ms)
@@ -166,6 +167,7 @@ void diagsvc_offer(const uint8_t *cap, size_t cap_len, const char *json, size_t 
                    uint32_t seq, const char *call, uint32_t end_ms, uint32_t now_ms)
 {
     diagsvc_drop();
+    delivered = 0;
     q.have = 1; q.cap = cap; q.cap_len = cap_len; q.json = json; q.json_len = json_len; q.seq = seq;
     (void)diagsvc_field(q.call, call);
     q.end_ms = end_ms;
@@ -523,6 +525,7 @@ static void answered(int code, long retry_after, const char *name, uint32_t now_
             snprintf(line, sizeof line, "sent%s, try %d of %d (%d)", now_text(t), q.tries + 1, DIAGSVC_TRIES, code);
         logf_(CFG_LOG_INFO, "start-up recording: sent (try %d, %d, stored as %s%s)", q.tries + 1, code, name,
               q.no_dates ? "; " NO_DATES_NOTE : "");
+        delivered = 1;
         final(line);
         return;
     }

@@ -67,6 +67,48 @@ static void j_hex(jw_t *w, const char *k, uint64_t v, int digits)
 
 /* ---- the parts -------------------------------------------------------------- */
 
+static void vfc_snapshot(jw_t *w, v90m_vfc vf, int r, v90m_vfc_start vs, int vs_result)
+{
+    int i;
+    size_t got = r < 0 ? 0 : vf.size;
+    open_(w, "vfc", '{');
+    j_int(w, "result", r);
+    S_INT(w, got, v90m_vfc, vf, valid);
+    if (FILLED(got, v90m_vfc, c)) {
+        open_(w, "c", '['); for (i = 0; i < 5; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vf.c[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
+    } else j_null(w, "c");
+    if (FILLED(got, v90m_vfc, c_copies)) {
+        open_(w, "c_copies", '['); for (i = 0; i < 5; i++) { sep(w); sb_i32(w->b, vf.c_copies[i]); } close_(w, ']');
+    } else j_null(w, "c_copies");
+    S_INT(w, got, v90m_vfc, vf, c_other);
+    if (FILLED(got, v90m_vfc, a)) {
+        open_(w, "a", '['); for (i = 0; i < 7; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vf.a[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
+    } else j_null(w, "a");
+    S_INT(w, got, v90m_vfc, vf, idle_bits); S_INT(w, got, v90m_vfc, vf, onset_ms);
+    close_(w, '}');
+
+    r = vs_result; got = r < 0 ? 0 : vs.size;
+    open_(w, "vfc_start", '{');
+    j_int(w, "result", r);
+    S_INT(w, got, v90m_vfc_start, vs, valid);
+    if (FILLED(got, v90m_vfc_start, error)) { j_int(w, "error", vs.error); j_str(w, "error_name", v90m_err_name(vs.error)); }
+    else { j_null(w, "error"); j_null(w, "error_name"); }
+    S_INT(w, got, v90m_vfc_start, vs, rx_sw); S_HEX(w, got, v90m_vfc_start, vs, r_far, 4); S_HEX(w, got, v90m_vfc_start, vs, r_ours, 4);
+    S_INT(w, got, v90m_vfc_start, vs, line_db10); S_INT(w, got, v90m_vfc_start, vs, known_bad); S_INT(w, got, v90m_vfc_start, vs, t1_sw);
+    S_INT(w, got, v90m_vfc_start, vs, webtv); S_INT(w, got, v90m_vfc_start, vs, c0_webtv);
+    S_HEX(w, got, v90m_vfc_start, vs, c0, 8); S_HEX(w, got, v90m_vfc_start, vs, cx, 8);
+    S_HEX(w, got, v90m_vfc_start, vs, win, 16); S_INT(w, got, v90m_vfc_start, vs, win_bits);
+    S_INT(w, got, v90m_vfc_start, vs, s_ms); S_INT(w, got, v90m_vfc_start, vs, s_dbm10); S_INT(w, got, v90m_vfc_start, vs, res_dbm10);
+    S_INT(w, got, v90m_vfc_start, vs, e_after_sw); S_INT(w, got, v90m_vfc_start, vs, s_late); S_INT(w, got, v90m_vfc_start, vs, s_drops);
+    S_INT(w, got, v90m_vfc_start, vs, drop_bad); S_INT(w, got, v90m_vfc_start, vs, n_rec);
+    if (FILLED(got, v90m_vfc_start, rec)) {
+        open_(w, "rec", '['); for (i = 0; i < 6; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vs.rec[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
+    } else j_null(w, "rec");
+    S_INT(w, got, v90m_vfc_start, vs, clock_ppm); S_INT(w, got, v90m_vfc_start, vs, rockwell);
+    close_(w, '}');
+
+}
+
 static void recording(jw_t *w, const diagcap_t *r)
 {
     open_(w, "recording", '{');
@@ -85,7 +127,22 @@ static void recording(jw_t *w, const diagcap_t *r)
     /* where data mode began (the modem connected), when the call got there */
     if (r->data_at != DIAGCAP_NO_DATA) j_u32(w, "data_mode_sample", r->data_at);
     else j_null(w, "data_mode_sample");
-    j_str(w, "kept", r->cut == DIAGCAP_CUT_EC
+    if (r->rt.n) {
+        const v90m_stats *x = &r->rt.stats;
+        open_(w, "retrain", '{');
+        j_u32(w, "start_sample", r->rt.start);
+        j_u32(w, "file_sample", r->rt.offset);
+        j_u32(w, "samples", r->rt.n);
+        j_bool(w, "capped", r->rt.n == DIAGCAP_RETRAIN_SAMPLES);
+        j_bool(w, "resumed", r->rt.resumed);
+        j_str(w, "cause", v90m_cause_name(r->rt.cause.last));
+        j_str(w, "modulation", v90m_conn_name(x->modulation));
+        j_int(w, "tx_bps", x->tx_bps); j_int(w, "rx_bps", x->rx_bps);
+        j_int(w, "snr_db10", x->snr_db10); j_int(w, "rtd", x->rtd); j_int(w, "echo_delay", x->echo_delay);
+        vfc_snapshot(w, r->rt.vf, r->rt.vf_result, r->rt.vs, r->rt.vs_result);
+        close_(w, '}');
+    }
+    j_str(w, "kept", r->rt.n ? "start-up and latest retrain only, no intervening data" : r->cut == DIAGCAP_CUT_EC
                      ? "up to the sample in which error control came up (V.42's detection exchange after data mode"
                        " included); nothing after it was recorded"
                      : r->cut == DIAGCAP_CUT_NO_EC
@@ -266,42 +323,9 @@ static void modem(jw_t *w, const srv_t *s)
     S_INT(w, got, v90m_echo, ec, far_delay); S_INT(w, got, v90m_echo, ec, far_peak); S_INT(w, got, v90m_echo, ec, far_loss_db10);
     close_(w, '}');
 
-    memset(&vf, 0, sizeof vf); r = v90m_get_vfc(m, &vf, sizeof vf); got = r < 0 ? 0 : vf.size;
-    open_(w, "vfc", '{');
-    j_int(w, "result", r);
-    S_INT(w, got, v90m_vfc, vf, valid);
-    if (FILLED(got, v90m_vfc, c)) {
-        open_(w, "c", '['); for (i = 0; i < 5; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vf.c[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
-    } else j_null(w, "c");
-    if (FILLED(got, v90m_vfc, c_copies)) {
-        open_(w, "c_copies", '['); for (i = 0; i < 5; i++) { sep(w); sb_i32(w->b, vf.c_copies[i]); } close_(w, ']');
-    } else j_null(w, "c_copies");
-    S_INT(w, got, v90m_vfc, vf, c_other);
-    if (FILLED(got, v90m_vfc, a)) {
-        open_(w, "a", '['); for (i = 0; i < 7; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vf.a[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
-    } else j_null(w, "a");
-    S_INT(w, got, v90m_vfc, vf, idle_bits); S_INT(w, got, v90m_vfc, vf, onset_ms);
-    close_(w, '}');
-
-    memset(&vs, 0, sizeof vs); r = v90m_get_vfc_start(m, &vs, sizeof vs); got = r < 0 ? 0 : vs.size;
-    open_(w, "vfc_start", '{');
-    j_int(w, "result", r);
-    S_INT(w, got, v90m_vfc_start, vs, valid);
-    if (FILLED(got, v90m_vfc_start, error)) { j_int(w, "error", vs.error); j_str(w, "error_name", v90m_err_name(vs.error)); }
-    else { j_null(w, "error"); j_null(w, "error_name"); }
-    S_INT(w, got, v90m_vfc_start, vs, rx_sw); S_HEX(w, got, v90m_vfc_start, vs, r_far, 4); S_HEX(w, got, v90m_vfc_start, vs, r_ours, 4);
-    S_INT(w, got, v90m_vfc_start, vs, line_db10); S_INT(w, got, v90m_vfc_start, vs, known_bad); S_INT(w, got, v90m_vfc_start, vs, t1_sw);
-    S_INT(w, got, v90m_vfc_start, vs, webtv); S_INT(w, got, v90m_vfc_start, vs, c0_webtv);
-    S_HEX(w, got, v90m_vfc_start, vs, c0, 8); S_HEX(w, got, v90m_vfc_start, vs, cx, 8);
-    S_HEX(w, got, v90m_vfc_start, vs, win, 16); S_INT(w, got, v90m_vfc_start, vs, win_bits);
-    S_INT(w, got, v90m_vfc_start, vs, s_ms); S_INT(w, got, v90m_vfc_start, vs, s_dbm10); S_INT(w, got, v90m_vfc_start, vs, res_dbm10);
-    S_INT(w, got, v90m_vfc_start, vs, e_after_sw); S_INT(w, got, v90m_vfc_start, vs, s_late); S_INT(w, got, v90m_vfc_start, vs, s_drops);
-    S_INT(w, got, v90m_vfc_start, vs, drop_bad); S_INT(w, got, v90m_vfc_start, vs, n_rec);
-    if (FILLED(got, v90m_vfc_start, rec)) {
-        open_(w, "rec", '['); for (i = 0; i < 6; i++) { sep(w); sb_puts(w->b, "\"0x"); { char t[16]; snprintf(t, sizeof t, "%08lx", (unsigned long)vs.rec[i]); sb_puts(w->b, t); } sb_putc(w->b, '"'); } close_(w, ']');
-    } else j_null(w, "rec");
-    S_INT(w, got, v90m_vfc_start, vs, clock_ppm); S_INT(w, got, v90m_vfc_start, vs, rockwell);
-    close_(w, '}');
+    memset(&vf, 0, sizeof vf); r = v90m_get_vfc(m, &vf, sizeof vf);
+    memset(&vs, 0, sizeof vs);
+    { int result = v90m_get_vfc_start(m, &vs, sizeof vs); vfc_snapshot(w, vf, r, vs, result); }
 
     /* v90m_get_status: its members past the plain getters' (the symbol
      * rates and the host's line events); the rest is above */

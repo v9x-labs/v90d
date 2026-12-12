@@ -76,15 +76,33 @@ jobs:
           [ "v$v" = "$t" ] || { echo "fw/VERSION says $v, the tag is $TAG"; exit 1; }
 
       - name: HT801 / HT802 / HT813 images
+        env:
+          V90D_UPLOAD_TOKEN: ${{ secrets.V90D_UPLOAD_TOKEN }}
         run: |
           make -C fw release
           cp fw/build/release/v90d-ht802fw.bin fw/build/release/v90d-ht801fw.bin fw/build/release/v90d-ht813fw.bin .
 
       - name: OBi200 image (and its tests)
+        env:
+          V90D_UPLOAD_TOKEN: ${{ secrets.V90D_UPLOAD_TOKEN }}
         run: |
           BASE=$(sh fw/obi/getbase.sh)
           make -C fw/obi test BASE="$BASE"
           cp fw/obi/build/v90d-obi200.fw .
+
+      - name: Verify upload support in release binaries
+        if: env.TAG != '' && github.repository == 'v9x-labs/v90d'
+        env:
+          V90D_UPLOAD_TOKEN: ${{ secrets.V90D_UPLOAD_TOKEN }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          token = os.environ["V90D_UPLOAD_TOKEN"].encode()
+          for name in ("v90d-arm", "v90d-obi"):
+              if not token or token not in Path("srv/build", name).read_bytes():
+                  raise SystemExit(f"Missing upload credential in {name}")
+          PYTHON
 
       - name: Attach to the release
         if: env.TAG != ''

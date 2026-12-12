@@ -646,10 +646,17 @@ static void test_vfc_start(void)
  * One sample of the call each way, *rx the caller's next sample to us;
  * deaf: the caller hears silence, so it never reads our answer. 0 once
  * our end has ended */
+static int json_ok(const char *z);
+static diagcap_t vr_rec;
+static uint8_t vr_buf[DIAGCAP_BYTES];
 static int vr_tick(int16_t *rx, int deaf)
 {
     uint8_t tx;
+    uint32_t at = VD.call_ms * 8u + VD.sub;
     if (!dce_tick_lin(&VD, *rx, &tx)) return 0;
+    if (VD.stopped && VD.retraining && !VD.moving)
+        diagcap_retrain(&vr_rec, VD.modem, at, *rx, tx);
+    else if (vr_rec.rt.active) diagcap_retrain(&vr_rec, NULL, at, 0, 0);
     *rx = vfccall_tick(&VC, deaf ? 0 : v90m_g711_decode(0, tx));
     return 1;
 }
@@ -667,6 +674,10 @@ static void test_vfc_retrain(void)
     int i, alive = 1;
     printf("  a V.FC caller's retrains:\n");
     status_init(&st);
+    diagcap_init(&vr_rec, vr_buf);
+    CHECK_EQ_I(diagcap_begin(&vr_rec, &VD, 0xff), 0);
+    diagcap_put(&vr_rec, 1, 2);
+    diagcap_cut(&vr_rec, DIAGCAP_CUT_EC);
     vc_keep = 1;
     CHECK(vfc_run(0, 0, 0, 0));
     vc_keep = 0;
@@ -702,7 +713,14 @@ static void test_vfc_retrain(void)
             CHECK_EQ_I(k.tx_before, 14400); CHECK_EQ_I(k.rx_before, 14400);
             CHECK_EQ_I(k.tx_after, 14400); CHECK_EQ_I(k.rx_after, 14400);
             CHECK_EQ_I(ds.retraining, 0);
-            for (t = 0; t < 8000 && alive; t++) alive = vr_tick(&rx, 0);
+            CHECK(vr_rec.rt.resumed && vr_rec.rt.n > 0 && vr_rec.rt.offset == 80);
+            CHECK_EQ_I(vr_rec.rt.cause.last, V90M_CAUSE_FAR);
+            CHECK_EQ_I(vr_rec.rt.stats.tx_bps, 14400);
+            {
+                size_t bytes = diagcap_size(&vr_rec);
+                for (t = 0; t < 8000 && alive; t++) alive = vr_tick(&rx, 0);
+                CHECK_EQ_I(diagcap_size(&vr_rec), bytes);
+            }
         } else {
             CHECK(!alive);
             CHECK_EQ_I(ds.end_reason, DCE_END_RETRAIN_FAILED);
@@ -770,6 +788,22 @@ static void test_vfc_retrain(void)
            t / 8000.0, dce_end_name(ds.end_reason), h.neg.error, h.neg.retrains, h.neg.n_stops,
            h.neg.kept_stops ? h.neg.stops[h.neg.kept_stops - 1].open : -1,
            h.neg.kept_stops ? (unsigned)h.neg.stops[h.neg.kept_stops - 1].dur_ms : 0u);
+    {
+        static srv_t box;
+        static char details[DIAGJSON_MAX];
+        box.dce = VD;
+        box.ds = ds;
+        status_init(&box.status);
+        status_add_call(&box.status, &h);
+        CHECK(diagjson_build(&box, 1, &vr_rec, details, sizeof details) > 0);
+        CHECK(json_ok(details));
+        CHECK(strstr(details, "\"retrain\":{\"start_sample\":") != NULL);
+        CHECK(strstr(details, "\"file_sample\":80,\"samples\":120000,\"capped\":true,\"resumed\":false") != NULL);
+        CHECK(strstr(details, "VFCA_ERR_RETRAIN") != NULL);
+    }
+    CHECK_EQ_I(vr_rec.rt.n, DIAGCAP_RETRAIN_SAMPLES);
+    CHECK(!vr_rec.rt.resumed);
+    CHECK_EQ_I(diagcap_size(&vr_rec), 8 + 240 + DIAGCAP_RETRAIN_SAMPLES * 3);
     CHECK(!alive && t > 8000L * 29 && t < 8000L * 32);
     CHECK_EQ_I(ds.end_reason, DCE_END_RETRAIN_FAILED); CHECK_EQ_I(ds.retraining, 0);
     CHECK_EQ_I(h.end, ST_END_RETRAIN_FAILED);
@@ -3578,8 +3612,8 @@ static void test_startup_rec_unit(void)
     diagcap_t r;
     long i;
     printf("  start-up recorder:\n");
-    CHECK_EQ_I(DIAGCAP_BYTES, 960008);
-    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC)));      /* off unless turned on */
+    CHECK_EQ_I(DIAGCAP_START_BYTES, 960008);
+    CHECK(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC));
     diagcap_init(&r, NULL);
     CHECK_EQ_I(diagcap_begin(&r, &r, 0xFF), -1);                    /* no memory: nothing */
     diagcap_init(&r, mem);
@@ -3591,8 +3625,8 @@ static void test_startup_rec_unit(void)
     for (i = 0; i < DIAGCAP_SAMPLES + 5000; i++) diagcap_put(&r, (int16_t)(i * 7), (uint8_t)i);
     CHECK_EQ_I(r.state, DIAGCAP_DONE); CHECK_EQ_I(r.cut, DIAGCAP_CUT_CAP);
     CHECK_EQ_I(r.n, DIAGCAP_SAMPLES);
-    CHECK_EQ_I(diagcap_size(&r), DIAGCAP_BYTES);
-    CHECK(mem[DIAGCAP_BYTES - 1] == (uint8_t)(DIAGCAP_SAMPLES - 1));
+    CHECK_EQ_I(diagcap_size(&r), DIAGCAP_START_BYTES);
+    CHECK(mem[DIAGCAP_START_BYTES - 1] == (uint8_t)(DIAGCAP_SAMPLES - 1));
     /* a short one: the last block filled with silence */
     CHECK_EQ_I(diagcap_begin(&r, &r, 0x7F), 0);
     CHECK_EQ_I(r.seq, 2);
@@ -3648,7 +3682,7 @@ static void test_startup_rec_unit(void)
         for (i = 0; i < 9000; i++) diagcap_put(&r, 2, 2);
         CHECK_EQ_I(r.state, DIAGCAP_DONE); CHECK_EQ_I(r.cut, DIAGCAP_CUT_CAP);
         CHECK_EQ_I(r.n, DIAGCAP_SAMPLES - 4000);
-        CHECK(mem[DIAGCAP_BYTES - 1] == 0x7F && mem[DIAGCAP_BYTES - 240] == 0 && mem[DIAGCAP_BYTES - 239] == 0);
+        CHECK(mem[DIAGCAP_START_BYTES - 1] == 0x7F && mem[DIAGCAP_START_BYTES - 240] == 0 && mem[DIAGCAP_START_BYTES - 239] == 0);
         CHECK(!strcmp(diagcap_cut_name(DIAGCAP_CUT_NO_EC), "no_error_control"));
         diagcap_drop(&r);
         CHECK_EQ_I(r.data_at, DIAGCAP_NO_DATA);
@@ -3657,11 +3691,12 @@ static void test_startup_rec_unit(void)
     CHECK_EQ_I(diagcap_size(&r), 0);
 }
 
-/* off unless the owner turns it on: a recorder given, the switch off */
+/* explicitly disabled: a recorder given, the switch off */
 static void test_startup_rec_off(void)
 {
     cfg_t c;
     base_cfg(&c); c.rings = 0;
+    c.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
     CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC));
     diagcap_init(&REC, rec_mem);
     line_init();
@@ -3980,7 +4015,7 @@ static void test_startup_rec_cap(void)
     CHECK(tap_n > DIAGCAP_SAMPLES);
     CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_CAP);
     CHECK_EQ_I(REC.n, DIAGCAP_SAMPLES);
-    CHECK_EQ_I(diagcap_size(&REC), DIAGCAP_BYTES);
+    CHECK_EQ_I(diagcap_size(&REC), DIAGCAP_START_BYTES);
     CHECK(rec_matches(&REC, DIAGCAP_SAMPLES));
     hang_up();
     rec_json_check(&c, "\"cut\":\"cap\"");

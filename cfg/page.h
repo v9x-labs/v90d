@@ -354,7 +354,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  for(i=0;i<2;i++)tb[i].setAttribute('aria-selected',i===k?'true':'false');\n" \
     "  pn[0].className=k?'off':'';pn[0].setAttribute('aria-hidden',k?'true':'false');\n" \
     "  if(k)pn[1].removeAttribute('hidden');else pn[1].setAttribute('hidden','');\n" \
-    "  pop.at=k;pop.stops=[tb[0],tb[1],k?pn[1]:t,c,x];\n" \
+    "  pop.at=k;pop.stops=[tb[0],tb[1],k?pn[1]:t,c];if(send&&!send.disabled)pop.stops.push(send);pop.stops.push(x);\n" \
     " }\n" \
     " l.onkeydown=function(e){\n" \
     "  e=e||window.event;var k=e.keyCode,j=e.target===tb[1]?1:0;\n" \
@@ -370,6 +370,32 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  if(k&&!ok){pick(0);t.focus();t.select();}else if(k)c.focus();\n" \
     "  s.innerHTML='';s.appendChild(d.createTextNode(ok?'Copied':'Press Ctrl+C to copy'));\n" \
     " };\n" \
+    " var dialog=pop,send,note,waiting=false;\n" \
+    " function recording(dest){\n" \
+    "  if(dialog!==pop)return;\n" \
+    "  var r=new XMLHttpRequest();\n" \
+    "  r.open(dest?'POST':'GET','/calls/recording?'+q,true);\n" \
+    "  if(dest){send.disabled=true;r.setRequestHeader('X-Send-Recording',dest);}\n" \
+    "  r.onloadend=function(){\n" \
+    "   if(dialog!==pop)return;\n" \
+    "   var msg=r.responseText||'',ok=r.status===200&&/^text\\/plain/.test(r.getResponseHeader('Content-Type')||'');\n" \
+    "   if(!ok&&!note)return;\n" \
+    "   if(!note){note=make('div','sendnote','',w);note.setAttribute('role','status');}\n" \
+    "   if(!ok)msg=r.status===404?'Recording no longer available.':'Could not check upload. Reopen the call log.';\n" \
+    "   if(ok&&msg.indexOf('https://')===0){\n" \
+    "    if(!send){send=button('Send recording',p);p.insertBefore(send,x);}\n" \
+    "    send.disabled=false;send.onclick=function(){recording(msg);};\n" \
+    "    note.textContent=(waiting?'Upload failed. Try again. ':'')+'Send start-up and any retrain audio, modem diagnostics and device ID to '+msg;\n" \
+    "   }else{\n" \
+    "    if(send)send.disabled=true;\n" \
+    "    note.textContent=msg;\n" \
+    "    if(msg.indexOf('Queued.')===0){waiting=true;setTimeout(function(){recording();},3000);}\n" \
+    "   }\n" \
+    "   pick(pop.at);\n" \
+    "  };\n" \
+    "  r.send();\n" \
+    " }\n" \
+    " if(q)recording();\n" \
     " x.onclick=close;\n" \
     " pick(0);\n" \
     " pop.onclick=function(e){if((e||window.event).target===pop)close();};\n" \

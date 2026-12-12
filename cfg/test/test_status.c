@@ -1548,7 +1548,7 @@ static void test_startup_rec(void)
     CHECK(has(json, "\"startup_recording\":true,"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
-    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on, line 1: each call's start-up is recorded for diagnosis and sent after the call</td></tr>"));
+    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on, line 1: start-up and latest retrain kept in RAM. Use Send recording in the Call Log after a failure</td></tr>"));
     CHECK(has(html, "<tr><th>Last Upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 &lt;x&gt;</td></tr>"));
     status_diag(NULL, NULL);
 

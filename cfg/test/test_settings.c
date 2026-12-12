@@ -736,7 +736,7 @@ static void test_modem_switches(void)
                          "&retrain_clean=on&v92_rate_up=on&click_reneg=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT(CFG_OPT_UP_SLIP) | CFG_OPT(CFG_OPT_V32_SLIP) | CFG_OPT(CFG_OPT_V90_SLIP)
                          | CFG_OPT(CFG_OPT_RETRAIN_CLEAN) | CFG_OPT(CFG_OPT_V92_RATE_UP) | CFG_OPT(CFG_OPT_CLICK_RENEG)
-                         | CFG_OPT(CFG_OPT_VFC_WEBTV));
+                         | CFG_OPT(CFG_OPT_VFC_WEBTV) | CFG_OPT(CFG_OPT_STARTUP_REC));
     /* the WebTV adaptations: on by default, off from the page */
     CHECK_EQ_I(apply(&c, "vfc_webtv=off", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS & ~CFG_OPT(CFG_OPT_VFC_WEBTV));
@@ -944,16 +944,18 @@ static void test_diag_settings(void)
     n = settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html);
     CHECK(n > 0);
     CHECK(has(html, "<section><h2>Start-up recording for diagnosis</h2>"));
-    CHECK(has(html, "<select name=\"startup_recording\"><option value=\"off\" selected>Off: nothing is recorded</option>"));
+    CHECK(has(html, "<select name=\"startup_recording\"><option value=\"off\">Off: nothing is recorded</option>"));
     CHECK(has(html, "from our answer onwards, both ways"));
     CHECK(has(html, "to the moment error control comes up (with the short V.42 detection exchange after"));
     CHECK(has(html, "for a call without error control, to the connect itself; 40 seconds at"));
     CHECK(has(html, "Nothing dialed before the answer and nothing of the call's data"));
-    CHECK(has(html, "it is sent over https to the upload address"));
+    CHECK(has(html, "Send recording in a failed call log to send it over HTTPS to the upload address"));
     CHECK(has(html, "without user names, passwords or phone numbers"));
     CHECK(has(html, "kept in memory only, never written to the box's flash"));
-    CHECK(has(html, "(none is set: nothing is sent)"));
-    /* turned on for port 1, and for port 2 on its own page */
+    CHECK(has(html, "(Netstalgia if provisioned)"));
+    /* exercise opt-in for previously disabled ports */
+    c.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
+    c.port2.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
     CHECK_EQ_I(apply(&c, "startup_recording=on", &out), SETTINGS_OK);
     CHECK(CFG_ON(&out, CFG_OPT_STARTUP_REC) && !CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
     CHECK_EQ_I(apply(&c, "port=2&startup_recording=on", &out), SETTINGS_OK);
@@ -969,7 +971,7 @@ static void test_diag_settings(void)
     CHECK(has(html, "<input type=\"text\" name=\"diag_upload_url\" size=\"50\" maxlength=\"160\" placeholder=\"https://example.net/debug/capture\" value=\"\">"));
     CHECK(has(html, "<input type=\"text\" name=\"diag_token_header\" size=\"24\" maxlength=\"40\" value=\"X-Capture-Token\">"));
     CHECK(has(html, "<input type=\"password\" name=\"diag_upload_token\" size=\"24\" maxlength=\"64\" autocomplete=\"new-password\">"));
-    CHECK(has(html, "No token is set: nothing is sent until one is."));
+    CHECK(has(html, "The built-in token, if present, works only for Netstalgia."));
     CHECK(has(html, "with the token in the header named above"));
     CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
     CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the firmware's build time for the date (a certificate that expired before the build, a wrong root or a wrong name are still refused) and says so."));

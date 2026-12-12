@@ -525,6 +525,7 @@ static void test_answers(void)
         url_set();
         diagsvc_config(url, "X-Capture-Token", "tok-9f8e7d6c");
         offer(sizeof cap_big, 1);
+        CHECK(!diagsvc_delivered());
         CHECK(diagsvc_pending());
         res = diagsvc_result();
         CHECK(res && strstr(res, "waits to be sent"));
@@ -535,6 +536,7 @@ static void test_answers(void)
         CHECK_EQ_I(server_requests(), 1);
         CHECK(request_complete(0));
         CHECK(request_ok(0, cap_big, sizeof cap_big, "X-Capture-Token", "tok-9f8e7d6c", "2-1"));
+        CHECK(diagsvc_delivered());
         res = diagsvc_result();
         CHECK(res && !strncmp(res, "sent", 4) && strstr(res, "try 1 of 3")
               && strstr(res, "stored as 2026-12-02/00-0b-82-12-34-56_2-1.cap"));

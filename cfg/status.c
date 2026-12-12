@@ -479,7 +479,7 @@ int status_render_bbs(status_bbs_rows rows, void *ctx, const char *query, size_t
     "border-radius:2px;box-shadow:0 12px 40px rgba(0,0,0,.4);overflow:hidden}" \
     ".pop textarea{display:block;width:100%;height:60vh;padding:12px 14px;border:0;resize:vertical;" \
     "background:var(--pn);color:var(--fg);font:13px/1.5 ui-monospace,monospace;white-space:pre}" \
-    ".pop p{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:0;" \
+    ".pop .sendnote{padding:0 14px 12px;overflow-wrap:anywhere;font-size:13px;color:var(--mu)}.pop p{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:10px;margin:0;" \
     "padding:12px 14px;border-top:1px solid var(--ln)}" \
     ".pop p span{margin-right:auto;color:var(--mu)}" \
     ".pop input[type=button]{padding:9px 26px;font-weight:700;letter-spacing:.08em;" \
@@ -1173,7 +1173,7 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
     h_open(&b, "Start-up Recording");
     if (diag_ports && diag_ports[0]) {
         sb_puts(&b, "on, "); html_text(&b, diag_ports, 32);
-        sb_puts(&b, ": each call's start-up is recorded for diagnosis and sent after the call");
+        sb_puts(&b, ": start-up and latest retrain kept in RAM. Use Send recording in the Call Log after a failure");
     } else sb_puts(&b, "off");
     h_close(&b);
     if (diag_upload) { h_open(&b, "Last Upload"); html_text(&b, diag_upload, STATUS_DIAG_UPLOAD_MAX); h_close(&b); }

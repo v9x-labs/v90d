@@ -264,3 +264,9 @@ $(BUILD)/arm_test_srv: test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC_ARM) $(H
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC_ARM) $(LDLIBS)
 clean:
 	rm -rf $(BUILD)
+
+.PHONY: check-diag-token
+$(BUILD)/diagtoken.h: check-diag-token mkdiagtoken.py
+	@mkdir -p $(BUILD)
+	@python3 mkdiagtoken.py
+$(BUILD)/v90d $(BUILD)/v90d-arm $(BUILD)/v90d-obi $(BUILD)/v90d-nstest: $(BUILD)/diagtoken.h

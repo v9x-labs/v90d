@@ -16,6 +16,7 @@ int diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence)
     r->cut = DIAGCAP_CUT_NONE;
     r->n = 0;
     r->data_at = DIAGCAP_NO_DATA;
+    memset(&r->rt, 0, sizeof r->rt);
     r->seq++;
     r->owner = owner;
     r->silence = silence;
@@ -81,10 +82,41 @@ void diagcap_note_decision(diagcap_t *r, const v90m_decision *d)
     else r->dec_more++;
 }
 
+void diagcap_retrain(diagcap_t *r, const v90m_t *modem, uint32_t sample, int16_t heard, uint8_t sent)
+{
+    if (r->state != DIAGCAP_DONE) return;
+    if (!modem) {
+        r->rt.active = 0;
+        r->rt.resumed = 1;
+        return;
+    }
+    if (!r->rt.active) {
+        memset(&r->rt, 0, sizeof r->rt);
+        r->rt.active = 1;
+        r->rt.start = sample;
+        r->rt.offset = (r->n + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK * DIAGCAP_BLOCK;
+        v90m_get_stats(modem, &r->rt.stats);
+        v90m_get_restarts(modem, &r->rt.cause);
+        r->rt.vf_result = v90m_get_vfc(modem, &r->rt.vf, sizeof r->rt.vf);
+        r->rt.vs_result = v90m_get_vfc_start(modem, &r->rt.vs, sizeof r->rt.vs);
+    }
+    if (r->rt.n < DIAGCAP_RETRAIN_SAMPLES) {
+        uint32_t pos = r->rt.offset + r->rt.n++;
+        /* Pad before use, including when a shorter retrain replaces one. */
+        if (!(pos % DIAGCAP_BLOCK)) {
+            uint8_t *blk = r->buf + DIAGCAP_HDR + (pos / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+            memset(blk, 0, 2 * DIAGCAP_BLOCK);
+            memset(blk + 2 * DIAGCAP_BLOCK, r->silence, DIAGCAP_BLOCK);
+        }
+        store(r->buf, pos, heard, sent);
+    }
+}
+
 size_t diagcap_size(const diagcap_t *r)
 {
     if (r->state != DIAGCAP_DONE || !r->n) return 0;
-    return DIAGCAP_HDR + (size_t)((r->n + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+    uint32_t n = r->rt.n ? r->rt.offset + r->rt.n : r->n;
+    return DIAGCAP_HDR + (size_t)((n + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
 }
 
 const char *diagcap_cut_name(diagcap_cut_t c)

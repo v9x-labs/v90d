@@ -154,14 +154,14 @@
  *                             before, 3 s later, and V.23 still last. Not
  *                             with v23_half or v23_caller_fwd, nor with
  *                             bell103 on and v21 off: V.23 stays last.
- *   startup_recording [off]   the daemon's, not the modem's: each call's
+ *   startup_recording [on]    the daemon's, not the modem's: each call's
  *                             start-up as the modem heard and sent it, kept
  *                             in memory from our answer until error control
  *                             comes up (LAPM or MNP found by V.42's
  *                             detection, which is kept), or to the connect
  *                             only when the call goes on without error
  *                             control, or 40 s, whichever is first, and
- *                             sent after the call to [diag] upload_url for
+ *                             sent on request for a failed call for
  *                             diagnosis (srv/diagcap.h)
  *   rings = 1               rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
@@ -257,18 +257,17 @@
  *
  *   [diag]
  *   Where the start-up recordings of a port with startup_recording = on go
- *   (srv/diagcap.h): each is sent once its call has ended and every line
+ *   (srv/diagcap.h): sent only on request after a failure and every line
  *   is on hook, as one multipart POST over https with the server's
  *   certificate checked (srv/diagsvc.h), tried a few times and then
- *   dropped. Nothing is sent while the URL or the token is empty.
+ *   dropped. A firmware token is only used for Netstalgia.
  *   upload_url = ""           https://HOST[:PORT][/PATH], at most
  *                             CFG_DIAG_URL_MAX octets: HOST a name of
  *                             letters, digits, dots and hyphens, PATH
  *                             printable ASCII without blanks, quotes,
  *                             backslashes or #. https only: the token and
  *                             the recording never go in the clear. Empty:
- *                             nothing is sent (the newest recording stays in
- *                             memory until the next call replaces it)
+ *                             use the built-in Netstalgia destination if provisioned
  *   token_header = X-Capture-Token
  *                             the request header the token goes in: 1..40
  *                             of the characters a header name may have
@@ -369,13 +368,13 @@ enum {
     CFG_OPT_STARTUP_REC,    /* startup_recording: not the library's: each call's start-up recorded
                                in memory for diagnosis, until error control comes up (or to the
                                connect without it) or 40 s, and
-                               sent after the call to [diag] upload_url (srv/diagcap.h); off */
+                               sent on request for failed calls (srv/diagcap.h); on */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
 #define CFG_OPT_ALL        (CFG_OPT(CFG_OPT_COUNT) - 1u)
 #define CFG_OPT_DEFAULTS   (CFG_OPT(CFG_OPT_ECHO_SEARCH) | CFG_OPT(CFG_OPT_QC) | CFG_OPT(CFG_OPT_V34_3429) \
-                            | CFG_OPT(CFG_OPT_VFC_WEBTV))
+                            | CFG_OPT(CFG_OPT_VFC_WEBTV) | CFG_OPT(CFG_OPT_STARTUP_REC))
 /* is switch i of a cfg_t (or cfg_port_t) on */
 #define CFG_ON(c, i)       ((int)(((c)->opts >> (i)) & 1u))
 /* the key of switch i ("vfc", ...); NULL outside 0..CFG_OPT_COUNT-1 */

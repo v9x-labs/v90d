@@ -473,7 +473,7 @@ int srv_recording_done(const srv_t *s)
     return s->rec && s->rec_call && !s->rec_now && !s->in_call && s->rec->owner == (const void *)s
            && s->rec->state == DIAGCAP_DONE;
 }
-/* the call's recording stops here for good (why: DIAGCAP_CUT_*) */
+/* the start-up segment stops here (why: DIAGCAP_CUT_*) */
 static void rec_stop(srv_t *s, diagcap_cut_t why)
 {
     if (!s->rec_now) return;
@@ -1170,7 +1170,14 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
 
     if (s->in_call) {
         if (s->tel.want_hangup && !s->hangup_sent) { dce_hangup(&s->dce); s->hangup_sent = 1; }
+        uint32_t sample = s->dce.call_ms * 8u + (unsigned)s->dce.sub;
         int alive = dce_tick_lin(&s->dce, lin, &out);
+        if (alive && !s->rec_now && s->rec_call && s->rec && s->rec->owner == s) {
+            if (s->dce.stopped && s->dce.retraining && !s->dce.moving)
+                diagcap_retrain(s->rec, s->dce.modem, sample, lin, out);
+            else if (s->rec->rt.active)
+                diagcap_retrain(s->rec, NULL, sample, 0, 0);
+        }
         /* the start-up recorder (srv/diagcap.h): this sample, unless the
          * call ended with it or the start-up is over in it. Error control
          * found: kept up to here. Data mode without it, or the call ended

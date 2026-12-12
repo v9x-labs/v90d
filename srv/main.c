@@ -250,12 +250,18 @@ static int all_onhook(void)
     return !dialsvc_in_use();       /* the dial-out modem's line too */
 }
 
-/* ---- the start-up recorder (diagcap.h): opt-in per port, for diagnosis ----
+/* ---- the start-up recorder (diagcap.h): enabled by default per port, for diagnosis ----
  * One recording for the box, the newest call's: DIAGCAP_BYTES of memory
- * (40 s, both ways), taken only while some port has the switch on and
+ * (40 s startup and 15 s retrain, both ways), taken only while some port has the switch on and
  * given back when none has. In memory only: nothing of it is written to
- * flash. Sent after the call by diagsvc, the lines free. */
+ * flash. Sent on request by diagsvc, the lines free. */
+#include "diagtoken.h"
+#define DIAG_ISP "https://netstalgia.online/debug/capture"
 static diagcap_t rec;
+static struct {
+    int port, offered;
+    uint32_t number, seq, ended;
+} saved;
 static char rec_json[DIAGJSON_MAX];
 static char rec_ports[32];          /* "line 1", "line 1 and line 2", ...: for the status page */
 
@@ -270,6 +276,10 @@ static void rec_apply(void)
         if (!CFG_ON(&S[i].cfg, CFG_OPT_STARTUP_REC)) continue;
         w += snprintf(w, (size_t)(rec_ports + sizeof rec_ports - w), "%sline %d", want ? " and " : "", i + 1);
         want = 1;
+    }
+    if (saved.port && (saved.seq != rec.seq || !CFG_ON(&S[saved.port - 1].cfg, CFG_OPT_STARTUP_REC))) {
+        saved.port = 0;
+        diagsvc_drop();
     }
     if (want && !rec.buf) {
         uint8_t *m = malloc(DIAGCAP_BYTES);
@@ -291,38 +301,51 @@ static void rec_apply(void)
     }
 }
 
-/* port's call has ended: its recording, if it made one, to be sent */
-static void rec_offer(int port, uint32_t now_ms)
+/* Only a failed call can become available. The capture and JSON share
+ * the recorder generation. No network work until the operator clicks. */
+static void rec_save(int port, uint32_t now_ms)
 {
-    char who[12] = "";
-    int n;
-    size_t size;
+    const st_call_t *c = status_call(&S[port].status, 0);
     if (!srv_recording_done(&S[port])) return;
-    if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
-    size = diagcap_size(&rec);
-    n = diagjson_build(&S[port], port + 1, &rec, rec_json, sizeof rec_json);
-    if (n < 0) {
-        /* DIAGJSON_MAX leaves room to spare (a V.34 call's is some 5 KB in the
-         * host tests); were it ever short, the log says so */
-        logf_(CFG_LOG_WARN, "%sstart-up recording: its details do not fit %u octets: not sent", who, (unsigned)DIAGJSON_MAX);
-        return;
+    saved.port = 0;
+    diagsvc_drop();
+    if (!c || c->tel_result != ST_TEL_ANSWERED) return;
+    switch (c->end) {
+    case ST_END_TRAIN_FAILED: case ST_END_RETRAIN_FAILED: case ST_END_CARRIER_LOST:
+    case ST_END_AUTH_FAILED: case ST_END_ECHO_TIMEOUT: case ST_END_ERROR: break;
+    default: return;
     }
-    logf_(CFG_LOG_INFO, "%sstart-up recorded: %lu ms (%s), %lu octets; %s", who,
-          (unsigned long)(rec.n / (DIAGCAP_RATE / 1000)), diagcap_cut_name(rec.cut), (unsigned long)size,
-          live.diag_url[0] && live.diag_token[0] ? "sent once the lines are free"
-          : "no upload address or token is set (System page): kept until the next call");
-    {
-        /* the box: its LAN interface's hardware address (it has no serial
-         * number of its own); the call: the port and its number */
-        uint8_t mac[6];
-        char serial[24] = "unknown", call[24];
-        const st_call_t *c = status_call(&S[port].status, 0);
-        if (if_mac(lan_if, mac) == 0)
-            snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-        diagsvc_set_box(serial, V90D_VERSION);
-        snprintf(call, sizeof call, "%d-%lu", port + 1, c ? (unsigned long)c->number : 0ul);
-        diagsvc_offer(rec.buf, size, rec_json, (size_t)n, rec.seq, call, now_ms, now_ms);
-    }
+    if (diagjson_build(&S[port], port + 1, &rec, rec_json, sizeof rec_json) < 0) return;
+    saved.port = port + 1;
+    saved.number = c->number;
+    saved.seq = rec.seq;
+    saved.ended = now_ms;
+    saved.offered = 0;
+}
+
+static const char *rec_request(int port, uint32_t number, const char *dest, size_t len, uint32_t now)
+{
+    const char *url = live.diag_url[0] ? live.diag_url : DIAG_ISP;
+    const char *token = live.diag_url[0] ? live.diag_token : "";
+    uint8_t mac[6];
+    char serial[24] = "unknown", call[24];
+    if (port != saved.port || !saved.port || number != saved.number || saved.seq != rec.seq ||
+        rec.state != DIAGCAP_DONE || !CFG_ON(&S[port - 1].cfg, CFG_OPT_STARTUP_REC)) return NULL;
+    if (saved.offered && diagsvc_pending()) return "Queued. Waiting for upload.";
+    if (saved.offered && diagsvc_delivered()) return "Recording sent.";
+    if (!*token && !strcmp(url, DIAG_ISP) && !strcmp(live.diag_header, CFG_DIAG_HEADER_DEFAULT))
+        token = FIRMWARE_TOKEN;
+    if (!*token) return "Configure diagnostics upload in System settings.";
+    if (!dest) return url;
+    if (strlen(url) != len || memcmp(url, dest, len)) return NULL;
+    if (if_mac(lan_if, mac) == 0)
+        snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    diagsvc_set_box(serial, V90D_VERSION);
+    diagsvc_config(url, live.diag_header, token);
+    snprintf(call, sizeof call, "%d-%lu", port, (unsigned long)number);
+    diagsvc_offer(rec.buf, diagcap_size(&rec), rec_json, strlen(rec_json), rec.seq, call, saved.ended, now);
+    saved.offered = 1;
+    return "Queued. Waiting for upload.";
 }
 
 static int fw_text(void *ctx, int which, char *buf, size_t cap)
@@ -440,7 +463,6 @@ static void adopt(const cfg_t *n)
     relay_want(n);
     dialsvc_apply(n);
     radsvc_apply(n);
-    diagsvc_config(n->diag_url, n->diag_header, n->diag_token);
 }
 
 static int store(const cfg_t *n)
@@ -941,7 +963,7 @@ int main(int argc, char **argv)
     settings_set_svc_rows(bbslink_svc_rows);
     radsvc_set_nas(if_address(lan_if));
     radsvc_apply(&live);
-    diagsvc_config(live.diag_url, live.diag_header, live.diag_token);
+    H.recording = rec_request;
 
     /* The line gives us 10 ms blocks and wants each answered in time; a late
      * one costs the caller's modem its training. So: ahead of everything
@@ -1015,7 +1037,7 @@ int main(int argc, char **argv)
                     pending_n[p] = 0;               /* sent, or nobody to send it to */
                 }
             }
-            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); store_spec(p); rec_offer(p, now_ms); }
+            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); store_spec(p); rec_save(p, now_ms); }
             /* the law of the settings in force (the port's own, taken on hook):
              * no copy of the whole configuration every block */
             if (S[p].tel.state == TEL_ONHOOK && line_law[p] != (S[p].cfg.law == CFG_LAW_ALAW)) {

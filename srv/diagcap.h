@@ -8,7 +8,7 @@
  * the G.711 codeword it gave back to send. Data mode (the modem connected,
  * diagcap_mark_data) is the line between the start-up and the call's
  * data, and V.42's detection phase decides after it whether error control
- * comes up. So it stops for good at the first of:
+ * comes up. So the initial segment stops at the first of:
  *   - error control coming up (dce_rec_phase DCE_REC_EC: LAPM or MNP found
  *     by the detection): kept up to that sample, the detection exchange
  *     after data mode (the caller's ODP or first link frame) included;
@@ -29,6 +29,10 @@
  * the samples that are real are diagcap_t.n. It starts at the answer, so
  * it replays with v90m-replay -W -s 0.
  *
+ * After startup only the latest detected retrain is kept, block aligned
+ * after startup, without intervening data. Its own sample origin, length
+ * and receiver state are in recording.retrain in the accompanying JSON.
+ *
  * One recorder serves every port: the call that begins one replaces the
  * one before (a call while another port records keeps none). No
  * allocation: the caller owns the DIAGCAP_BYTES of buf. Ours. */
@@ -44,7 +48,9 @@
 #define DIAGCAP_BLOCK     80                            /* samples a block (10 ms) */
 #define DIAGCAP_BLOCK_OCTETS (DIAGCAP_BLOCK * 3)        /* 160 heard, 80 sent */
 #define DIAGCAP_HDR       8                             /* "V90DLIN1" */
-#define DIAGCAP_BYTES     (DIAGCAP_HDR + (DIAGCAP_SAMPLES / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS)  /* 960008 */
+#define DIAGCAP_START_BYTES     (DIAGCAP_HDR + (DIAGCAP_SAMPLES / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS)  /* 960008 */
+#define DIAGCAP_RETRAIN_SAMPLES (15u * DIAGCAP_RATE)
+#define DIAGCAP_BYTES (DIAGCAP_START_BYTES + 3u * DIAGCAP_RETRAIN_SAMPLES)
 #define DIAGCAP_DECISIONS 16                            /* the modem's decisions kept with it */
 #define DIAGCAP_NO_DATA   UINT32_MAX                    /* diagcap_t.data_at: not in data mode */
 
@@ -74,7 +80,20 @@ typedef struct {
     v90m_decision   dec[DIAGCAP_DECISIONS];     /* the call's decisions, the first ones */
     unsigned        n_dec;      /* kept in dec */
     unsigned        dec_more;   /* not kept: more than DIAGCAP_DECISIONS */
+    struct {
+        uint32_t start, offset, n;
+        int active, resumed;
+        v90m_stats stats;
+        v90m_restarts cause;
+        v90m_vfc vf;
+        v90m_vfc_start vs;
+        int vf_result, vs_result;
+    } rt;
 } diagcap_t;
+
+/* After startup, pass only samples explicitly marked as retraining with
+ * data stopped. NULL modem closes the window before any resumed data. */
+void diagcap_retrain(diagcap_t *r, const v90m_t *modem, uint32_t sample, int16_t heard, uint8_t sent);
 
 /* An empty recorder over buf (DIAGCAP_BYTES octets; NULL: it never records). */
 void   diagcap_init(diagcap_t *r, uint8_t *buf);
@@ -88,7 +107,7 @@ void   diagcap_put(diagcap_t *r, int16_t heard, uint8_t sent);
 /* data mode from the next sample on (the modem connected): the first call
  * counts, later ones change nothing. Nothing unless recording. */
 void   diagcap_mark_data(diagcap_t *r);
-/* stop for good (why: DIAGCAP_CUT_*): the last block filled with silence.
+/* stop startup (why: DIAGCAP_CUT_*): the last block filled with silence.
  * Unless why is DIAGCAP_CUT_EC, a recording that reached data mode is cut
  * back to the sample before it, and every sample from data mode on is
  * overwritten in buf (heard 0, sent silence). Nothing unless recording. */

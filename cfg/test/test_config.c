@@ -1074,8 +1074,8 @@ static void test_options(void)
                        "hst_fwd_full = off\nvfc_webtv = on\nv92_up_lc = off\nv23_early = off\n") != NULL);
     CHECK_EQ_S(cfg_opt_key(0), "vfc");
     CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "startup_recording");
-    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && !CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));   /* off unless turned on */
-    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC)));
+    CHECK(CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));   /* on by default */
+    CHECK(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC));
     CHECK_EQ_S(cfg_opt_key(CFG_OPT_V23_EARLY), "v23_early");
     CHECK(!CFG_ON(&c, CFG_OPT_V23_EARLY) && !CFG_ON(&c.port2, CFG_OPT_V23_EARLY));
     CHECK(!CFG_ON(&c, CFG_OPT_V92_UP_LC) && !CFG_ON(&c.port2, CFG_OPT_V92_UP_LC));
@@ -1474,12 +1474,12 @@ static void test_diag(void)
     cfg_default(&c);
     CHECK(c.diag_url[0] == 0 && c.diag_token[0] == 0);
     CHECK_EQ_S(c.diag_header, "X-Capture-Token");
-    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && !CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
+    CHECK(CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
     CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
-    CHECK(strstr(text, "\nstartup_recording = off\n") != NULL);
+    CHECK(strstr(text, "\nstartup_recording = on\n") != NULL);
 
-    CHECK_EQ_I(parse(&c, "[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://netstalgia.online/debug/capture\n"
+    CHECK_EQ_I(parse(&c, "[modem]\nstartup_recording = off\n[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://netstalgia.online/debug/capture\n"
                          "upload_token = tok-9f8e7d6c.A_b~\n"), CFG_OK);
     if (err[0]) printf("  unexpected: %s\n", err);
     CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));     /* per port */

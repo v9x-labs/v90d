@@ -194,6 +194,8 @@ typedef struct httpd {
     const status_t *status;
     const status_t *status2;        /* port 2, or NULL */
     const status_t *status_fxo;     /* the dial-out modem's calls, or NULL */
+    /* GET reports availability. POST supplies the destination shown to the operator. */
+    const char *(*recording)(int port, uint32_t number, const char *dest, size_t len, uint32_t now);
     const char     *spec_dir;       /* the calls' start-up pictures, or NULL (httpd_spec_dir) */
     int           (*save)(void *ctx, const cfg_t *newcfg);
     int           (*vpn)(void *ctx, const char *profile, size_t len); void *vpn_ctx;

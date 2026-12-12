@@ -298,7 +298,7 @@ static const opt_row_t opt_vfc[] = {
 };
 static const opt_row_t opt_rec[] = {
     { CFG_OPT_STARTUP_REC, "Start-up recording for diagnosis", { "Off: nothing is recorded",
-        "On: each call's start-up on this port is recorded and sent for diagnosis after the call" } },
+        "On: keep the latest start-up in memory for diagnosis" } },
 };
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
@@ -615,18 +615,19 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " caller gets the start-up of before, the old answer timing included. Each V.FC call's log has its"
                 " start-up as our receiver saw it, with the caller's message records.</p></section>\n");
     opt_section(&b, c, "Start-up recording for diagnosis", opt_rec, (int)(sizeof opt_rec / sizeof opt_rec[0]),
-                "<p>Off unless turned on, and meant to be on only while a modem's start-up is being"
-                " diagnosed. On: each call this port answers is recorded from our answer onwards, both ways"
+                "<p>On by default. Each call this port answers is recorded from our answer onwards, both ways"
                 " (the line's sound as the modem heard it and what it sent back), until the start-up is"
                 " over: to the moment error control comes up (with the short V.42 detection exchange after"
                 " the connect) or, for a call without error control, to the connect itself; 40 seconds at"
                 " most. Nothing dialed before the answer and nothing of the call's data (what the caller"
                 " sends and receives, its login) is ever recorded; a start-up that fails is kept up to the"
-                " 40 seconds. With it go the call's start-up details from the call log and the modem,"
+                " 40 seconds. If the modem retrains later, the box also keeps up to 15 seconds of the"
+                " latest retrain, from detection until data resumes or the call ends. It skips the gap."
+                " With it go the device ID and call details from the call log and the modem,"
                 " without user names, passwords or phone numbers. The recording is kept in memory only,"
-                " never written to the box's flash; each call's replaces the last one's. After the call,"
-                " with every line free, it is sent over https to the upload address on the System page");
-    sb_puts(&b, c->diag_url[0] ? " (" : " (none is set: nothing is sent");
+                " never written to the box's flash. The next recording replaces it. Click"
+                " Send recording in a failed call log to send it over HTTPS to the upload address");
+    sb_puts(&b, c->diag_url[0] ? " (" : " (Netstalgia if provisioned");
     if (c->diag_url[0]) { sb_html(&b, c->diag_url, sizeof c->diag_url, 0); sb_puts(&b, ")"); }
     else sb_puts(&b, ")");
     sb_puts(&b, ", for the people who make the modem software to replay. The Status page says when it"
@@ -755,7 +756,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     sb_puts(&b, " placeholder=\"https://example.net/debug/capture\" value=\"");
     sb_html(&b, c->diag_url, sizeof c->diag_url, 0);
     sb_puts(&b, "\">");
-    row_close(&b, "https:// only; empty: recordings are not sent");
+    row_close(&b, "HTTPS only. Leave empty for built-in Netstalgia uploads if provisioned.");
     row_open(&b, "Token header");
     in_open(&b, "text", fields[F_DIAGHDR].name, -1, 24, CFG_DIAG_HEADER_MAX);
     sb_puts(&b, " value=\"");
@@ -765,12 +766,12 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_open(&b, "Token");
     in_password(&b, fields[F_DIAGTOKEN].name, -1);
     row_close(&b, c->diag_token[0] ? "A token is set. Empty: keep it."
-                                   : "No token is set: nothing is sent until one is.");
+                                   : "The built-in token, if present, works only for Netstalgia.");
     row_open(&b, "Remove");
     in_check(&b, F_DIAGTOKCLR, 0, "remove the token");
     row_close(&b, "");
-    sb_puts(&b, "</table>\n<p>Where the start-up recordings go when a port's Start-up recording for"
-                " diagnosis (Modem page) is on: after each recorded call, with every line free, the box"
+    sb_puts(&b, "</table>\n<p>These settings apply when Start-up recording for"
+                " diagnosis (Modem page) is on. After you click Send recording, with every line free, the box"
                 " sends the recording and its details to this address in one POST, with the token in the"
                 " header named above, and tries three times at most before it gives the recording up."
                 " Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"
