@@ -8,11 +8,14 @@
  * DIAGSVC_FIRST_MS after the call and then further apart
  * (DIAGSVC_RETRY_MS), and then it is dropped.
  *
- * Nothing is sent while the URL or the token is empty, or while the clock
- * is not set (before CAPUP_CLOCK_FLOOR: the box has no battery clock and
- * NTP sets it after start, fw/rcS): the recording waits, and waiting is
- * not a try. The certificate's dates cannot be checked without the time
- * of day, and are never skipped.
+ * Nothing is sent while the URL or the token is empty: the recording
+ * waits, and waiting is not a try. Nor while the clock is not set (before
+ * CAPUP_CLOCK_FLOOR: the box has no battery clock, and fw/ntpsync asks NTP
+ * every 30 s until it is set), for DIAGSVC_CLOCK_WAIT_MS from the first
+ * time a recording found it so; after that, while it is still not set,
+ * the client runs with -D: the certificates' dates are not checked (they
+ * cannot be without the time of day), the chain to X1 or X2 and the name
+ * are, and the result says "certificate dates not checked: clock not set".
  *
  * The request: one HTTP/1.1 POST over TLS to the URL (https:// only),
  * the token in the header [diag] token_header, the body
@@ -20,7 +23,8 @@
  *   serial  the box: its LAN interface's hardware address
  *   fw      the firmware's version
  *   call    "<port>-<n>": the port and the call's number since start-up
- *   ended   when the call ended, UTC, ISO 8601 (2026-12-11T10:22:33Z)
+ *   ended   when the call ended, UTC, ISO 8601 (2026-12-11T10:22:33Z);
+ *           DIAGSVC_ENDED_NO_CLOCK while the clock is not set
  *   diag    file diag.json, application/json: the diagnostics
  *   cap     file startup.cap, application/octet-stream: the recording
  *           file as it is (V90DLIN1)
@@ -53,6 +57,8 @@
 #define DIAGSVC_FIRST_MS     5000u      /* after the call, the lines free */
 #define DIAGSVC_RETRY_MS     60000u     /* the wait after try n is n times this */
 #define DIAGSVC_RUN_MAX_MS   180000u    /* a try that takes longer is stopped (failed) */
+#define DIAGSVC_CLOCK_WAIT_MS 120000u  /* the clock not set this long: sent with its dates not checked */
+#define DIAGSVC_ENDED_NO_CLOCK "unknown: clock not set"
 #define DIAGSVC_RETRY_AFTER_MAX_S 3600u /* the longest Retry-After honoured */
 #define DIAGSVC_FIELD_MAX    64         /* a text field's characters, at most */
 #define DIAGSVC_NAME_MAX     80         /* the server's name for what it stored, as shown */
@@ -101,9 +107,11 @@ int diagsvc_parse_reply(const char *buf, size_t n, diagsvc_reply_t *out);
 /* tests: the program run as the TLS client (argv[0] DIAGSVC_CAPUP_NAME,
  * then HOST PORT), NULL the daemon's own file; the waits, in ms, before
  * the first try and after each failed one (count DIAGSVC_TRIES), NULL the
- * defaults; the time of day, NULL time() */
+ * defaults; the time of day, NULL time(); the wait for an unset clock
+ * before -D, 0 DIAGSVC_CLOCK_WAIT_MS */
 void diagsvc_set_prog(const char *prog);
 void diagsvc_set_waits(const uint32_t *ms);
 void diagsvc_set_clock(time_t (*now)(void));
+void diagsvc_set_clock_wait(uint32_t ms);
 
 #endif

@@ -24,6 +24,10 @@ static char box_fw[DIAGSVC_FIELD_MAX + 1];
 static const char *prog;                /* NULL: the daemon's own file */
 static uint32_t waits[DIAGSVC_TRIES] = { DIAGSVC_FIRST_MS, DIAGSVC_RETRY_MS, 2 * DIAGSVC_RETRY_MS };
 static time_t (*clock_fn)(void);
+static uint32_t clock_wait = DIAGSVC_CLOCK_WAIT_MS;
+static int      clock_unset;            /* a recording found the clock not set, and it is still not */
+static uint32_t clock_unset_ms;         /* since then */
+#define NO_DATES_NOTE "certificate dates not checked: clock not set"
 
 /* the child's exit status beyond the TLS client's own (CAPUP_*) */
 #define X_REPLY   6     /* the client ran, the answer is not HTTP */
@@ -40,6 +44,7 @@ static struct {
     char        call[DIAGSVC_FIELD_MAX + 1];
     uint32_t    end_ms;
     char        ended[DIAGSVC_FIELD_MAX + 1];   /* the try's "ended", made when it starts */
+    int         no_dates;               /* the try runs the client with -D */
     int         tries;                  /* finished and failed */
     uint32_t    next_ms;                /* the next try, not before */
     pid_t       pid;                    /* the try under way, 0 none */
@@ -47,7 +52,7 @@ static struct {
     int         err_fd;                 /* its standard error, -1 none */
     char        err[200];               /* the last line it wrote there */
     size_t      err_n;
-} q = { 0, NULL, 0, NULL, 0, 0, "", 0, "", 0, 0, 0, 0, -1, "", 0 };
+} q = { 0, NULL, 0, NULL, 0, 0, "", 0, "", 0, 0, 0, 0, 0, -1, "", 0 };
 static char result[STATUS_DIAG_UPLOAD_MAX + 1];
 static int  have_result;
 
@@ -58,6 +63,7 @@ void diagsvc_set_waits(const uint32_t *ms)
     memcpy(waits, ms ? ms : def, sizeof waits);
 }
 void diagsvc_set_clock(time_t (*now)(void)) { clock_fn = now; }
+void diagsvc_set_clock_wait(uint32_t ms) { clock_wait = ms ? ms : DIAGSVC_CLOCK_WAIT_MS; clock_unset = 0; }
 static time_t wall(void) { return clock_fn ? clock_fn() : time(NULL); }
 
 size_t diagsvc_field(char dst[DIAGSVC_FIELD_MAX + 1], const char *src)
@@ -346,7 +352,7 @@ static void child(int err_w, const char *host, unsigned port, const char *path)
     static char reply[CAPUP_REPLY_MAX];
     char bnd[32], hd[1024], p_serial[256], p_fw[256], p_call[256], p_ended[256], p_diag[256], p_cap[256], tail[64];
     char port_s[8], host_h[CFG_DIAG_URL_MAX + 8];
-    const char *argv[4];
+    const char *argv[5];
     size_t lh, ls, lf, lc, le, ld, lp, lt, fs, ff, fc, fe, body, got = 0;
     int in[2], out[2], st;
     ssize_t r;
@@ -383,7 +389,12 @@ static void child(int err_w, const char *host, unsigned port, const char *path)
 
     if (pipe2(in, O_CLOEXEC) < 0 || pipe2(out, O_CLOEXEC) < 0) _exit(X_SETUP);
     snprintf(port_s, sizeof port_s, "%u", port);
-    argv[0] = DIAGSVC_CAPUP_NAME; argv[1] = host; argv[2] = port_s; argv[3] = NULL;
+    {
+        int a = 0;
+        argv[a++] = DIAGSVC_CAPUP_NAME;
+        if (q.no_dates) argv[a++] = "-D";
+        argv[a++] = host; argv[a++] = port_s; argv[a] = NULL;
+    }
     g = fork();
     if (g < 0) _exit(X_SETUP);
     if (g == 0) {
@@ -423,16 +434,19 @@ static void child(int err_w, const char *host, unsigned port, const char *path)
     _exit(0);
 }
 
-/* "ended": the wall clock now, less the time since the call ended */
+/* "ended": the wall clock now, less the time since the call ended; with no
+ * clock no time of day is made up */
 static void make_ended(uint32_t now_ms)
 {
-    time_t t = wall() - (time_t)((uint32_t)(now_ms - q.end_ms) / 1000u);
+    time_t w = wall(), t = w - (time_t)((uint32_t)(now_ms - q.end_ms) / 1000u);
     struct tm tm;
+    if (w < CAPUP_CLOCK_FLOOR) { snprintf(q.ended, sizeof q.ended, "%s", DIAGSVC_ENDED_NO_CLOCK); return; }
     if (!gmtime_r(&t, &tm) || !strftime(q.ended, sizeof q.ended, "%Y-%m-%dT%H:%M:%SZ", &tm)) q.ended[0] = '\0';
 }
 
-static void start_try(uint32_t now_ms, const char *host, unsigned port, const char *path)
+static void start_try(uint32_t now_ms, const char *host, unsigned port, const char *path, int no_dates)
 {
+    q.no_dates = no_dates;
     int e[2];
     if (pipe(e) < 0) { q.next_ms = now_ms + waits[1]; return; }
     (void)fcntl(e[0], F_SETFD, FD_CLOEXEC);
@@ -447,13 +461,22 @@ static void start_try(uint32_t now_ms, const char *host, unsigned port, const ch
     if (q.pid < 0) { q.pid = 0; close(e[0]); q.next_ms = now_ms + waits[1]; return; }
     q.err_fd = e[0];
     q.started_ms = now_ms;
-    logf_(CFG_LOG_INFO, "start-up recording: sending it to %s (try %d of %d)", host, q.tries + 1, DIAGSVC_TRIES);
+    logf_(CFG_LOG_INFO, "start-up recording: sending it to %s (try %d of %d%s)", host, q.tries + 1, DIAGSVC_TRIES,
+          no_dates ? "; " NO_DATES_NOTE : "");
+}
+
+/* the result of a try run with -D says so */
+static void note_dates(void)
+{
+    size_t n = strlen(result);
+    if (q.no_dates && n < sizeof result - 1) snprintf(result + n, sizeof result - n, "; %s", NO_DATES_NOTE);
 }
 
 /* the recording is done with: sent, or given up for good */
 static void final(const char *text)
 {
     say(text);
+    note_dates();
     forget();
 }
 
@@ -467,6 +490,7 @@ static void failed(const char *why, uint32_t now_ms, uint32_t min_ms)
     if (q.tries >= DIAGSVC_TRIES) {
         snprintf(result, sizeof result, "dropped%s after %d tries: %s", now_text(t), DIAGSVC_TRIES, why);
         have_result = 1;
+        note_dates();
         logf_(CFG_LOG_WARN, "start-up recording: dropped after %d tries: %s", DIAGSVC_TRIES, why);
         forget();
         return;
@@ -476,6 +500,7 @@ static void failed(const char *why, uint32_t now_ms, uint32_t min_ms)
     snprintf(result, sizeof result, "try %d of %d failed%s, again in %lu s: %s", q.tries, DIAGSVC_TRIES, now_text(t),
              (unsigned long)((w + 999u) / 1000u), why);
     have_result = 1;
+    note_dates();
     logf_(CFG_LOG_INFO, "start-up recording: try %d failed: %s", q.tries, why);
 }
 
@@ -488,7 +513,8 @@ static void answered(int code, long retry_after, const char *name, uint32_t now_
             snprintf(line, sizeof line, "sent%s, try %d of %d: stored as %s", now_text(t), q.tries + 1, DIAGSVC_TRIES, name);
         else
             snprintf(line, sizeof line, "sent%s, try %d of %d (%d)", now_text(t), q.tries + 1, DIAGSVC_TRIES, code);
-        logf_(CFG_LOG_INFO, "start-up recording: sent (try %d, %d, stored as %s)", q.tries + 1, code, name);
+        logf_(CFG_LOG_INFO, "start-up recording: sent (try %d, %d, stored as %s%s)", q.tries + 1, code, name,
+              q.no_dates ? "; " NO_DATES_NOTE : "");
         final(line);
         return;
     }
@@ -530,8 +556,9 @@ static void ended(int st, uint32_t now_ms)
         return;
     }
     if (code == CAPUP_CLOCK) {
-        /* the clock went back: waiting, not a try */
-        q.next_ms = now_ms + CLOCK_RECHECK_MS;
+        /* the clock went back under the client: waiting, not a try (the
+         * next poll's clock_waits starts or goes on with the wait) */
+        q.next_ms = now_ms;
         say("a recording waits: the clock is not set yet (NTP)");
         return;
     }
@@ -542,8 +569,27 @@ static void ended(int st, uint32_t now_ms)
     failed(why, now_ms, 0);
 }
 
+/* 1 while the clock is not set and has not been for clock_wait yet: the
+ * recording waits (said, rechecked in CLOCK_RECHECK_MS). 0: go, *no_dates
+ * 1 when the clock is still not set after the wait */
+static int clock_waits(uint32_t now_ms, int *no_dates)
+{
+    uint32_t gone;
+    *no_dates = 0;
+    if (wall() >= CAPUP_CLOCK_FLOOR) { clock_unset = 0; return 0; }
+    if (!clock_unset) { clock_unset = 1; clock_unset_ms = now_ms; }
+    gone = now_ms - clock_unset_ms;
+    if (gone >= clock_wait) { *no_dates = 1; return 0; }
+    q.next_ms = now_ms + CLOCK_RECHECK_MS;
+    snprintf(result, sizeof result, "a recording waits: the clock is not set yet (NTP); without it, sent in %lu s"
+             " with the certificate dates not checked", (unsigned long)((clock_wait - gone + 999u) / 1000u));
+    have_result = 1;
+    return 1;
+}
+
 void diagsvc_poll(uint32_t now_ms, int lines_free, uint32_t current_seq)
 {
+    int no_dates;
     char host[CFG_DIAG_URL_MAX + 1];
     const char *path = NULL;
     unsigned port = 0;
@@ -582,11 +628,7 @@ void diagsvc_poll(uint32_t now_ms, int lines_free, uint32_t current_seq)
         say("a recording waits: the upload address is not https://HOST[:PORT][/PATH]");
         return;
     }
-    if (wall() < CAPUP_CLOCK_FLOOR) {
-        q.next_ms = now_ms + CLOCK_RECHECK_MS;
-        say("a recording waits: the clock is not set yet (NTP)");
-        return;
-    }
+    if (clock_waits(now_ms, &no_dates)) return;
     /* the body's size, its part heads at their longest */
     est = q.cap_len + q.json_len + 6 * 200 + 4 * DIAGSVC_FIELD_MAX + 64;
     if (est > DIAGSVC_BODY_MAX) {
@@ -597,5 +639,5 @@ void diagsvc_poll(uint32_t now_ms, int lines_free, uint32_t current_seq)
         forget();
         return;
     }
-    start_try(now_ms, host, port, path);
+    start_try(now_ms, host, port, path, no_dates);
 }

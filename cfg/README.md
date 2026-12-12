@@ -231,14 +231,20 @@ call's: a new call replaces it. After the call, with every line free (the
 FXO's too), the box POSTs it to `upload_url` over TLS 1.2 as one
 multipart/form-data request: the text fields `serial` (the LAN interface's
 hardware address), `fw`, `call` ("port-number") and `ended` (UTC, ISO
-8601), each printable ASCII of 64 characters at most, and the files `diag`
+8601; "unknown: clock not set" without a clock), each printable ASCII of
+64 characters at most, and the files `diag`
 (diag.json) and `cap` (startup.cap, the recording as it is), with
 `upload_token` in the header `token_header` names. The server's
 certificate must chain to ISRG Root X1 or X2 (Let's Encrypt's roots,
 compiled into the box) and be for the URL's host; nothing is sent
 otherwise, and there is no plain-HTTP fallback. The dates need the time of
-day: until NTP has set the clock (after 2026-12-01) the recording waits,
-and waiting is not a try. Three tries at most (5 s after the call, then 60
+day: until NTP has set the clock (after 2026-12-01; `fw/ntpsync.sh` asks
+every 30 s until it has) the recording waits, and waiting is not a try.
+If the clock is still not set 2 minutes after a recording first waited
+for it, it is sent with the certificates' dates not checked (the chain to
+X1 or X2 and the host still are), and the result says "certificate dates
+not checked: clock not set".
+Three tries at most (5 s after the call, then 60
 s and 120 s apart), any line taken in use stopping a try (not counted),
 then dropped. A 2xx answer is success, and the status page shows the name
 the server gives in `{"stored":"..."}`; 401 ("bad token"), 400, 413 and

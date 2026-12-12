@@ -45,13 +45,14 @@ $(BUILD)/kernel.xz: $(BUILD)/oinit FORCE | $(BUILD)
 	$(MAKE) -C ../../srv v90d-obi
 FORCE:
 # Our files of /obi, as they go into the image
-files: $(BUILD)/kernel.xz obi kinit ../udhcpc.script ../v90d.conf ../VERSION ../bbsfetch.sh ../../lists/bbs.txt ../../lists/services.txt
+files: $(BUILD)/kernel.xz obi kinit ../udhcpc.script ../v90d.conf ../VERSION ../bbsfetch.sh ../ntpsync.sh ../../lists/bbs.txt ../../lists/services.txt
 	@rm -rf $(BUILD)/image && mkdir -p $(BUILD)/image
 	cp obi kinit ../udhcpc.script $(BUILD)/kernel.xz ../v90d.conf $(BUILD)/image/
 	cp ramboot/build/kjump $(BUILD)/image/kjump
 	cp ramboot/build/stub.bin $(BUILD)/image/kjump.stub
 	cp ../VERSION $(BUILD)/image/VERSION
 	cp ../bbsfetch.sh $(BUILD)/image/bbsfetch.sh
+	cp ../ntpsync.sh $(BUILD)/image/ntpsync.sh
 	cp ../../lists/bbs.txt $(BUILD)/image/bbs.txt
 	cp ../../lists/services.txt $(BUILD)/image/services.txt
 # v90d's own root file system (mkrootfs.py), in place of the maker's: the

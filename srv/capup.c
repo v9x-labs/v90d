@@ -27,6 +27,7 @@
 #endif
 
 static int io_errno;                    /* the socket's errno behind the last failure, 0 none */
+static int no_dates;                    /* -D: the certificates' dates not checked (no clock) */
 
 /* the one line the daemon shows, on standard error */
 static void say(const char *fmt, ...)
@@ -151,6 +152,16 @@ static const char *cert_why(uint32_t f)
     return "it was not accepted";
 }
 
+/* -D: with no clock a certificate's dates say nothing, so their two faults
+ * are taken off each certificate of the chain; every other one (not from
+ * X1 or X2, another name, the key or the signature) stays and fails it */
+static int dates_unchecked(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    (void)ctx; (void)crt; (void)depth;
+    *flags &= ~(uint32_t)(MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE);
+    return 0;
+}
+
 /* all of n octets through TLS; 0, or the failing return */
 static int tls_put(mbedtls_ssl_context *ssl, const unsigned char *b, size_t n)
 {
@@ -199,8 +210,8 @@ static int relay(mbedtls_ssl_context *ssl, int fd, const char *host)
     if (sent == 0 && !send_err) {
         /* nothing to send: only the connection and its certificate checked */
         (void)mbedtls_ssl_close_notify(ssl);
-        say("%s: connected with TLS 1.2 (%s), its certificate good; nothing sent", host,
-            mbedtls_ssl_get_ciphersuite(ssl));
+        say("%s: connected with TLS 1.2 (%s), its certificate good%s; nothing sent", host,
+            mbedtls_ssl_get_ciphersuite(ssl), no_dates ? " (its dates not checked)" : "");
         return CAPUP_OK;
     }
     for (;;) {
@@ -232,15 +243,19 @@ int capup_main(int argc, char **argv)
     static mbedtls_x509_crt roots;
     static const char pers[] = "v90capup";
     char why[40];
+    const char *host, *port;
     int fd, r, rc;
     size_t i;
 
     (void)signal(SIGPIPE, SIG_IGN);
+    no_dates = 0;
+    if (argc == 4 && strcmp(argv[1], "-D") == 0) { no_dates = 1; argv++; argc--; }
     if (argc != 3 || !host_ok(argv[1]) || !port_ok(argv[2])) {
-        say("usage: v90capup HOST PORT (the HTTP request on standard input)");
+        say("usage: v90capup [-D] HOST PORT (the HTTP request on standard input)");
         return CAPUP_USAGE;
     }
-    if (time(NULL) < CAPUP_CLOCK_FLOOR) {
+    host = argv[1]; port = argv[2];
+    if (!no_dates && time(NULL) < CAPUP_CLOCK_FLOOR) {
         say("the clock is not set yet (NTP): the server's certificate cannot be checked");
         return CAPUP_CLOCK;
     }
@@ -258,7 +273,7 @@ int capup_main(int argc, char **argv)
         return CAPUP_TLS;
     }
 
-    fd = dial(argv[1], argv[2]);
+    fd = dial(host, port);
     if (fd < 0) return CAPUP_NET;
 
     mbedtls_ssl_config_init(&conf);
@@ -270,10 +285,11 @@ int capup_main(int argc, char **argv)
         return CAPUP_TLS;
     }
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    if (no_dates) mbedtls_ssl_conf_verify(&conf, dates_unchecked, NULL);
     mbedtls_ssl_conf_ca_chain(&conf, &roots, NULL);
     mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_min_version(&conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
-    if (mbedtls_ssl_setup(&ssl, &conf) != 0 || mbedtls_ssl_set_hostname(&ssl, argv[1]) != 0) {
+    if (mbedtls_ssl_setup(&ssl, &conf) != 0 || mbedtls_ssl_set_hostname(&ssl, host) != 0) {
         say("TLS could not be set up");
         close(fd);
         return CAPUP_TLS;
@@ -283,13 +299,13 @@ int capup_main(int argc, char **argv)
     do r = mbedtls_ssl_handshake(&ssl); while (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE);
     if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
         uint32_t f = mbedtls_ssl_get_verify_result(&ssl);
-        say("%s's certificate: %s; nothing sent", argv[1], cert_why(f));
+        say("%s's certificate: %s; nothing sent", host, cert_why(f));
         rc = CAPUP_CERT;
     } else if (r != 0) {
-        say("TLS with %s: %s; nothing sent", argv[1], tls_why(r, why, sizeof why));
+        say("TLS with %s: %s; nothing sent", host, tls_why(r, why, sizeof why));
         rc = io_errno || r == MBEDTLS_ERR_SSL_TIMEOUT ? CAPUP_NET : CAPUP_TLS;
     } else {
-        rc = relay(&ssl, fd, argv[1]);
+        rc = relay(&ssl, fd, host);
     }
     mbedtls_ssl_free(&ssl);
     mbedtls_ssl_config_free(&conf);

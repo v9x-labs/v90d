@@ -776,7 +776,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"
                 " (Let's Encrypt's roots) and is for the address's own name: a server put in its way gets"
                 " nothing. The certificate's dates need the time of day, so after a start the box waits"
-                " for its clock (NTP) before it sends. The token is the one whoever runs the address gave"
+                " for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with"
+                " the dates not checked (the roots and the name still are) and says so. The token is the"
+                " one whoever runs the address gave"
                 " this box; it is kept with the settings and not shown again.</p></section>\n");
     }
     if (page == SETTINGS_SERVICES) {

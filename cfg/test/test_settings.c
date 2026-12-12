@@ -972,7 +972,7 @@ static void test_diag_settings(void)
     CHECK(has(html, "No token is set: nothing is sent until one is."));
     CHECK(has(html, "with the token in the header named above"));
     CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
-    CHECK(has(html, "waits for its clock (NTP) before it sends"));
+    CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the dates not checked (the roots and the name still are) and says so."));
     CHECK(!has(html, "does not check the server's certificate"));
     /* the untouched page posts back to the same config */
     CHECK(submit(html, body, sizeof body) > 0);

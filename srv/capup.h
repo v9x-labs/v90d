@@ -1,7 +1,7 @@
 /* v90capup (capup.c), the start-up recording's TLS client, and what the
  * daemon's sender (diagsvc.c) shares with it.
  *
- *   v90capup HOST PORT
+ *   v90capup [-D] HOST PORT
  *
  * (the daemon's own file run with argv[0] "v90capup": main.c hands it to
  * capup_main, so the box carries no second copy of the C library)
@@ -19,7 +19,10 @@
  *
  * The certificate's dates need the time of day: before CAPUP_CLOCK_FLOOR
  * the clock is taken as not set yet (the box has no battery clock; NTP
- * sets it after start, fw/rcS) and nothing is tried. Ours. */
+ * sets it after start, fw/ntpsync) and nothing is tried. -D, for a box
+ * whose clock NTP has not set (diagsvc gives it DIAGSVC_CLOCK_WAIT_MS
+ * first): the clock is not looked at and the certificates' dates are not
+ * checked; the chain to X1 or X2 and the name are checked as always. Ours. */
 #ifndef V90D_SRV_CAPUP_H
 #define V90D_SRV_CAPUP_H
 

@@ -4419,3 +4419,44 @@ address the owner sets.
   3098440 octets (+60800), the base 3088548 of 3145728: 57180 octets
   free (117440 on v0.18.3). The loader test 22 of 22.
 - Not yet on the bench.
+
+## 0.18.3.1-debug2: the upload without a clock
+
+On the bench after a flash of debug1, and on George's box, a recording
+waited for good: "a recording waits: the clock is not set yet (NTP)".
+
+- **Why.** rcS ran `ntpd -q -p pool.ntp.org` once, 10 s after the start
+  (the OBi: 15 s). busybox 1.36.1's `ntpd -q` sets `alarm(10)` and dies
+  when no answer comes in time (networking/ntpd.c), as it does when the
+  lease or DNS is not there yet or a packet is lost; nothing asked again,
+  so the clock stayed in 1970 until the next start. diagsvc and the TLS
+  client both refuse to try before 2026-12-01, so nothing went on the
+  wire: mbed TLS never saw a certificate.
+- **NTP asked until it answers** (`fw/ntpsync.sh`, started by rcS and the
+  OBi's `obi` in place of the single `ntpd -q`): `ntpd -q` again every
+  30 s until it ends with status 0 (it does only once it has set the
+  clock). Host test `tools/test_ntpsync.sh` (in `make -C fw
+  test-release`): a stand-in ntpd failing three times is run four times,
+  with `-q -p SERVER`, and then no more.
+- **Sent without a clock after 2 minutes** (`srv/diagsvc.c`): the
+  recording waits for the clock as before, the status saying when it will
+  go without it; once the clock has not been set for
+  `DIAGSVC_CLOCK_WAIT_MS` (120 s) since a recording first waited for it,
+  the TLS client runs as `v90capup -D HOST PORT`. `-D` skips the client's
+  own clock check and takes only the EXPIRED and FUTURE faults off each
+  certificate of the chain (a verify callback); the chain to ISRG Root X1
+  or X2 and the host name are checked as ever. The result says
+  "certificate dates not checked: clock not set" (the status page and the
+  log), and `ended` is "unknown: clock not set" rather than a made-up time
+  of day. A later recording while the clock is still not set goes at once.
+- Tests. diagsvc 438 checks (400): with no clock it waits and says so,
+  then sends with `-D` and the note, `ended` as above; the next recording
+  goes at once; with `-D` an expired certificate is taken, another name and
+  a chain not from the roots are refused with nothing sent; the 2100-floor
+  client sends with `-D`; NTP answering during the wait means a normal
+  send; with the clock set an expired certificate is refused. Mutation
+  checks: without the verify callback, or with it clearing every fault,
+  the tests fail; ntpsync run once without its loop fails its test. cfg
+  and srv suites otherwise unchanged, all 0 failures.
+- Size: the ARM daemon's text 1320388 (+896 on debug1); the HT802 base
+  3090764 of 3145728, 54964 octets free.
