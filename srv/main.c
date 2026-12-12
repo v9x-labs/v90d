@@ -85,6 +85,7 @@
 #include "radsvc.h"
 #include "diagjson.h"
 #include "diagsvc.h"
+#include "capup.h"
 #include "settings.h"
 
 #define PORTS CFG_PORTS
@@ -308,8 +309,20 @@ static void rec_offer(int port, uint32_t now_ms)
     }
     logf_(CFG_LOG_INFO, "%sstart-up recorded: %lu ms (%s), %lu octets; %s", who,
           (unsigned long)(rec.n / (DIAGCAP_RATE / 1000)), diagcap_cut_name(rec.cut), (unsigned long)size,
-          live.diag_url[0] ? "sent once the lines are free" : "no upload address is set (System page): kept until the next call");
-    diagsvc_offer(rec.buf, size, rec_json, (size_t)n, rec.seq, now_ms);
+          live.diag_url[0] && live.diag_token[0] ? "sent once the lines are free"
+          : "no upload address or token is set (System page): kept until the next call");
+    {
+        /* the box: its LAN interface's hardware address (it has no serial
+         * number of its own); the call: the port and its number */
+        uint8_t mac[6];
+        char serial[24] = "unknown", call[24];
+        const st_call_t *c = status_call(&S[port].status, 0);
+        if (if_mac(lan_if, mac) == 0)
+            snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        diagsvc_set_box(serial, V90D_VERSION);
+        snprintf(call, sizeof call, "%d-%lu", port + 1, c ? (unsigned long)c->number : 0ul);
+        diagsvc_offer(rec.buf, size, rec_json, (size_t)n, rec.seq, call, now_ms, now_ms);
+    }
 }
 
 static int fw_text(void *ctx, int which, char *buf, size_t cap)
@@ -427,7 +440,7 @@ static void adopt(const cfg_t *n)
     relay_want(n);
     dialsvc_apply(n);
     radsvc_apply(n);
-    diagsvc_config(n->diag_url, n->diag_token);
+    diagsvc_config(n->diag_url, n->diag_header, n->diag_token);
 }
 
 static int store(const cfg_t *n)
@@ -770,6 +783,12 @@ int main(int argc, char **argv)
     /* the telephone lights: <prefix><port>/brightness, lit while the port is off hook */
     const char *led_prefix = "/sys/class/leds/ht802:phone"; int led_fd[PORTS] = { -1, -1 }, led_on[PORTS] = { -1, -1 };
 
+    /* the start-up recording's TLS client is this same file under
+     * another name (capup.h): run as that, it is only that */
+    if (argc > 0 && argv[0]) {
+        const char *b = strrchr(argv[0], '/');
+        if (strcmp(b ? b + 1 : argv[0], DIAGSVC_CAPUP_NAME) == 0) return capup_main(argc, argv);
+    }
     /* tests: the loop's millisecond clock may start anywhere, so that its
      * wrap at 2^32 can be crossed in a test run */
     { const char *c0 = getenv("V90D_CLOCK0"); if (c0) now_ms = (uint32_t)strtoul(c0, NULL, 0); }
@@ -922,7 +941,7 @@ int main(int argc, char **argv)
     settings_set_svc_rows(bbslink_svc_rows);
     radsvc_set_nas(if_address(lan_if));
     radsvc_apply(&live);
-    diagsvc_config(live.diag_url, live.diag_token);
+    diagsvc_config(live.diag_url, live.diag_header, live.diag_token);
 
     /* The line gives us 10 ms blocks and wants each answered in time; a late
      * one costs the caller's modem its training. So: ahead of everything

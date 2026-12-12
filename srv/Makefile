@@ -45,26 +45,76 @@ $(BUILD)/arm_test_rig: test/test_rig.c $(RIG_SRC_ARM) $(HDRS) ../rig/pppcall.h
 	@mkdir -p $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -I../rig -static -o $@ test/test_rig.c $(RIG_SRC_ARM) $(LDLIBS)
 
+# ---- the start-up recording's TLS (capup.c) --------------------------------
+# mbed TLS 2.28.9, the release fw/setup.sh fetches (pinned) for the image's
+# OpenVPN, built here with our own small config (capup_config.h, put in
+# the tree as its include/mbedtls/config.h, so that the library and all
+# that includes its headers see the one configuration). Twice: for the
+# host, with a TLS server added for the tests (V90CAPUP_TEST, defined for
+# every host object that includes the headers too), and for the box. The
+# roots the client trusts (roots/: ISRG Root X1 and X2) are compiled in
+# by mkroots.sh.
+MBEDTLS_TAR := ../fw/dl/mbedtls-2.28.9.tar.bz2
+MBEDTLS_A   := libmbedtls.a libmbedx509.a libmbedcrypto.a
+MB_HOST     := $(BUILD)/mbedtls-host
+MB_ARM      := $(BUILD)/mbedtls-arm
+MB_LIBS     := -lmbedtls -lmbedx509 -lmbedcrypto
+TLS_HOST    := -DV90CAPUP_TEST -I$(MB_HOST)/include -I$(BUILD)
+TLS_HOST_LD := -L$(MB_HOST)/library $(MB_LIBS)
+TLS_ARM     := -I$(MB_ARM)/include -I$(BUILD)
+TLS_ARM_LD  := -L$(MB_ARM)/library $(MB_LIBS)
+CAPUP_DEPS  := capup.c capup.h capup_config.h $(BUILD)/capup_roots.h
+$(MB_HOST)/.built: $(MBEDTLS_TAR) capup_config.h
+	rm -rf $(MB_HOST) && mkdir -p $(MB_HOST)
+	tar -xjf $(MBEDTLS_TAR) -C $(MB_HOST) --strip-components=1
+	cp capup_config.h $(MB_HOST)/include/mbedtls/config.h
+	$(MAKE) -s -C $(MB_HOST)/library CC="$(CC)" CFLAGS="-O2 -DV90CAPUP_TEST" $(MBEDTLS_A)
+	touch $@
+$(MB_ARM)/.built: $(MBEDTLS_TAR) capup_config.h
+	rm -rf $(MB_ARM) && mkdir -p $(MB_ARM)
+	tar -xjf $(MBEDTLS_TAR) -C $(MB_ARM) --strip-components=1
+	cp capup_config.h $(MB_ARM)/include/mbedtls/config.h
+	$(MAKE) -s -C $(MB_ARM)/library CC="$(ARM_CC)" AR="$(dir $(ARM_CC))arm-linux-ar" \
+	  CFLAGS="-Os -ffunction-sections -fdata-sections" $(MBEDTLS_A)
+	touch $@
+$(BUILD)/capup_roots.h: mkroots.sh roots/isrg-root-x1.pem roots/isrg-root-x2.pem
+	@mkdir -p $(BUILD)
+	sh mkroots.sh capup_roots roots/isrg-root-x1.pem roots/isrg-root-x2.pem > $@.part && mv $@.part $@
+$(BUILD)/capup_testroots.h: mkroots.sh test/tls/root-rsa.pem test/tls/root-ec.pem
+	@mkdir -p $(BUILD)
+	sh mkroots.sh capup_testroots test/tls/root-rsa.pem test/tls/root-ec.pem > $@.part && mv $@.part $@
+# the client on its own, for the tests: trusting the tests' roots, and the
+# same with a clock floor in 2100 (every clock "not set")
+$(BUILD)/v90capup: $(CAPUP_DEPS) $(BUILD)/capup_testroots.h $(MB_HOST)/.built
+	$(CC) $(CFLAGS) $(TLS_HOST) -DV90CAPUP_TEST_ROOTS -o $@ capup.c $(TLS_HOST_LD)
+$(BUILD)/v90capup-late: $(CAPUP_DEPS) $(BUILD)/capup_testroots.h $(MB_HOST)/.built
+	$(CC) $(CFLAGS) $(TLS_HOST) -DV90CAPUP_TEST_ROOTS -DCAPUP_CLOCK_FLOOR=4102444800L -o $@ capup.c $(TLS_HOST_LD)
+# the client as the box has it (ISRG Root X1 and X2), on the host: by hand,
+#   build/v90capup-isrg netstalgia.online 443 </dev/null
+# checks the real server's chain and sends nothing
+$(BUILD)/v90capup-isrg: $(CAPUP_DEPS) $(MB_HOST)/.built
+	$(CC) $(CFLAGS) $(TLS_HOST) -o $@ capup.c $(TLS_HOST_LD)
+
 .PHONY: test test-arm test-ns test-ns-nat test-ns-upnp test-ns-pppd v90d v90d-arm v90d-obi clean
 v90d: $(BUILD)/v90d
 v90d-arm: $(BUILD)/v90d-arm
-$(BUILD)/v90d: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A)
+$(BUILD)/v90d: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A) $(CAPUP_DEPS) $(MB_HOST)/.built
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) -o $@ $(DAEMON_SRC) $(LIBV90M_A) $(LDLIBS)
+	$(CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_HOST) -DCAPUP_IN_DAEMON -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A) $(TLS_HOST_LD) $(LDLIBS)
 # the same daemon taking lists signed with the test key (test/bbskeys_test.h), for test/ns_call.c
-$(BUILD)/v90d-nstest: $(DAEMON_SRC) $(HDRS) test/bbskeys_test.h ../fw/VERSION $(LIBV90M_A)
+$(BUILD)/v90d-nstest: $(DAEMON_SRC) $(HDRS) test/bbskeys_test.h ../fw/VERSION $(LIBV90M_A) $(CAPUP_DEPS) $(MB_HOST)/.built
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) -DBBS_SIG_TEST_KEY -o $@ $(DAEMON_SRC) $(LIBV90M_A) $(LDLIBS)
-$(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM)
+	$(CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_HOST) -DCAPUP_IN_DAEMON -DBBS_SIG_TEST_KEY -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A) $(TLS_HOST_LD) $(LDLIBS)
+$(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) $(CAPUP_DEPS) $(MB_ARM)/.built
 	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) -static -Os -o $@ $(DAEMON_SRC) $(LIBV90M_A_ARM) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
 	$(dir $(ARM_CC))arm-linux-strip $@
 # the daemon for the Obihai OBi200 (fw/obi): the same, with the shims for its
 # Linux 2.6.30 (fw/obi/compat26.c)
 v90d-obi: $(BUILD)/v90d-obi
-$(BUILD)/v90d-obi: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) ../fw/obi/compat26.c
+$(BUILD)/v90d-obi: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) ../fw/obi/compat26.c $(CAPUP_DEPS) $(MB_ARM)/.built
 	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) -DHTTPD_FW_UPLOAD_MAX="(16u * 1024u * 1024u + 4096u)" -static -Os -o $@ ../fw/obi/compat26.c $(DAEMON_SRC) $(LIBV90M_A_ARM) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -DHTTPD_FW_UPLOAD_MAX="(16u * 1024u * 1024u + 4096u)" -static -Os -o $@ ../fw/obi/compat26.c $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
 	$(dir $(ARM_CC))arm-linux-strip $@
 # The real daemon in a private network namespace (needs unprivileged user
 # namespaces): TUN device, NAT rule, HTTP listener, a whole call.
@@ -188,8 +238,8 @@ $(BUILD)/test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD
 $(BUILD)/arm_test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
 
-$(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(INC) -o $@ test/test_diagsvc.c diagsvc.c $(LDLIBS)
+$(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h ../cfg/config.c $(HDRS) $(BUILD)/v90capup $(BUILD)/v90capup-late $(BUILD)/capup_roots.h $(MB_HOST)/.built $(wildcard test/tls/*.pem)
+	$(CC) $(CFLAGS) $(INC) $(TLS_HOST) -o $@ test/test_diagsvc.c diagsvc.c ../cfg/config.c $(TLS_HOST_LD) $(LDLIBS)
 $(BUILD)/test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -o $@ test/test_update.c update.c $(LDLIBS)
 $(BUILD)/arm_test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)

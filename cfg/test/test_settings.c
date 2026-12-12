@@ -946,8 +946,10 @@ static void test_diag_settings(void)
     CHECK(has(html, "<section><h2>Start-up recording for diagnosis</h2>"));
     CHECK(has(html, "<select name=\"startup_recording\"><option value=\"off\" selected>Off: nothing is recorded</option>"));
     CHECK(has(html, "from our answer onwards, both ways"));
-    CHECK(has(html, "until error control comes up or for 40 seconds at most"));
-    CHECK(has(html, "Nothing dialed before the answer, nothing after error control"));
+    CHECK(has(html, "to the moment error control comes up (with the short V.42 detection exchange after"));
+    CHECK(has(html, "for a call without error control, to the connect itself; 40 seconds at"));
+    CHECK(has(html, "Nothing dialed before the answer and nothing of the call's data"));
+    CHECK(has(html, "it is sent over https to the upload address"));
     CHECK(has(html, "without user names, passwords or phone numbers"));
     CHECK(has(html, "kept in memory only, never written to the box's flash"));
     CHECK(has(html, "(none is set: nothing is sent)"));
@@ -964,20 +966,24 @@ static void test_diag_settings(void)
     n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
     CHECK(n > 0);
     CHECK(has(html, "<section><h2>Diagnostics upload</h2>"));
-    CHECK(has(html, "<input type=\"text\" name=\"diag_upload_url\" size=\"40\" maxlength=\"63\" placeholder=\"https://example.net/v90d/startup\" value=\"\">"));
+    CHECK(has(html, "<input type=\"text\" name=\"diag_upload_url\" size=\"50\" maxlength=\"160\" placeholder=\"https://example.net/debug/capture\" value=\"\">"));
+    CHECK(has(html, "<input type=\"text\" name=\"diag_token_header\" size=\"24\" maxlength=\"40\" value=\"X-Capture-Token\">"));
     CHECK(has(html, "<input type=\"password\" name=\"diag_upload_token\" size=\"24\" maxlength=\"64\" autocomplete=\"new-password\">"));
-    CHECK(has(html, "No token is set"));
-    CHECK(has(html, "in its X-V90d-Diag-Token header"));
-    CHECK(has(html, "does not check the server's certificate"));
+    CHECK(has(html, "No token is set: nothing is sent until one is."));
+    CHECK(has(html, "with the token in the header named above"));
+    CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
+    CHECK(has(html, "waits for its clock (NTP) before it sends"));
+    CHECK(!has(html, "does not check the server's certificate"));
     /* the untouched page posts back to the same config */
     CHECK(submit(html, body, sizeof body) > 0);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
     /* set both */
-    CHECK_EQ_I(apply(&c, "diag_upload_url=+https%3A%2F%2Fdiag.example.net%2Fup%3Fbox%3D7+&diag_upload_token=tok-9f8e7d6c", &out),
+    CHECK_EQ_I(apply(&c, "diag_upload_url=+https%3A%2F%2Fdiag.example.net%2Fup%3Fbox%3D7+&diag_upload_token=tok-9f8e7d6c&diag_token_header=+X-Box-Token+", &out),
                SETTINGS_OK);
     CHECK(strcmp(out.diag_url, "https://diag.example.net/up?box=7") == 0);
     CHECK(strcmp(out.diag_token, "tok-9f8e7d6c") == 0);
+    CHECK(strcmp(out.diag_header, "X-Box-Token") == 0);
     c = out;
     /* the token never shown back; the address is, and the Modem page names it */
     n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
@@ -1008,18 +1014,34 @@ static void test_diag_settings(void)
 
     /* refused, named as the config file names it */
     CHECK_EQ_I(apply(&c, "diag_upload_url=ftp%3A%2F%2Fa.example%2F", &out), SETTINGS_INVALID);
-    CHECK(has(err, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH"));
+    CHECK(has(err, "[diag] upload_url: not https://HOST[:PORT][/PATH]"));
+    CHECK_EQ_I(apply(&c, "diag_upload_url=http%3A%2F%2Fnetstalgia.online%2Fdebug%2Fcapture", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_url: https only: the token and the recording are not sent in the clear"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=Content-Length", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] token_header: 1..40 characters of a header name, not one the request has of its own"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=X%0D%0AHost", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] token_header: 1..40 characters of a header name"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=", &out), SETTINGS_INVALID);
     CHECK_EQ_I(apply(&c, "diag_upload_url=https%3A%2F%2Fa.example%2Fx%0D%0AHost%3A+b", &out), SETTINGS_INVALID);
-    CHECK(has(err, "[diag] upload_url: not http://HOST/PATH"));
+    CHECK(has(err, "[diag] upload_url: not https://HOST"));
     CHECK_EQ_I(apply(&c, "diag_upload_token=a%0D%0AX%3A+y", &out), SETTINGS_INVALID);
     CHECK(has(err, "[diag] upload_token: printable ASCII without blanks"));
     CHECK_EQ_I(apply(&c, "diag_upload_token=a+b", &out), SETTINGS_INVALID);
     {
-        char b[300]; int k = snprintf(b, sizeof b, "diag_upload_url=https%%3A%%2F%%2F");
+        char b[600]; int k = snprintf(b, sizeof b, "diag_upload_url=https%%3A%%2F%%2F");
         for (i = 0; i < CFG_DIAG_URL_MAX; i++) b[k++] = 'h';
         b[k] = 0;
         CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);
-        CHECK(has(err, "[diag] upload_url: longer than 63 characters"));
+        CHECK(has(err, "[diag] upload_url: longer than 160 characters"));
+        k = snprintf(b, sizeof b, "diag_token_header=");
+        for (i = 0; i < CFG_DIAG_HEADER_MAX + 1; i++) b[k++] = 'X';
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);
+        CHECK(has(err, "[diag] token_header: longer than 40 characters"));
+        k = snprintf(b, sizeof b, "diag_upload_url=");
+        for (i = 0; i < 3 * CFG_DIAG_URL_MAX; i++) b[k++] = ' ' + 1 + (i % 2) * 0x40;
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);     /* long and odd: refused, never read past */
         k = snprintf(b, sizeof b, "diag_upload_token=");
         for (i = 0; i < CFG_SECRET_MAX + 1; i++) b[k++] = 'z';
         b[k] = 0;
@@ -1041,7 +1063,8 @@ static void test_diag_settings(void)
     {
         cfg_t w; char msg[SETTINGS_MSG_MAX], b[SETTINGS_BODY_MAX + 1]; int k;
         worst(&w);
-        memcpy(w.diag_url, "http://", 7); memset(w.diag_url + 7, '&', CFG_DIAG_URL_MAX - 7);
+        memcpy(w.diag_url, "https://h/", 10); memset(w.diag_url + 10, '&', CFG_DIAG_URL_MAX - 10);
+        memset(w.diag_header, 'H', CFG_DIAG_HEADER_MAX);
         memset(w.diag_token, 't', CFG_SECRET_MAX);
         w.opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
         memset(msg, '"', sizeof msg - 1); msg[sizeof msg - 1] = '\0';
@@ -1053,8 +1076,10 @@ static void test_diag_settings(void)
         printf("  worst-case Modem page %d of %d bytes\n", n, SETTINGS_HTML_MAX);
         k = snprintf(b, sizeof b, "update_check=on&admin_password=");
         for (i = 0; i < CFG_SECRET_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%22");
-        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_upload_url=http%%3A%%2F%%2F");
-        for (i = 0; i < CFG_DIAG_URL_MAX - 7; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%26");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_upload_url=https%%3A%%2F%%2Fh%%2F");
+        for (i = 0; i < CFG_DIAG_URL_MAX - 10; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%26");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_token_header=");
+        for (i = 0; i < CFG_DIAG_HEADER_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%7E");
         k += snprintf(b + k, sizeof b - (size_t)k, "&diag_upload_token=");
         for (i = 0; i < CFG_SECRET_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%7E");
         k += snprintf(b + k, sizeof b - (size_t)k, "&diag_token_clear=0");
@@ -1062,6 +1087,7 @@ static void test_diag_settings(void)
         CHECK_EQ_I(apply(&c, b, &out), SETTINGS_OK);
         CHECK_EQ_I((int)strlen(out.diag_url), CFG_DIAG_URL_MAX);
         CHECK_EQ_I((int)strspn(out.diag_token, "~"), CFG_SECRET_MAX);
+        CHECK_EQ_I((int)strspn(out.diag_header, "~"), CFG_DIAG_HEADER_MAX);
     }
 }
 

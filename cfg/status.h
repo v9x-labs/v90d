@@ -383,6 +383,7 @@ int status_call_json_private(const st_call_t *c, int port, char *buf, size_t cap
  * that record ("port 1", "ports 1 and 2"), NULL or "" when none; upload,
  * the last upload's result in words, NULL for none yet. Kept as pointers
  * (the daemon's), as status_model. */
+#define STATUS_DIAG_UPLOAD_MAX 240   /* the upload's words shown, at most */
 void status_diag(const char *ports, const char *upload);
 
 #endif

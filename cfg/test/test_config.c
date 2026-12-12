@@ -1430,54 +1430,99 @@ static void test_radius(void)
 static void test_diag(void)
 {
     static char text[CFG_TEXT_MAX];
+    static char u[CFG_DIAG_URL_MAX + 2];
     cfg_t c, d;
+    static const char *const nf = "[diag] upload_url: not https://HOST[:PORT][/PATH]";
     static const struct { const char *text; int line; const char *what; } wrong[] = {
-        { "[diag]\nupload_url = ftp://x.example/\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = https://\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = https:///path\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = \"https://a.example/x y\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = \"https://a.example/\\\"\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = \"https://a.example/\\x0d\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
-        { "[diag]\nupload_url = https://a.example/0123456789012345678901234567890123456789012345678x\n", 2,
-          "[diag] upload_url: URL is longer than 63 octets" },
+        { "[diag]\nupload_url = http://x.example/\n", 2, "[diag] upload_url: https only: the token and the recording are not sent in the clear" },
+        { "[diag]\nupload_url = ftp://x.example/\n", 2, NULL },
+        { "[diag]\nupload_url = https://\n", 2, NULL },
+        { "[diag]\nupload_url = https:///path\n", 2, NULL },
+        { "[diag]\nupload_url = https://user@a.example/\n", 2, NULL },
+        { "[diag]\nupload_url = https://-a.example/\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example./\n", 2, NULL },
+        { "[diag]\nupload_url = https://a_b.example/\n", 2, NULL },
+        { "[diag]\nupload_url = https://[::1]/\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example:/x\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example:0/x\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example:65536/x\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example:443x/\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example?x=1\n", 2, NULL },
+        { "[diag]\nupload_url = https://a.example/x#frag\n", 2, NULL },
+        { "[diag]\nupload_url = \"https://a.example/x y\"\n", 2, NULL },
+        { "[diag]\nupload_url = \"https://a.example/\\\"\"\n", 2, NULL },
+        { "[diag]\nupload_url = \"https://a.example/\\x0d\"\n", 2, NULL },
         { "[diag]\nupload_url = https://a.example/ x\n", 2, "[diag] upload_url: unexpected text after the URL" },
+        { "[diag]\ntoken_header = \"X Token\"\n", 2, "[diag] token_header: 1..40 characters of a header name" },
+        { "[diag]\ntoken_header = X-Token:\n", 2, "[diag] token_header: 1..40 characters of a header name" },
+        { "[diag]\ntoken_header = \"\"\n", 2, "[diag] token_header: 1..40 characters of a header name" },
+        { "[diag]\ntoken_header = Host\n", 2, "[diag] token_header: 1..40 characters of a header name, not one the request has of its own" },
+        { "[diag]\ntoken_header = content-LENGTH\n", 2, "[diag] token_header: 1..40 characters of a header name" },
+        { "[diag]\ntoken_header = X-0123456789012345678901234567890123456789\n", 2,
+          "[diag] token_header: header name is longer than 40 octets" },
         { "[diag]\nupload_token = <redacted>\n", 2, "[diag] upload_token: token is <redacted>" },
         { "[diag]\nupload_token = \"a b\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
         { "[diag]\nupload_token = \"a\\x0ab\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
         { "[diag]\nupload_token = \"a\\\\b\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
-        { "[diag]\nurl = http://a.example/\n", 2, "unknown key 'url' in [diag]" },
+        { "[diag]\nurl = https://a.example/\n", 2, "unknown key 'url' in [diag]" },
     };
     size_t i;
+    char host[CFG_DIAG_URL_MAX + 1];
+    unsigned port = 0;
+    const char *path = NULL;
 
     cfg_default(&c);
     CHECK(c.diag_url[0] == 0 && c.diag_token[0] == 0);
+    CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && !CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\nupload_token = \"\"\n") != NULL);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
     CHECK(strstr(text, "\nstartup_recording = off\n") != NULL);
 
-    CHECK_EQ_I(parse(&c, "[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://diag.example.net/v90d/up?box=7\n"
+    CHECK_EQ_I(parse(&c, "[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://netstalgia.online/debug/capture\n"
                          "upload_token = tok-9f8e7d6c.A_b~\n"), CFG_OK);
     if (err[0]) printf("  unexpected: %s\n", err);
     CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));     /* per port */
-    CHECK_EQ_S(c.diag_url, "https://diag.example.net/v90d/up?box=7");
+    CHECK_EQ_S(c.diag_url, "https://netstalgia.online/debug/capture");
+    CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK_EQ_S(c.diag_token, "tok-9f8e7d6c.A_b~");
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://diag.example.net/v90d/up?box=7\"\nupload_token = \"tok-9f8e7d6c.A_b~\"\n") != NULL);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+                       "upload_token = \"tok-9f8e7d6c.A_b~\"\n") != NULL);
     CHECK_EQ_I(parse(&d, text), CFG_OK);
     CHECK(memcmp(&c, &d, sizeof c) == 0);
     /* redacted: the token is not in the dump, the address is */
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://diag.example.net/v90d/up?box=7\"\nupload_token = <redacted>\n") != NULL);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+                       "upload_token = <redacted>\n") != NULL);
     CHECK(strstr(text, "tok-9f8e7d6c") == NULL);
     CHECK_EQ_I(parse(&d, text), CFG_ERR);
-    /* http too, and 63 octets */
-    CHECK_EQ_I(parse(&c, "[diag]\nupload_url = http://10.0.0.5:8080/012345678901234567890123456789012345678901\n"), CFG_OK);
+    /* another header; a port; a query; the longest URL */
+    CHECK_EQ_I(parse(&c, "[diag]\ntoken_header = X-Box_Token.v2\nupload_url = https://Diag-1.example.net:8443/v90d/up?box=7&k=a%2Fb\n"), CFG_OK);
+    CHECK_EQ_S(c.diag_header, "X-Box_Token.v2");
+    CHECK_EQ_I(cfg_diag_url_parts(c.diag_url, host, sizeof host, &port, &path), 0);
+    CHECK_EQ_S(host, "Diag-1.example.net"); CHECK_EQ_I(port, 8443); CHECK_EQ_S(path, "/v90d/up?box=7&k=a%2Fb");
+    CHECK_EQ_I(cfg_diag_url_parts("https://netstalgia.online", host, sizeof host, &port, &path), 0);
+    CHECK_EQ_S(host, "netstalgia.online"); CHECK_EQ_I(port, 443); CHECK_EQ_S(path, "/");
+    CHECK_EQ_I(cfg_diag_url_parts("https://a.example:65535", host, sizeof host, &port, &path), 0);
+    CHECK_EQ_I(port, 65535);
+    CHECK_EQ_I(cfg_diag_url_parts("https://a.example/x", host, 9, &port, &path), -1);     /* no room for the host */
+    CHECK_EQ_I(cfg_diag_url_parts("", host, sizeof host, &port, &path), -1);
+    strcpy(u, "https://a.example/");
+    memset(u + strlen(u), 'p', CFG_DIAG_URL_MAX - strlen(u));
+    u[CFG_DIAG_URL_MAX] = '\0';
+    snprintf(text, sizeof text, "[diag]\nupload_url = %s\n", u);
+    CHECK_EQ_I(parse(&c, text), CFG_OK);
     CHECK_EQ_I((int)strlen(c.diag_url), CFG_DIAG_URL_MAX);
+    CHECK(CFG_DIAG_URL_MAX >= 128);
+    u[CFG_DIAG_URL_MAX] = 'p'; u[CFG_DIAG_URL_MAX + 1] = '\0';
+    snprintf(text, sizeof text, "[diag]\nupload_url = %s\n", u);
+    CHECK_EQ_I(parse(&c, text), CFG_ERR);
+    CHECK(strstr(err, "URL is longer than 160 octets") != NULL);
 
     for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
         char want[200];
-        snprintf(want, sizeof want, "t.conf:%d: %s", wrong[i].line, wrong[i].what);
+        snprintf(want, sizeof want, "t.conf:%d: %s", wrong[i].line, wrong[i].what ? wrong[i].what : nf);
         CHECK_EQ_I(parse(&c, wrong[i].text), CFG_ERR);
         if (strncmp(err, want, strlen(want)) != 0) printf("    case %u: got \"%s\"\n", (unsigned)i, err);
         CHECK(strncmp(err, want, strlen(want)) == 0);
@@ -1487,12 +1532,18 @@ static void test_diag(void)
     strcpy(c.diag_url, "https://a.example/\r\nX: y");
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
     cfg_default(&c);
+    strcpy(c.diag_header, "X-T\r\nHost");
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    cfg_default(&c);
     strcpy(c.diag_token, "a\r\nHost: evil");
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
     cfg_default(&c);
     memset(c.diag_url, 'x', sizeof c.diag_url);
     CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
-    CHECK_EQ_S(err, "[diag] upload_url: longer than 63 octets");
+    CHECK_EQ_S(err, "[diag] upload_url: longer than 160 octets");
+    cfg_default(&c);
+    memset(c.diag_header, 'x', sizeof c.diag_header);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
 }
 
 int main(void)

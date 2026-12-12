@@ -4295,12 +4295,13 @@ Design: docs/superpowers/specs/2026-12-09-startup-spectrogram-design.md.
   same library, 28800, no pings lost.
 - `fw/VERSION` stays 0.18.2.
 
-## 0.18.4-debug1: an opt-in start-up recorder, for one member's WebTV
+## 0.18.3.1-debug1: an opt-in start-up recorder, for one member's WebTV
 
 A member's Rockwell WebTV fails our answering modem (V.34: `DX_ERR_B1` in
 3 calls of 3; V.FC: `VFCA_ERR_ONSET`). The libv90modem developers need its
 real start-up signal to replay. This pre-release records it, on that
-member's box only, with the owner's switch.
+member's box only, with the owner's switch, and sends it over HTTPS to the
+address the owner sets.
 
 - **The switch.** `[modem] startup_recording` (and `[modem2]`), off unless
   turned on (`CFG_OPT_STARTUP_REC`, not in `CFG_OPT_DEFAULTS`). On the
@@ -4313,82 +4314,108 @@ member's box only, with the owner's switch.
   answer: nothing dialed before it), both directions sample for sample:
   the linear value handed to libv90modem and the codeword it gave back,
   kept in place in the bench's linear `.cap` layout ("V90DLIN1", then per
-  10 ms block 80 int16 heard and 80 sent; `v90m-replay -W -s 0`). It
-  stops for good at the first sample in which error control is up
-  (`dce_ec_reached`: data mode, or V.42's detection past `V90M_EC_DETECT`:
-  LAPM or MNP found, or start-stop), at 40 s, or at the end of the call;
-  that sample and everything after it are never stored. A start-up that
-  fails is kept whole up to the 40 s. One buffer of 960008 octets for the
-  box (40 s exactly), malloc'd only while some port has the switch on and
-  every line is on hook, freed when none has; the newest call's recording
-  replaces the last. RAM only: nothing of it is written to flash.
+  10 ms block 80 int16 heard and 80 sent; `v90m-replay -W -s 0`). One
+  buffer of 960008 octets for the box (40 s exactly), malloc'd only while
+  some port has the switch on and every line is on hook, freed when none
+  has; the newest call's recording replaces the last. RAM only: nothing of
+  it is written to flash.
+- **Where it stops** (`dce_rec_phase`: training, detection, error control
+  or plain). From data mode on, the samples are V.42's detection
+  exchange; the hook marks the first of them (`data_at`). When error
+  control comes up (LAPM or MNP found), the recording stops for good at
+  that sample, none of it or after it stored: the detection exchange is
+  kept, at most T400 (750 ms; 5 s for a V.92 caller that skips ODP/ADP),
+  72.5 ms on the V.34 test. When detection ends without error control
+  (start-stop), when the call ends, or at the 40 s cap during detection,
+  the recording is cut back to data mode and every sample from it on is
+  overwritten in RAM (heard 0, sent silence) to the end of the last block
+  used: nothing from the connect on is kept. A start-up that fails before
+  data mode is kept whole up to the 40 s. The JSON says where it stopped
+  (`cut`: error_control, no_error_control, end, cap) and
+  `data_mode_sample` (null when the call never got there).
 - **The diagnostics** (`srv/diagjson.c`, JSON beside it): the recording's
-  terms (cut, samples, padding), the modem's set-up as a replay needs it,
-  the call's export as the Call Log's (`status_call_json_private`: the
-  number dialed left out), and every libv90modem 0.8.16 getter's figures,
-  each read by the size the library filled (null for a member it did not):
-  state, stats, MP SNR, diag with `error_name`, conn, V.34 cap, restarts,
-  K56flex, x2, Quick Connect, data end (with the B1 stop), negotiation,
-  step, echo, V.FC, `vfc_start` (with `clock_ppm` and `rockwell`), status
-  (symbol rates, line events), V.90/V.92 Phase 2 (INFO0, INFO1d carriers
-  and pre-emphasis, INFO1a, probing, MP and CP), the error control's
-  agreed parameters (no traffic counters), and the call's first 16
-  decisions. V.34's own MP (trellis, nonlinear coding, precoding) and a
-  pure V.34 call's INFO0/INFO1 have no getter in 0.8.16: the JSON says so
-  (`not_exposed`). No user name, password or phone number: the host test
-  greps the JSON for the configured user, password, line number, RADIUS
-  secret, upload token and address.
+  terms (cut, samples, padding, data mode), the modem's set-up as a
+  replay needs it, the call's export as the Call Log's
+  (`status_call_json_private`: the number dialed left out), and every
+  libv90modem 0.8.16 getter's figures, each read by the size the library
+  filled (null for a member it did not): state, stats, MP SNR, diag with
+  `error_name`, conn, V.34 cap, restarts, K56flex, x2, Quick Connect,
+  data end (with the B1 stop), negotiation, step, echo, V.FC, `vfc_start`
+  (with `clock_ppm` and `rockwell`), status (symbol rates, line events),
+  V.90/V.92 Phase 2 (INFO0, INFO1d carriers and pre-emphasis, INFO1a,
+  probing, MP and CP), the error control's agreed parameters (no traffic
+  counters), and the call's first 16 decisions. V.34's own MP (trellis,
+  nonlinear coding, precoding) and a pure V.34 call's INFO0/INFO1 have no
+  getter in 0.8.16: the JSON says so (`not_exposed`). No user name,
+  password or phone number: the host test greps the JSON for the
+  configured user, password, line number, RADIUS secret, upload token and
+  address.
 - **The upload** (`srv/diagsvc.c`): after the call, with every line free
-  (the FXO's too), one POST of `{"diag":{...},"cap_octets":N,
-  "cap_base64":"..."}` (Content-Type application/json) to `[diag]
-  upload_url`, the token in `X-V90d-Diag-Token` (a placeholder name). The
-  image's busybox wget sends it (`--post-file -`, fed by a child of the
-  daemon); its body goes out as a C string, so the binary file travels in
-  base64 (1280012 octets for a full 40 s, some 1.29 MB in all; a body over
-  2 MB is dropped unsent). Success is 200 or 204. Three tries, 5 s after
-  the call and then 60 s and 120 s apart, then dropped; a line taken in
-  use stops a try at once (its process group: wget and its TLS helper too,
-  so nothing goes on being sent during a call) and it is tried again
-  after, not counted. https works but busybox's TLS checks no certificate:
-  the System page says so. The token is a secret like the RADIUS secret
-  (redacted in a dump, never shown, an empty field keeps it, a box to
-  remove it); while it is set it is in wget's command line on the box.
-  Neither the URL nor the token can carry a blank, quote, backslash or
-  control character (no header or request injection).
-- `fw/VERSION` is 0.18.4: the image header (`mkgsfw.py`, A.B.C.D) and
-  `update_ver_cmp` take digits and dots only, so the pre-release is the
-  tag `v0.18.4-debug1`; release.yml's tag check now strips `-debugN` as it
-  strips `-rcN`.
+  (the FXO's too), one `multipart/form-data` POST to `[diag] upload_url`:
+  text fields `serial` (the LAN interface's MAC), `fw`, `call` (port and
+  the call's number in the Call Log) and `ended` (UTC, ISO 8601), each
+  printable ASCII of at most 64 characters, then the file parts `diag`
+  (diag.json) and `cap` (startup.cap). The body is streamed with an exact
+  Content-Length; the boundary is random and checked against both files.
+  The token goes in the header `[diag] token_header` names
+  (X-Capture-Token by default). A blank address or token sends nothing.
+- **HTTPS only** (`srv/capup.c`, mbed TLS 2.28.9 in the daemon): the
+  daemon runs its own file as `v90capup HOST PORT`, the request on its
+  standard input, so the token is never on a command line. It checks the
+  server's chain against ISRG Root X1 and X2 (compiled in, nothing else
+  trusted) and the host name; TLS 1.2, ECDHE with AES-GCM only. An
+  `http://` address is refused; nothing falls back to plain HTTP. The
+  clock: no try starts while the clock is before 2026-12-01 (NTP not yet
+  done); the recording waits and the status says why, with no try
+  counted.
+- **The answers.** 2xx: sent, with the name from `{"stored":...}` on the
+  status page. 401: bad token, dropped. 400 and 413: dropped (the server
+  will not take it). 408, 429 and 5xx: tried again (429 waits its
+  Retry-After, at most an hour, or the back-off if longer). A network,
+  certificate or TLS failure: tried again, its reason shown. Any other
+  code: dropped. Three tries, 5 s after the call and then 60 s and 120 s
+  apart; a line taken in use stops a try at once (its process group, so
+  nothing goes on being sent during a call) and it is tried again after,
+  not counted. The token is a secret like the RADIUS secret (redacted in
+  a dump, never shown, an empty field keeps it, a box to remove it).
+  Neither the address, the header name nor the token can carry a blank,
+  quote, backslash or control character.
+- `fw/VERSION` is 0.18.3.1: `update_ver_cmp` and the image header take
+  four numbers (REL_VERSION 90.18.3.1); it sorts above 0.18.3 and below
+  0.18.4, so 0.18.4 replaces it. release.yml strips `-debugN` as it
+  strips `-rcN` and then needs the tag to match, so the tag is
+  `v0.18.3.1-debug1`.
 - Tests. srv: a V.34 call to error control is cut at the sample of it
-  (65138 samples, 8.14 s; the call goes on to PPP data, none of it kept;
-  every recorded sample matches what the modem was handed and gave back,
-  and replays to the same codewords); a V.34 start-up that fails and a
-  V.FC one (libv90modem's test caller, no E: `VFCA_ERR_NO_E`) are kept
-  whole; a silent caller stops at 320000 samples; off by default, and on
-  without memory records nothing; the next call replaces it, the switch
-  turned off drops it; the JSON is valid, has none of the secrets, and
-  fits (12235 of 32768 octets with 16 decisions at their widest).
-  diagsvc against a loopback server, with this program standing in for
-  wget and with the host's busybox wget when there is one: a whole 40 s
-  recording round trip, the token header, 500/503/204, three 500s
-  dropped, no server, stopped by a call and sent after, stopped in
-  mid-body with nothing more sent, a newer recording, no address, too
-  large. cfg: `[diag]` round trip, redaction, refusals; the Modem and
-  System pages, the token never shown back; the status page and JSON.
-- Counts: srv 2273 checks (2110 on main), diagsvc 89 (new; its busybox
-  half is skipped on a host without busybox), the other srv suites unchanged (xlat 114,
-  acts 41, webtv 11, dnsrelay 46, ra6 45, update 14, rig 26, srv_orig
-  106, rfc2217 76, dialout 151, radius 229, radsvc 70); cfg config 1190,
-  status 1016 (996), settings 1234, firmware 49, httpd 2312, vpn 61; dce
-  call 5253, dce_orig 56; ppp (test_e2e 13159 and the rest), tel 410,
-  fw/drv and fw/loader (152) all 0 failures. `make -C srv test-ns`:
-  ns_nat 95 and ns_upnp 14 pass; ns_call 518 checks fails the same 24
-  lines as main.
-- Size against v0.18.3: the ARM daemon's text 1193812 (+25040), data
-  77752 (+184), bss 2839332 (+36596: the 32 KB diagnostics buffer and the
-  recorder's 16 decisions). With the switch on, 960008 octets of heap
-  (locked, as all the daemon's memory): some 3.8 MB of bss and recording
-  on a 64 MB HT802. The HT802 package 3046856 octets (+9216), the base
-  3036972 of 3145728: 108756 octets free (117440 on v0.18.3). The loader
-  test 22 of 22.
+  (65138 samples, 8.14 s, error control 72.5 ms after data mode; every
+  recorded sample matches what the modem was handed and gave back, and
+  replays to the same codewords); a V.22bis caller with no error control
+  is cut back to data mode (31826 samples kept, the 5997 after data mode
+  overwritten), also when it types `~` (V.42's flag) from the connect; the
+  roll-back, the wipe and the cap during detection as unit checks; a
+  failed start-up and a V.FC one kept whole; off by default. diagsvc
+  against an mbed TLS server on loopback with test roots: a whole 40 s
+  recording (960991-octet request, the form parsed back), a chunked
+  answer, 201 with the stored name, 401 (also before the body), 413, 400,
+  429 with Retry-After honoured and three 429s dropped, 500/503 then 201,
+  three 5xx dropped, 404, no server, expired, other-name and untrusted
+  certificates refused with nothing sent, stopped by a call and by a call
+  mid-body with no stray client left, a newer recording, no address, no
+  token, an `http://` address, the clock not set; the field and reply
+  parsers; the compiled roots' SHA-256. Mutation checks: without the
+  process-group kill, or without the roll-back, the tests fail. The real
+  chain (netstalgia.online) was checked with a handshake only, nothing
+  sent. cfg: `[diag]` round trip with the header, redaction, refusals; the
+  Modem and System pages, the token never shown back; the status page.
+- Counts: srv 2351 checks, diagsvc 400, update 17, the other srv suites
+  unchanged (xlat 114, acts 41, webtv 11, dnsrelay 46, ra6 45, rig 26,
+  srv_orig 106, rfc2217 76, dialout 151, radius 229, radsvc 70); cfg
+  config 1245, status 1016, settings 1251, firmware 49, httpd 2312, vpn
+  61; dce call 5253, dce_orig 56; ppp (test_e2e 13159 and the rest), tel
+  410, fw/drv all 0 failures. `make -C srv test-ns`: ns_nat 95 and
+  ns_upnp 14 pass; ns_call 518 checks fails the same 24 lines as main.
+- Size against v0.18.3: the ARM daemon's text 1319492 (+150720), data
+  80524 (+2956), bss 2865832 (+63096). With the switch on, 960008 octets
+  of heap (locked, as all the daemon's memory). The HT802 package
+  3098440 octets (+60800), the base 3088548 of 3145728: 57180 octets
+  free (117440 on v0.18.3). The loader test 22 of 22.
 - Not yet on the bench.

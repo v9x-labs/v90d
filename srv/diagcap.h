@@ -5,14 +5,21 @@
  * What it keeps, per sample at 8 kHz from the modem's first sample (our
  * answer: nothing of the dialing before it), both directions aligned to
  * the sample: the 16-bit linear value handed to libv90modem's receiver and
- * the G.711 codeword it gave back to send. It stops for good, and keeps
- * nothing after that point, at the first of:
- *   - error control coming up (dce_ec_reached: V.42's LAPM or MNP found by
- *     the detection, or the call going on in start-stop without it), the
- *     first moment the line can carry the caller's own data;
- *   - DIAGCAP_MAX_S seconds;
- *   - the end of the call (a start-up that failed is kept whole up to the
- *     cap).
+ * the G.711 codeword it gave back to send. Data mode (the modem connected,
+ * diagcap_mark_data) is the line between the start-up and the call's
+ * data, and V.42's detection phase decides after it whether error control
+ * comes up. So it stops for good at the first of:
+ *   - error control coming up (dce_rec_phase DCE_REC_EC: LAPM or MNP found
+ *     by the detection): kept up to that sample, the detection exchange
+ *     after data mode (the caller's ODP or first link frame) included;
+ *   - data mode without error control (start-stop, the detection given
+ *     up: the caller's own characters may be on the line): everything
+ *     from data mode on is erased, so the recording ends where data mode
+ *     began;
+ *   - DIAGCAP_MAX_S seconds, or the end of the call: a start-up that
+ *     failed before data mode is kept whole up to the cap; one that got to
+ *     data mode and no further is cut back to data mode, as above.
+ * What is erased is overwritten in memory too, not only left out.
  *
  * The memory is the recording file itself, in libv90modem's call recording
  * format (tools/README.md, "linear receive"): the 8 octets "V90DLIN1", then
@@ -39,6 +46,7 @@
 #define DIAGCAP_HDR       8                             /* "V90DLIN1" */
 #define DIAGCAP_BYTES     (DIAGCAP_HDR + (DIAGCAP_SAMPLES / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS)  /* 960008 */
 #define DIAGCAP_DECISIONS 16                            /* the modem's decisions kept with it */
+#define DIAGCAP_NO_DATA   UINT32_MAX                    /* diagcap_t.data_at: not in data mode */
 
 typedef enum {
     DIAGCAP_EMPTY = 0,          /* nothing recorded (or it was dropped) */
@@ -50,7 +58,8 @@ typedef enum {
     DIAGCAP_CUT_NONE = 0,
     DIAGCAP_CUT_EC,             /* error control came up */
     DIAGCAP_CUT_CAP,            /* DIAGCAP_MAX_S reached */
-    DIAGCAP_CUT_END             /* the call ended first: the start-up whole */
+    DIAGCAP_CUT_END,            /* the call ended first: the start-up whole */
+    DIAGCAP_CUT_NO_EC           /* data mode without error control: back to data mode */
 } diagcap_cut_t;
 
 typedef struct {
@@ -58,6 +67,7 @@ typedef struct {
     diagcap_state_t state;
     diagcap_cut_t   cut;
     uint32_t        n;          /* samples kept */
+    uint32_t        data_at;    /* the first sample of data mode, DIAGCAP_NO_DATA before it */
     uint32_t        seq;        /* counts the recordings begun, from 1 */
     const void     *owner;      /* whose call it is (the srv_t that began it) */
     uint8_t         silence;    /* the line's silence codeword, for the last block */
@@ -73,10 +83,15 @@ void   diagcap_init(diagcap_t *r, uint8_t *buf);
 int    diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence);
 /* one sample: heard is what the modem was handed, sent what it gave back.
  * Ignored unless recording; the last sample the cap holds stops it
- * (DIAGCAP_CUT_CAP). */
+ * (DIAGCAP_CUT_CAP, cut back to data mode as diagcap_cut does). */
 void   diagcap_put(diagcap_t *r, int16_t heard, uint8_t sent);
+/* data mode from the next sample on (the modem connected): the first call
+ * counts, later ones change nothing. Nothing unless recording. */
+void   diagcap_mark_data(diagcap_t *r);
 /* stop for good (why: DIAGCAP_CUT_*): the last block filled with silence.
- * Nothing unless recording. */
+ * Unless why is DIAGCAP_CUT_EC, a recording that reached data mode is cut
+ * back to the sample before it, and every sample from data mode on is
+ * overwritten in buf (heard 0, sent silence). Nothing unless recording. */
 void   diagcap_cut(diagcap_t *r, diagcap_cut_t why);
 /* forget the recording (the switch turned off) */
 void   diagcap_drop(diagcap_t *r);
@@ -86,7 +101,7 @@ void   diagcap_note_decision(diagcap_t *r, const v90m_decision *d);
  * when there is none, or it is still being taken */
 size_t diagcap_size(const diagcap_t *r);
 /* the name of a cut for a log or the diagnostics: "error_control",
- * "cap", "call_end", "none" */
+ * "cap", "call_end", "no_error_control", "none" */
 const char *diagcap_cut_name(diagcap_cut_t c);
 
 #endif

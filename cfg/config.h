@@ -157,10 +157,12 @@
  *   startup_recording [off]   the daemon's, not the modem's: each call's
  *                             start-up as the modem heard and sent it, kept
  *                             in memory from our answer until error control
- *                             comes up (V.42 or MNP detected, or the call
- *                             going on without it) or 40 s, whichever is
- *                             first, and sent after the call to [diag]
- *                             upload_url for diagnosis (srv/diagcap.h)
+ *                             comes up (LAPM or MNP found by V.42's
+ *                             detection, which is kept), or to the connect
+ *                             only when the call goes on without error
+ *                             control, or 40 s, whichever is first, and
+ *                             sent after the call to [diag] upload_url for
+ *                             diagnosis (srv/diagcap.h)
  *   rings = 1               rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
@@ -256,16 +258,26 @@
  *   [diag]
  *   Where the start-up recordings of a port with startup_recording = on go
  *   (srv/diagcap.h): each is sent once its call has ended and every line
- *   is on hook, as one POST, tried a few times and then dropped.
- *   upload_url = ""           http://HOST/PATH or https://HOST/PATH, at most
- *                             CFG_DIAG_URL_MAX octets of printable ASCII
- *                             without blanks, quotes or backslashes; empty:
+ *   is on hook, as one multipart POST over https with the server's
+ *   certificate checked (srv/diagsvc.h), tried a few times and then
+ *   dropped. Nothing is sent while the URL or the token is empty.
+ *   upload_url = ""           https://HOST[:PORT][/PATH], at most
+ *                             CFG_DIAG_URL_MAX octets: HOST a name of
+ *                             letters, digits, dots and hyphens, PATH
+ *                             printable ASCII without blanks, quotes,
+ *                             backslashes or #. https only: the token and
+ *                             the recording never go in the clear. Empty:
  *                             nothing is sent (the newest recording stays in
  *                             memory until the next call replaces it)
- *   upload_token = ""         the box's own token for that server, sent in the
- *                             CFG_DIAG_TOKEN_HEADER header: 0..64 octets of printable ASCII
- *                             without blanks, quotes or backslashes; redacted
- *                             in a dump as the admin password is
+ *   token_header = X-Capture-Token
+ *                             the request header the token goes in: 1..40
+ *                             of the characters a header name may have
+ *                             (RFC 9110 token), not one the request has of
+ *                             its own (Host, Content-Type, ...)
+ *   upload_token = ""         the box's own token for that server: 0..64
+ *                             octets of printable ASCII without blanks,
+ *                             quotes or backslashes; redacted in a dump as
+ *                             the admin password is
  *
  * Numbers are plain decimal without leading zeros. Addresses are dotted
  * quads without leading zeros.
@@ -290,10 +302,9 @@
 #define CFG_SVC_HOST_MAX 63
 #define CFG_SVC_NAME_MAX 47
 #define CFG_RADIUS_PORT 1812   /* [radius] port's default */
-#define CFG_DIAG_URL_MAX 63    /* [diag] upload_url's longest (the settings
-                                  form takes 64 octets a field) */
-#define CFG_DIAG_TOKEN_HEADER "X-V90d-Diag-Token"  /* the request header upload_token goes in
-                                  (a placeholder until the server's terms are agreed) */
+#define CFG_DIAG_URL_MAX 160   /* [diag] upload_url's longest */
+#define CFG_DIAG_HEADER_MAX 40 /* [diag] token_header's longest */
+#define CFG_DIAG_HEADER_DEFAULT "X-Capture-Token"  /* [diag] token_header's default */
 #define CFG_PATH_MAX    255    /* longest path cfg_save takes */
 #define CFG_LINE_MAX    640    /* longest line, without the line end */
 #define CFG_FILE_MAX    16384  /* largest file cfg_load reads */
@@ -356,7 +367,8 @@ enum {
     CFG_OPT_V23_EARLY,      /* v23_early: answering a caller without V.8, V.23 tried 8 s into
                                V.22bis's wait, not last (V90M_OPT_V23_EARLY, libv90modem 0.8.14) */
     CFG_OPT_STARTUP_REC,    /* startup_recording: not the library's: each call's start-up recorded
-                               in memory for diagnosis, until error control comes up or 40 s, and
+                               in memory for diagnosis, until error control comes up (or to the
+                               connect without it) or 40 s, and
                                sent after the call to [diag] upload_url (srv/diagcap.h); off */
     CFG_OPT_COUNT
 };
@@ -509,7 +521,8 @@ typedef struct {
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
     /* [diag] */
     char       diag_url[CFG_DIAG_URL_MAX + 1];     /* where start-up recordings go, "" = nowhere */
-    char       diag_token[CFG_SECRET_MAX + 1];     /* the box's token for it, "" = none */
+    char       diag_header[CFG_DIAG_HEADER_MAX + 1];    /* the header the token goes in */
+    char       diag_token[CFG_SECRET_MAX + 1];     /* the box's token for it, "" = none (nothing sent) */
     /* port 2; the [modem] and [line] fields above and ppp_peer are port 1 */
     cfg_port_t port2;
 } cfg_t;
@@ -590,5 +603,12 @@ uint32_t cfg_webtv_fixed(const cfg_t *c);
 int cfg_webtv_usable(uint32_t a);
 /* the server's name, for the log and the pages ("Other" for an address) */
 const char *cfg_webtv_name(int server);
+/* [diag] upload_url's parts: the host into host[hcap], the port (443 when
+ * the URL names none) and the path from its first '/' ("/" when it has
+ * none). 0, or -1 when u is not a URL upload_url takes (an empty one
+ * included). */
+int cfg_diag_url_parts(const char *u, char *host, size_t hcap, unsigned *port, const char **path);
+/* 1 if h is a [diag] token_header value */
+int cfg_diag_header_ok(const char *h);
 
 #endif

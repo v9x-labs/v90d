@@ -82,8 +82,17 @@ static void recording(jw_t *w, const diagcap_t *r)
     j_int(w, "replay_start_sample", 0);
     j_str(w, "cut", diagcap_cut_name(r->cut));
     j_int(w, "cap_s", DIAGCAP_MAX_S);
+    /* where data mode began (the modem connected), when the call got there */
+    if (r->data_at != DIAGCAP_NO_DATA) j_u32(w, "data_mode_sample", r->data_at);
+    else j_null(w, "data_mode_sample");
     j_str(w, "kept", r->cut == DIAGCAP_CUT_EC
-                     ? "up to the sample in which error control came up; nothing after it was recorded"
+                     ? "up to the sample in which error control came up (V.42's detection exchange after data mode"
+                       " included); nothing after it was recorded"
+                     : r->cut == DIAGCAP_CUT_NO_EC
+                     ? "up to data mode: the call went on without error control, so nothing from the connect on was kept"
+                     : r->data_at != DIAGCAP_NO_DATA
+                     ? "up to data mode: the call ended, or reached the cap, in V.42's detection, so nothing from the"
+                       " connect on was kept"
                      : r->cut == DIAGCAP_CUT_CAP ? "the first 40 s; nothing after them was recorded"
                      : "the whole call: it ended in its start-up");
     j_int(w, "last_block_padding", (int)((DIAGCAP_BLOCK - r->n % DIAGCAP_BLOCK) % DIAGCAP_BLOCK));

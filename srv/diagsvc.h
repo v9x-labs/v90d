@@ -8,43 +8,67 @@
  * DIAGSVC_FIRST_MS after the call and then further apart
  * (DIAGSVC_RETRY_MS), and then it is dropped.
  *
- * The request: POST to the URL, the box's token in the header
- * DIAGSVC_TOKEN_HEADER (none when no token is set), Content-Type
- * application/json, one object:
- *   {"diag":{...diagjson...},"cap_octets":N,"cap_base64":"..."}
- * the recording file whole in base64 (the image's wget sends a body only
- * up to its first zero octet, so the binary file cannot go as it is).
- * The server answers 200 or 204 for success; anything else (another 2xx
- * included, as busybox wget reads it) is a failed try.
+ * Nothing is sent while the URL or the token is empty, or while the clock
+ * is not set (before CAPUP_CLOCK_FLOOR: the box has no battery clock and
+ * NTP sets it after start, fw/rcS): the recording waits, and waiting is
+ * not a try. The certificate's dates cannot be checked without the time
+ * of day, and are never skipped.
  *
- * The send is a child process: the image's busybox wget (http:// or
- * https://; its TLS checks no certificate), fed the body on its standard
- * input by the child that forked it. The daemon never waits on it. Daemon
- * only; ours. */
+ * The request: one HTTP/1.1 POST over TLS to the URL (https:// only),
+ * the token in the header [diag] token_header, the body
+ * multipart/form-data, streamed as it is made:
+ *   serial  the box: its LAN interface's hardware address
+ *   fw      the firmware's version
+ *   call    "<port>-<n>": the port and the call's number since start-up
+ *   ended   when the call ended, UTC, ISO 8601 (2026-12-11T10:22:33Z)
+ *   diag    file diag.json, application/json: the diagnostics
+ *   cap     file startup.cap, application/octet-stream: the recording
+ *           file as it is (V90DLIN1)
+ * The text fields are printable ASCII, DIAGSVC_FIELD_MAX characters at
+ * most (diagsvc_field). The server's answer:
+ *   2xx           sent; {"stored":"NAME"} in the body names what it kept
+ *   401           the token is not good: final, the recording dropped
+ *   400, 413      the server will not take it: final, dropped
+ *   429           too many: tried again after its Retry-After (at most
+ *                 DIAGSVC_RETRY_AFTER_MAX_S), within the tries
+ *   408, 5xx      tried again; so is a connection, TLS or certificate
+ *                 failure (nothing is sent on a bad certificate)
+ *   anything else final, dropped
+ *
+ * The send is a child process (its own process group, stopped whole). It
+ * makes the request and runs the TLS client (capup.h) as a new program:
+ * the daemon's own file run as "v90capup HOST PORT", the request on its
+ * standard input, its answer on its standard output. The token is in the
+ * request only, never on a command line. The daemon never waits on it.
+ * Daemon only; ours. */
 #ifndef V90D_SRV_DIAGSVC_H
 #define V90D_SRV_DIAGSVC_H
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include "config.h"
 
-/* Placeholders until the server's terms are agreed: the header the token
- * goes in, and the largest body the box sends (a 40 s recording's is
- * 1280012 octets of base64 and the diagnostics, some 1.3 MB). */
-#define DIAGSVC_TOKEN_HEADER CFG_DIAG_TOKEN_HEADER
-#define DIAGSVC_BODY_MAX     (2u * 1024u * 1024u)
+#define DIAGSVC_BODY_MAX     (2u * 1024u * 1024u)   /* the server's limit; a 40 s recording's body is some 970 KB */
 #define DIAGSVC_TRIES        3
 #define DIAGSVC_FIRST_MS     5000u      /* after the call, the lines free */
 #define DIAGSVC_RETRY_MS     60000u     /* the wait after try n is n times this */
 #define DIAGSVC_RUN_MAX_MS   180000u    /* a try that takes longer is stopped (failed) */
+#define DIAGSVC_RETRY_AFTER_MAX_S 3600u /* the longest Retry-After honoured */
+#define DIAGSVC_FIELD_MAX    64         /* a text field's characters, at most */
+#define DIAGSVC_NAME_MAX     80         /* the server's name for what it stored, as shown */
+#define DIAGSVC_CAPUP_NAME   "v90capup" /* argv[0] that makes the daemon's file the TLS client */
 
-/* where to send and the token ("" none: nothing is sent while the URL is
- * empty; the recording waits); copied */
-void diagsvc_config(const char *url, const char *token);
+/* where to send, the token's header and the token ("" none: nothing is
+ * sent while the URL or the token is empty; the recording waits); copied */
+void diagsvc_config(const char *url, const char *header, const char *token);
+/* the box's text fields: serial (diagsvc_field cleans it) and fw; copied */
+void diagsvc_set_box(const char *serial, const char *fw);
 /* A recording to send: cap (cap_len octets) and json (json_len) stay
  * the caller's and unchanged until it is sent or dropped (seq names it,
- * diagcap_t.seq). Replaces any not yet sent. */
+ * diagcap_t.seq). call is its "call" field, end_ms when the call ended on
+ * the now_ms clock. Replaces any not yet sent. */
 void diagsvc_offer(const uint8_t *cap, size_t cap_len, const char *json, size_t json_len,
-                   uint32_t seq, uint32_t now_ms);
+                   uint32_t seq, const char *call, uint32_t end_ms, uint32_t now_ms);
 /* Call often (every 10 ms block is fine): lines_free 0 stops a send under
  * way; current_seq is the recorder's diagcap_t.seq: a recording with
  * another is no longer the newest and is dropped. */
@@ -57,10 +81,29 @@ const char *diagsvc_result(void);
 int  diagsvc_pending(void);
 /* end the child, if any (the daemon stops) */
 void diagsvc_stop(void);
-/* tests: the program run in wget's place (the same arguments), NULL the
- * image's wget; and the waits, in ms, before the first try and after
- * each failed one (count DIAGSVC_TRIES), NULL the defaults */
+
+/* A text field's value from src: printable ASCII (0x20..0x7e; anything
+ * else becomes '?'), cut at DIAGSVC_FIELD_MAX. Its length. */
+size_t diagsvc_field(char dst[DIAGSVC_FIELD_MAX + 1], const char *src);
+
+/* The server's answer (its first octets, n of them) read: status the HTTP
+ * status code; retry_after its Retry-After in seconds (delta-seconds
+ * only), -1 none; stored the "stored" member of a JSON object in the body
+ * (chunked or not), "" none, kept to [A-Za-z0-9._:+/-] (others '_') and
+ * DIAGSVC_NAME_MAX characters. 0, or -1 when it is not an HTTP answer. */
+typedef struct {
+    int  status;
+    long retry_after;
+    char stored[DIAGSVC_NAME_MAX + 1];
+} diagsvc_reply_t;
+int diagsvc_parse_reply(const char *buf, size_t n, diagsvc_reply_t *out);
+
+/* tests: the program run as the TLS client (argv[0] DIAGSVC_CAPUP_NAME,
+ * then HOST PORT), NULL the daemon's own file; the waits, in ms, before
+ * the first try and after each failed one (count DIAGSVC_TRIES), NULL the
+ * defaults; the time of day, NULL time() */
 void diagsvc_set_prog(const char *prog);
 void diagsvc_set_waits(const uint32_t *ms);
+void diagsvc_set_clock(time_t (*now)(void));
 
 #endif

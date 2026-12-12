@@ -365,15 +365,23 @@ int dce_tick_pcm(dce_t *d, uint8_t rx, uint8_t *tx);
  * cfg.rx_linear so that the V.92 design leaves the G.711 quantiser out. */
 int dce_tick_lin(dce_t *d, int16_t rx, uint8_t *tx);
 
-/* 1 once the call is past its start-up for good: error control has come
- * up (V.42's detection found LAPM or MNP, its state is no longer
- * V90M_EC_DETECT), or the call went on without it (online in start-stop,
- * or octets as they are), the first moment the line can carry the
- * caller's own data. 0 before data mode, through V.42's detection, and
- * for a call that ended in its start-up. It never goes back to 0 in a
- * call. For the start-up recorder (srv/diagcap.h), read after every
- * sample. */
-int dce_ec_reached(const dce_t *d);
+/* Where the call's start-up stands, for the start-up recorder
+ * (srv/diagcap.h), read after every sample:
+ *   DCE_REC_TRAINING  the modems' start-up, before data mode
+ *   DCE_REC_DETECT    data mode (the modem connected), V.42's detection
+ *                     phase still deciding: what the caller sends now is
+ *                     its ODP or first link frame if it has error control,
+ *                     its own characters if it has none
+ *   DCE_REC_EC        error control found (LAPM or MNP: V.42's state past
+ *                     V90M_EC_DETECT into establishing or connected); the
+ *                     caller's data can follow from here on
+ *   DCE_REC_PLAIN     data mode without error control (start-stop, octets
+ *                     as they are, the detection given up), or the call
+ *                     ending in its detection
+ * TRAINING comes first, DETECT may follow, and then EC or PLAIN for the
+ * rest of the call. */
+enum { DCE_REC_TRAINING = 0, DCE_REC_DETECT, DCE_REC_EC, DCE_REC_PLAIN };
+int dce_rec_phase(const dce_t *d);
 
 /* The same with linear samples, for everything but V.90: rx is the sample
  * received from the line, *tx receives the sample to transmit (0 once the

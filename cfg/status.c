@@ -1176,7 +1176,7 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
         sb_puts(&b, ": each call's start-up is recorded for diagnosis and sent after the call");
     } else sb_puts(&b, "off");
     h_close(&b);
-    if (diag_upload) { h_open(&b, "Last Upload"); html_text(&b, diag_upload, 160); h_close(&b); }
+    if (diag_upload) { h_open(&b, "Last Upload"); html_text(&b, diag_upload, STATUS_DIAG_UPLOAD_MAX); h_close(&b); }
     sb_puts(&b, "</table></section>\n<section class=\"hp\"><h2>Help...</h2>\n"
                 "<p><b>Rx / Tx Rate</b> is the speed toward the caller and from the caller, in bits a second.</p>\n"
                 "<p>This page refreshes every 5 seconds. Each call's start-up is in its log, on the Call Log page.</p>\n"

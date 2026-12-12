@@ -35,5 +35,7 @@ int tun_open6(const char *name, int mtu, const uint8_t prefix[16], int plen);
 
 /* IPv4 address of an interface in host byte order, 0 if it has none. */
 uint32_t if_address(const char *ifname);
+/* the interface's hardware address into mac; 0, or -1 when it has none */
+int if_mac(const char *ifname, uint8_t mac[6]);
 
 #endif

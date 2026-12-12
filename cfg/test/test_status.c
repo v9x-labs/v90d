@@ -707,7 +707,7 @@ static void test_bounds(void)
     status_t s;
     int pass, n, cap;
 
-    static char up[200];
+    static char up[STATUS_DIAG_UPLOAD_MAX + 40];
     worst(&s);
     /* the start-up recorder's rows at their longest: every octet escaped */
     memset(up, '<', sizeof up - 1);
@@ -1542,14 +1542,14 @@ static void test_startup_rec(void)
     CHECK(has(html, "<tr><th>Start-up Recording</th><td>off</td></tr>"));
     CHECK(!has(html, "Last Upload"));
     s.startup_rec = 1;
-    status_diag("line 1", "try 1 of 3 failed at 12:34 UTC, again in 60 s: wget: server returned error: HTTP/1.1 500 <x>");
+    status_diag("line 1", "try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 <x>");
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(json_ok(json));
     CHECK(has(json, "\"startup_recording\":true,"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
     CHECK(has(html, "<tr><th>Start-up Recording</th><td>on, line 1: each call's start-up is recorded for diagnosis and sent after the call</td></tr>"));
-    CHECK(has(html, "<tr><th>Last Upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: wget: server returned error: HTTP/1.1 500 &lt;x&gt;</td></tr>"));
+    CHECK(has(html, "<tr><th>Last Upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 &lt;x&gt;</td></tr>"));
     status_diag(NULL, NULL);
 
     memset(&c, 0, sizeof c);

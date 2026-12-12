@@ -103,7 +103,7 @@ daemon's decision.
 | modem | `vfc_webtv` | `on`, `off`: with `vfc`, answering, the WebTV adaptations: our answer to every caller's 800 Hz timed to its phase reversal, to the sample, as a Courier answers; for a caller whose frames carry a WebTV's mark, our training 1 switch at 7936 where a WebTV's own is; for any caller that trains after us (a WebTV, D-Modem), longer waits for its late training 1 and its late E, and a failed lock on its training dropped and listened for again (the late-caller handling); a Courier keeps a Courier's waits. Off: a Courier's start-up (8191) for every caller, and the old, later answer timing | `on` |
 | modem | `v92_up_lc` | `on`, `off`: with `v92`, answering, V.92's upload design at most LC (42666), as up to libv90modem 0.8.11; off, up to 2 LC for a caller whose modem allows only faster upload rates. Either way a design that fits none gives V.92's upload up and retrains to V.90 (decision `v92_no_rate`) | `off` |
 | modem | `v23_early` | `on`, `off`: with `v23`, answering a caller without V.8, V.23 tried 8 s into V.22bis's wait (13 s after our answer tone began; a V.23 terminal connects at about 14 s, not 34 s). With `v21` in `modulations`, a 3 s V.23 trial there, then V.21 as before, 3 s later, and V.23 still last; a V.21 caller that answers our 1300 Hz with its 980 Hz ends the trial at once. With `v23_half`, `v23_caller_fwd`, or `bell103` on and `v21` off, V.23 stays last (libv90modem's `V90M_OPT_V23_EARLY`, 0.8.14) | `off` |
-| modem | `startup_recording` | `on`, `off`: record each call's start-up on this port for diagnosis (srv/diagcap.h): from our answer, both ways (the linear samples handed to libv90modem and the codewords it gave back), until error control comes up or 40 s at most; sent after the call to `[diag] upload_url`. In memory only (960008 octets while some port has it on), the newest call's recording only. Below | `off` |
+| modem | `startup_recording` | `on`, `off`: record each call's start-up on this port for diagnosis (srv/diagcap.h): from our answer, both ways (the linear samples handed to libv90modem and the codewords it gave back), until error control comes up (V.42's detection after the connect kept), or to the connect itself for a call without error control, or 40 s at most; sent after the call to `[diag] upload_url`. In memory only (960008 octets while some port has it on), the newest call's recording only. Below | `off` |
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
@@ -130,8 +130,9 @@ daemon's decision.
 | radius | `timeout` | seconds to wait for an answer, 1..10 | `3` |
 | radius | `tries` | times a request is sent, 1..5 | `2` |
 | radius | `require_message_authenticator` | `on`, `off`: drop an answer without a Message-Authenticator (RFC 3579), the defence against BlastRADIUS (CVE-2024-3596); off only for an old server that cannot send one | `on` |
-| diag | `upload_url` | where start-up recordings go: `http://HOST/PATH` or `https://HOST/PATH`, at most 63 octets of printable ASCII without blanks, quotes or backslashes, or `""`: nothing is sent | empty |
-| diag | `upload_token` | the box's token for that server, sent in the `X-V90d-Diag-Token` header; 0..64 octets of printable ASCII without blanks, quotes or backslashes; redacted in a dump | empty |
+| diag | `upload_url` | where start-up recordings go: `https://HOST[:PORT][/PATH]` (a DNS name; https only, the certificate checked against ISRG Root X1 and X2), at most 160 octets of printable ASCII without blanks, quotes, backslashes or `#`, or `""`: nothing is sent | empty |
+| diag | `token_header` | the request header the token goes in: 1..40 characters of a header name (RFC 9110 token), not one the request has of its own (Host, Content-Type, Content-Length, ...) | `X-Capture-Token` |
+| diag | `upload_token` | the box's token for that server, sent in the `token_header` header; 0..64 octets of printable ASCII without blanks, quotes or backslashes, or `""`: nothing is sent; redacted in a dump | empty |
 
 Numbers are plain decimal without leading zeros; addresses are dotted quads
 without leading zeros. Addresses must be usable unicast host addresses; in
@@ -215,25 +216,43 @@ it on records each call it answers from the answer on (nothing dialed
 before it), both directions sample for sample at 8 kHz in the bench's
 linear `.cap` layout (libv90modem's tools/README.md: "V90DLIN1", then per
 10 ms block 80 heard samples as int16 little-endian and the 80 codewords
-sent), and stops for good at the first sample in which error control is up
-(V.42 LAPM or MNP agreed, or data mode in any form: a call without error
-control is in data mode at once), or at 40 s. Nothing after that point is
-kept; a start-up that fails is kept whole up to the 40 s. The recording is
-in memory only (one buffer of 960008 octets, taken while some port has the
-switch on and given back when none has) and holds the newest call's: a new
-call replaces it. After the call, with every line free (the FXO's too),
-the box POSTs it to `upload_url` as one JSON object,
-`{"diag":{...},"cap_octets":N,"cap_base64":"..."}`, with `upload_token`
-in the `X-V90d-Diag-Token` header: three tries at most (5 s after the call,
-then 60 s and 120 s apart), any line taken in use stopping a try (not
-counted), then dropped. Success is an answer of 200 or 204. `diag` holds the
-call's export (as the Call Log's, without the number dialed), the modem's
-set-up and every libv90modem 0.8.16 getter's figures read by the size the
-library filled, and no user names, passwords or phone numbers. The image's
-busybox wget sends it; over https it encrypts but does not check the
-server's certificate. The token is a secret: redacted in a dump, never
-shown on the System page, where a field left empty keeps it. The status
-page shows the switch on each line's box, and the box's last upload.
+sent). Data mode (the modem connected) is the line it does not keep the
+call past: it stops for good at the first sample in which error control is
+up (V.42's detection found LAPM or MNP; the short detection exchange after
+the connect, the caller's ODP, is kept with it), and when the call goes to
+data mode without error control (start-stop, the detection given up after
+its T400, 750 ms) everything from data mode on is erased: the recording
+ends at the connect. So does a call that ends, or reaches the 40 s cap, in
+the detection. Erased samples are overwritten in memory, not only left out.
+A start-up that fails before data mode is kept whole up to the 40 s. The
+recording is in memory only (one buffer of 960008 octets, taken while some
+port has the switch on and given back when none has) and holds the newest
+call's: a new call replaces it. After the call, with every line free (the
+FXO's too), the box POSTs it to `upload_url` over TLS 1.2 as one
+multipart/form-data request: the text fields `serial` (the LAN interface's
+hardware address), `fw`, `call` ("port-number") and `ended` (UTC, ISO
+8601), each printable ASCII of 64 characters at most, and the files `diag`
+(diag.json) and `cap` (startup.cap, the recording as it is), with
+`upload_token` in the header `token_header` names. The server's
+certificate must chain to ISRG Root X1 or X2 (Let's Encrypt's roots,
+compiled into the box) and be for the URL's host; nothing is sent
+otherwise, and there is no plain-HTTP fallback. The dates need the time of
+day: until NTP has set the clock (after 2026-12-01) the recording waits,
+and waiting is not a try. Three tries at most (5 s after the call, then 60
+s and 120 s apart), any line taken in use stopping a try (not counted),
+then dropped. A 2xx answer is success, and the status page shows the name
+the server gives in `{"stored":"..."}`; 401 ("bad token"), 400, 413 and
+any other 4xx but 408 and 429 are final; 429 waits its `Retry-After` (an
+hour at most) within the three tries; 408, 5xx and a failed connection
+try again. `diag` holds the call's export (as the Call Log's, without the
+number dialed), the modem's set-up, where data mode began, and every
+libv90modem 0.8.16 getter's figures read by the size the library filled,
+and no user names, passwords or phone numbers. The TLS client is mbed TLS
+2.28 inside the daemon's own file (srv/capup.c, run as `v90capup`); the
+token goes to it in the request, never on a command line. The token is a
+secret: redacted in a dump, never shown on the System page, where a field
+left empty keeps it. The status page shows the switch on each line's box,
+and the box's last upload.
 
 `admin_password` is one such word. It is the only key that may have nothing
 after the `=`, which is the empty password, the same as `""`. While it is

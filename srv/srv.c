@@ -1171,12 +1171,18 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
     if (s->in_call) {
         if (s->tel.want_hangup && !s->hangup_sent) { dce_hangup(&s->dce); s->hangup_sent = 1; }
         int alive = dce_tick_lin(&s->dce, lin, &out);
-        /* the start-up recorder: this sample, unless the call ended with it
-         * or error control came up in it (nothing from then on is kept) */
+        /* the start-up recorder (srv/diagcap.h): this sample, unless the
+         * call ended with it or the start-up is over in it. Error control
+         * found: kept up to here. Data mode without it, or the call ended
+         * or the cap reached in V.42's detection: cut back to data mode,
+         * since the caller's own characters may follow it. */
         if (s->rec_now) {
+            int ph = alive ? dce_rec_phase(&s->dce) : DCE_REC_PLAIN;
             if (!alive) rec_stop(s, DIAGCAP_CUT_END);
-            else if (dce_ec_reached(&s->dce)) rec_stop(s, DIAGCAP_CUT_EC);
+            else if (ph == DCE_REC_EC) rec_stop(s, DIAGCAP_CUT_EC);
+            else if (ph == DCE_REC_PLAIN) rec_stop(s, DIAGCAP_CUT_NO_EC);
             else {
+                if (ph == DCE_REC_DETECT) diagcap_mark_data(s->rec);
                 diagcap_put(s->rec, lin, out);
                 if (s->rec->state != DIAGCAP_RECORDING) s->rec_now = 0;    /* the cap */
             }

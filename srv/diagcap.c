@@ -6,6 +6,7 @@ void diagcap_init(diagcap_t *r, uint8_t *buf)
 {
     memset(r, 0, sizeof *r);
     r->buf = buf;
+    r->data_at = DIAGCAP_NO_DATA;
 }
 
 int diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence)
@@ -14,6 +15,7 @@ int diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence)
     r->state = DIAGCAP_RECORDING;
     r->cut = DIAGCAP_CUT_NONE;
     r->n = 0;
+    r->data_at = DIAGCAP_NO_DATA;
     r->seq++;
     r->owner = owner;
     r->silence = silence;
@@ -41,12 +43,22 @@ void diagcap_put(diagcap_t *r, int16_t heard, uint8_t sent)
     if (r->n >= DIAGCAP_SAMPLES) diagcap_cut(r, DIAGCAP_CUT_CAP);
 }
 
+void diagcap_mark_data(diagcap_t *r)
+{
+    if (r->state == DIAGCAP_RECORDING && r->data_at == DIAGCAP_NO_DATA) r->data_at = r->n;
+}
+
 void diagcap_cut(diagcap_t *r, diagcap_cut_t why)
 {
-    uint32_t i;
+    uint32_t i, end;
     if (r->state != DIAGCAP_RECORDING) return;
-    /* the last block whole: silence after the last real sample */
-    for (i = r->n; i % DIAGCAP_BLOCK; i++) store(r->buf, i, 0, r->silence);
+    end = r->n;
+    /* back to data mode: what came after it may be the caller's data */
+    if (why != DIAGCAP_CUT_EC && r->data_at < r->n) r->n = r->data_at;
+    /* the erased samples overwritten, and the last block kept made whole:
+     * silence from the last real sample to the end of the last block used */
+    if (end % DIAGCAP_BLOCK) end += DIAGCAP_BLOCK - end % DIAGCAP_BLOCK;
+    for (i = r->n; i < end; i++) store(r->buf, i, 0, r->silence);
     r->state = DIAGCAP_DONE;
     r->cut = why;
 }
@@ -56,6 +68,7 @@ void diagcap_drop(diagcap_t *r)
     r->state = DIAGCAP_EMPTY;
     r->cut = DIAGCAP_CUT_NONE;
     r->n = 0;
+    r->data_at = DIAGCAP_NO_DATA;
     r->owner = NULL;
     r->n_dec = 0;
     r->dec_more = 0;
@@ -77,9 +90,10 @@ size_t diagcap_size(const diagcap_t *r)
 const char *diagcap_cut_name(diagcap_cut_t c)
 {
     switch (c) {
-    case DIAGCAP_CUT_EC:  return "error_control";
-    case DIAGCAP_CUT_CAP: return "cap";
-    case DIAGCAP_CUT_END: return "call_end";
-    default:              return "none";
+    case DIAGCAP_CUT_EC:    return "error_control";
+    case DIAGCAP_CUT_CAP:   return "cap";
+    case DIAGCAP_CUT_END:   return "call_end";
+    case DIAGCAP_CUT_NO_EC: return "no_error_control";
+    default:                return "none";
     }
 }

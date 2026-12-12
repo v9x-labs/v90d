@@ -94,19 +94,24 @@ static int16_t c_lin;               /* ... and what a V.92 caller's line hands t
 /* The start-up recorder's tests (test_startup_rec): every sample the
  * server's modem ran on, as the test handed it over (the linear value) and
  * what came back, from the answer; and the first of them after which the
- * call was past its start-up (dce_ec_reached), -1 none yet */
+ * call was in data mode, past its start-up with error control, or in data
+ * mode without it (dce_rec_phase), -1 none yet */
 #define TAP_MAX (DIAGCAP_SAMPLES + 8 * FS)
 static int tap_on;
-static long tap_n, tap_ec;
+static long tap_n, tap_data, tap_ec, tap_plain;
 static int16_t tap_heard[TAP_MAX];
 static uint8_t tap_sent[TAP_MAX];
 static void tap(int16_t fed, uint8_t out)
 {
+    int ph;
     if (!tap_on || !S.in_call) return;
-    if (tap_ec < 0 && dce_ec_reached(&S.dce)) tap_ec = tap_n;
+    ph = dce_rec_phase(&S.dce);
+    if (tap_data < 0 && ph != DCE_REC_TRAINING) tap_data = tap_n;
+    if (tap_ec < 0 && ph == DCE_REC_EC) tap_ec = tap_n;
+    if (tap_plain < 0 && ph == DCE_REC_PLAIN) tap_plain = tap_n;
     if (tap_n < TAP_MAX) { tap_heard[tap_n] = fed; tap_sent[tap_n] = out; tap_n++; }
 }
-static void tap_start(void) { tap_on = 1; tap_n = 0; tap_ec = -1; }
+static void tap_start(void) { tap_on = 1; tap_n = 0; tap_data = tap_ec = tap_plain = -1; }
 
 static void step(double tone)
 {
@@ -3598,6 +3603,56 @@ static void test_startup_rec_unit(void)
     CHECK_EQ_I(diagcap_size(&r), 8 + 2 * 240);
     CHECK(mem[8 + 240 + 2 * 4] == 0xFF && mem[8 + 240 + 2 * 5] == 0 && mem[8 + 240 + 160 + 4] == 0x11
           && mem[8 + 240 + 160 + 5] == 0x7F && mem[8 + 240 + 239] == 0x7F);
+    /* data mode: what follows it is erased unless error control comes up */
+    {
+        static const struct { diagcap_cut_t why; long kept; } cuts[] = {
+            { DIAGCAP_CUT_NO_EC, 1000 }, { DIAGCAP_CUT_END, 1000 }, { DIAGCAP_CUT_EC, 1530 },
+        };
+        size_t k;
+        for (k = 0; k < sizeof cuts / sizeof cuts[0]; k++) {
+            memset(mem, 0xA5, sizeof mem);
+            CHECK_EQ_I(diagcap_begin(&r, &r, 0x7F), 0);
+            CHECK_EQ_I(r.data_at, DIAGCAP_NO_DATA);
+            for (i = 0; i < 1000; i++) diagcap_put(&r, 1000 + (int16_t)i, 0x22);
+            diagcap_mark_data(&r);
+            for (i = 0; i < 530; i++) { diagcap_put(&r, -77, 0x33); diagcap_mark_data(&r); }   /* the first mark counts */
+            CHECK_EQ_I(r.data_at, 1000);
+            diagcap_cut(&r, cuts[k].why);
+            CHECK_EQ_I(r.state, DIAGCAP_DONE); CHECK_EQ_I(r.cut, cuts[k].why);
+            CHECK_EQ_I(r.n, cuts[k].kept);
+            CHECK_EQ_I(diagcap_size(&r), 8 + (cuts[k].kept + 79) / 80 * 240);
+            /* every sample after the kept ones, to the end of the last block
+             * used, overwritten: heard 0, sent silence; none of them left */
+            for (i = 0; i < 1600; i++) {
+                const uint8_t *blk = mem + 8 + (size_t)(i / 80) * 240;
+                int j = (int)(i % 80);
+                int16_t h = (int16_t)(uint16_t)(blk[2 * j] | blk[2 * j + 1] << 8);
+                uint8_t s = blk[160 + j];
+                if (i < 1000) { if (h != 1000 + i || s != 0x22) break; }
+                else if (i < cuts[k].kept) { if (h != -77 || s != 0x33) break; }
+                else if (i < 1600) { if (h != 0 || s != 0x7F) break; }
+            }
+            CHECK_EQ_I(i, 1600);
+            CHECK(mem[8 + 20 * 240] == 0xA5);       /* nothing written past the blocks it used */
+        }
+        /* data mode at the first sample: nothing kept at all */
+        CHECK_EQ_I(diagcap_begin(&r, &r, 0x7F), 0);
+        diagcap_mark_data(&r);
+        for (i = 0; i < 300; i++) diagcap_put(&r, 9, 9);
+        diagcap_cut(&r, DIAGCAP_CUT_NO_EC);
+        CHECK_EQ_I(r.n, 0); CHECK_EQ_I(diagcap_size(&r), 0);
+        /* the cap reached in V.42's detection: back to data mode too */
+        CHECK_EQ_I(diagcap_begin(&r, &r, 0x7F), 0);
+        for (i = 0; i < DIAGCAP_SAMPLES - 4000; i++) diagcap_put(&r, 1, 1);
+        diagcap_mark_data(&r);
+        for (i = 0; i < 9000; i++) diagcap_put(&r, 2, 2);
+        CHECK_EQ_I(r.state, DIAGCAP_DONE); CHECK_EQ_I(r.cut, DIAGCAP_CUT_CAP);
+        CHECK_EQ_I(r.n, DIAGCAP_SAMPLES - 4000);
+        CHECK(mem[DIAGCAP_BYTES - 1] == 0x7F && mem[DIAGCAP_BYTES - 240] == 0 && mem[DIAGCAP_BYTES - 239] == 0);
+        CHECK(!strcmp(diagcap_cut_name(DIAGCAP_CUT_NO_EC), "no_error_control"));
+        diagcap_drop(&r);
+        CHECK_EQ_I(r.data_at, DIAGCAP_NO_DATA);
+    }
     diagcap_drop(&r);
     CHECK_EQ_I(diagcap_size(&r), 0);
 }
@@ -3660,10 +3715,17 @@ static void test_startup_rec_v34_ec(void)
     CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_EC);
     CHECK(tap_ec > 0);
     CHECK_EQ_I(REC.n, tap_ec);                  /* the sample of error control is not in it */
+    /* data mode came first, and the V.42 detection after it is short: what
+     * is kept past the connect is the caller's ODP, never its data */
+    CHECK(tap_data > 0 && tap_data < tap_ec);
+    CHECK_EQ_I(REC.data_at, tap_data);
+    CHECK(tap_ec - tap_data <= 750L * 8);
+    CHECK_EQ_I(tap_plain, -1);
     CHECK(rec_matches(&REC, tap_ec));
     n_at_ec = REC.n;
-    printf("  V.34 to error control: %lu samples recorded (%.2f s), cut at error control; the call goes on to %.2f s\n",
-           (unsigned long)REC.n, REC.n / 8000.0, tap_n / 8000.0);
+    printf("  V.34 to error control: %lu samples recorded (%.2f s), cut at error control %.1f ms after data mode;"
+           " the call goes on to %.2f s\n",
+           (unsigned long)REC.n, REC.n / 8000.0, (tap_ec - tap_data) / 8.0, tap_n / 8000.0);
     exchange(10);                               /* PPP data after it: never recorded */
     CHECK_EQ_I(REC.n, n_at_ec);
     CHECK(tap_n > (long)n_at_ec + 8000);
@@ -3685,6 +3747,11 @@ static void test_startup_rec_v34_ec(void)
     CHECK(strstr(rec_json, "\"modulation\":\"V.34\"") != NULL);
     CHECK(strstr(rec_json, "\"tx_sym_rate\":") && !strstr(rec_json, "\"tx_sym_rate\":null"));
     CHECK(strstr(rec_json, "\"protocol\":\"lapm\"") != NULL);
+    {
+        char want[64];
+        snprintf(want, sizeof want, "\"data_mode_sample\":%lu,", (unsigned long)tap_data);
+        CHECK(strstr(rec_json, want) != NULL);
+    }
     {
         char want[64];
         snprintf(want, sizeof want, "\"samples\":%lu,", (unsigned long)REC.n);
@@ -3743,6 +3810,7 @@ static void test_startup_rec_v34_failed(void)
     hang_up();
     rec_json_check(&c, "\"cut\":\"call_end\"");
     CHECK(strstr(rec_json, "\"data_reached\":0") != NULL);
+    CHECK(strstr(rec_json, "\"data_mode_sample\":null,") != NULL && tap_data == -1);
     tap_on = 0;
 }
 
@@ -3792,6 +3860,108 @@ static void test_startup_rec_vfc_failed(void)
     tap_on = 0;
 }
 
+
+/* A caller without error control (start-stop, V.42 off at its end) that
+ * types from the moment its modem connects: what it types is the call's
+ * data, so the recording ends where data mode began. V.42's detection
+ * waits for an ODP that never comes and gives up; then the cut takes the
+ * recording back to data mode, and the samples of the detection are
+ * overwritten in memory, not only left out. noec_chars is what it types
+ * (no 0x7E or '?': start-stop characters that look like an HDLC flag
+ * are another test's) */
+static const char noec_text[] = "hello there, this is what a caller typed\r\n";
+static const char *noec_chars = noec_text;
+static size_t noec_at;
+static size_t noec_tx(void *ctx, uint8_t *b, size_t max)
+{
+    size_t n = 0; (void)ctx;
+    while (n < max && noec_at < 4000) { b[n++] = (uint8_t)noec_chars[noec_at % strlen(noec_chars)]; noec_at++; }
+    return n;
+}
+static void noec_rx(void *ctx, const uint8_t *b, size_t n) { (void)ctx; (void)b; (void)n; }
+static void test_startup_rec_no_ec(void)
+{
+    cfg_t c;
+    caller_cfg_t cc;
+    long i, k, end;
+    uint8_t sil = v90m_g711_encode(0, 0);
+    int wiped = 1;
+    rec_cfg(&c, CFG_MOD_V22BIS | CFG_MOD_V22 | CFG_MOD_V21);
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 47, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    caller_cfg_default(&cc);
+    c_oct = 0xFF; c_lin = 0;
+    cc.use_v42 = 0; cc.raw_rx = noec_rx; cc.raw_tx = noec_tx;
+    noec_chars = noec_text; noec_at = 0;
+    caller_init(&C, &cc);
+    modem_on = 1;
+    for (i = 0; i < 30L * FS && (tap_plain < 0 || tap_n < tap_plain + 2 * FS); i++) step(0);
+    CHECK(tap_data > 0 && tap_plain > tap_data);
+    CHECK(noec_at > 0);                         /* it typed */
+    CHECK_EQ_I(tap_ec, -1);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_NO_EC);
+    CHECK_EQ_I(REC.data_at, tap_data);
+    CHECK_EQ_I(REC.n, tap_data);                /* nothing from data mode on */
+    CHECK(rec_matches(&REC, tap_data));
+    /* the detection's samples gone from memory too: silence from data
+     * mode to the end of the block the cut came in */
+    end = (tap_plain + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK * DIAGCAP_BLOCK;
+    for (k = tap_data; k < end && wiped; k++) {
+        const uint8_t *blk = REC.buf + DIAGCAP_HDR + (size_t)(k / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+        int j = (int)(k % DIAGCAP_BLOCK);
+        if (blk[2 * j] || blk[2 * j + 1] || blk[2 * DIAGCAP_BLOCK + j] != sil) { wiped = 0; printf("    sample %ld left\n", k); }
+    }
+    CHECK(wiped);
+    printf("  no error control: data mode at %.2f s, V.42's detection gave up %.0f ms later; %lu samples kept (%.2f s), the %ld after data mode erased\n",
+           tap_data / 8000.0, (tap_plain - tap_data) / 8.0, (unsigned long)REC.n, REC.n / 8000.0, tap_plain - tap_data);
+    hang_up();
+    rec_json_check(&c, "\"cut\":\"no_error_control\"");
+    {
+        char want[64];
+        snprintf(want, sizeof want, "\"data_mode_sample\":%lu,", (unsigned long)tap_data);
+        CHECK(strstr(rec_json, want) != NULL);
+        CHECK(strstr(rec_json, "nothing from the connect on was kept") != NULL);
+    }
+    tap_on = 0;
+}
+
+/* What the cut does when start-stop characters look like HDLC flags: the
+ * caller (no error control) types '~' (0x7E, as a flag in its bits) from
+ * the connect. Shown, not required either way: V.42's detection may take
+ * the flags for a LAPM caller's (then the recording keeps the detection,
+ * T400 at most) or not (then it goes back to data mode). */
+static void test_startup_rec_flag_chars(void)
+{
+    cfg_t c;
+    caller_cfg_t cc;
+    long i;
+    rec_cfg(&c, CFG_MOD_V22BIS | CFG_MOD_V22 | CFG_MOD_V21);
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 49, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    caller_cfg_default(&cc);
+    c_oct = 0xFF; c_lin = 0;
+    cc.use_v42 = 0; cc.raw_rx = noec_rx; cc.raw_tx = noec_tx;
+    noec_chars = "~"; noec_at = 0;
+    caller_init(&C, &cc);
+    modem_on = 1;
+    for (i = 0; i < 30L * FS && REC.state == DIAGCAP_RECORDING; i++) step(0);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE);
+    CHECK(REC.cut == DIAGCAP_CUT_NO_EC || REC.cut == DIAGCAP_CUT_EC);
+    CHECK(REC.cut != DIAGCAP_CUT_EC || (tap_ec >= tap_data && tap_ec - tap_data <= 750L * 8));
+    printf("  '~' typed from the connect: cut %s, %.0f ms after data mode\n", diagcap_cut_name(REC.cut),
+           ((REC.cut == DIAGCAP_CUT_EC ? tap_ec : tap_plain) - tap_data) / 8.0);
+    hang_up();
+    tap_on = 0;
+}
 /* a caller that sends nothing for longer than the cap: 40 s, no more */
 static void test_startup_rec_cap(void)
 {
@@ -3835,6 +4005,8 @@ int main(void)
     test_startup_rec_v34_ec();
     test_startup_rec_v34_failed();
     test_startup_rec_vfc_failed();
+    test_startup_rec_no_ec();
+    test_startup_rec_flag_chars();
     test_startup_rec_cap();
     test_lin_scale();
     test_webtv();
