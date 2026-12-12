@@ -1097,6 +1097,33 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
         take_body(h, c, n, VPN_PROFILE_MAX + 12, 2, now);
         return;
     }
+    if (plen == 16 && memcmp(uri, "/calls/recording", 16) == 0) {
+        int a, port = 0;
+        uint32_t number = 0;
+        hdr_t dest = {0};
+        const char *state;
+        if (method != M_GET && method != M_POST) {
+            respond_text(h, c, 405, "Allow: GET, POST\r\n", NULL, method == M_HEAD, now); return;
+        }
+        a = authorised(h, c->rx, n, now);
+        if (a != 1) { refuse(h, c, a, 0, 0, now); return; }
+        if (!h->cfg->admin_password[0] && !host_is_address(c->rx, n)) {
+            respond_text(h, c, 403, NULL, BY_ADDRESS, 0, now); return;
+        }
+        if (method == M_POST) {
+            if (cross_site(h, c, c->rx, n, now)) return;
+            hdr_find(c->rx, n, "x-send-recording", &dest);
+            if (dest.count != 1 || !dest.len) { respond_text(h, c, 403, NULL, NULL, 0, now); return; }
+        }
+        if (!q || !call_query(q + 1, ulen - plen - 1, &port, &number) || !number || port < 1 || port > 2) {
+            respond_text(h, c, 400, NULL, NULL, 0, now); return;
+        }
+        state = h->recording ? h->recording(port, number, dest.v, dest.len, now) : NULL;
+        if (!state) { respond_text(h, c, 404, NULL, NULL, 0, now); return; }
+        memcpy(c->tx + HTTPD_HDR_RESERVE, state, strlen(state));
+        finish(h, c, 200, CT_TEXT, NULL, (int)strlen(state), 0, now);
+        return;
+    }
     if (plen == 8 && memcmp(uri, "/restart", 8) == 0) {
         char *body = c->tx + HTTPD_HDR_RESERVE;
         sbuf_t s;

@@ -271,3 +271,19 @@ uint32_t if_address(const char *ifname)
     close(s);
     return ip;
 }
+
+int if_mac(const char *ifname, uint8_t mac[6])
+{
+    struct ifreq ifr;
+    int r = -1;
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    memset(&ifr, 0, sizeof ifr);
+    strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
+    if (ioctl(s, SIOCGIFHWADDR, &ifr) == 0) {
+        memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+        r = 0;
+    }
+    close(s);
+    return r;
+}

@@ -83,6 +83,9 @@
 #include "netsvc.h"
 #include "vpn.h"
 #include "radsvc.h"
+#include "diagjson.h"
+#include "diagsvc.h"
+#include "capup.h"
 #include "settings.h"
 
 #define PORTS CFG_PORTS
@@ -245,6 +248,104 @@ static int all_onhook(void)
     int i;
     for (i = 0; i < n_ports; i++) if (S[i].tel.state != TEL_ONHOOK) return 0;
     return !dialsvc_in_use();       /* the dial-out modem's line too */
+}
+
+/* ---- the start-up recorder (diagcap.h): enabled by default per port, for diagnosis ----
+ * One recording for the box, the newest call's: DIAGCAP_BYTES of memory
+ * (40 s startup and 15 s retrain, both ways), taken only while some port has the switch on and
+ * given back when none has. In memory only: nothing of it is written to
+ * flash. Sent on request by diagsvc, the lines free. */
+#include "diagtoken.h"
+#define DIAG_ISP "https://netstalgia.online/debug/capture"
+static diagcap_t rec;
+static struct {
+    int port, offered;
+    uint32_t number, seq, ended;
+} saved;
+static char rec_json[DIAGJSON_MAX];
+static char rec_ports[32];          /* "line 1", "line 1 and line 2", ...: for the status page */
+
+/* the memory and the ports' recorder as the settings in force want them;
+ * changed only with every line on hook (a call keeps what it began with) */
+static void rec_apply(void)
+{
+    int i, want = 0;
+    char *w = rec_ports;
+    rec_ports[0] = '\0';
+    for (i = 0; i < n_ports; i++) {
+        if (!CFG_ON(&S[i].cfg, CFG_OPT_STARTUP_REC)) continue;
+        w += snprintf(w, (size_t)(rec_ports + sizeof rec_ports - w), "%sline %d", want ? " and " : "", i + 1);
+        want = 1;
+    }
+    if (saved.port && (saved.seq != rec.seq || !CFG_ON(&S[saved.port - 1].cfg, CFG_OPT_STARTUP_REC))) {
+        saved.port = 0;
+        diagsvc_drop();
+    }
+    if (want && !rec.buf) {
+        uint8_t *m = malloc(DIAGCAP_BYTES);
+        if (!m) {
+            static int warned;
+            if (!warned) logf_(CFG_LOG_WARN, "start-up recording: no memory for it (%u octets)", (unsigned)DIAGCAP_BYTES);
+            warned = 1;
+            return;
+        }
+        diagcap_init(&rec, m);
+        for (i = 0; i < n_ports; i++) srv_set_recorder(&S[i], &rec);
+        logf_(CFG_LOG_INFO, "start-up recording on (%s): %u octets of memory for it", rec_ports, (unsigned)DIAGCAP_BYTES);
+    } else if (!want && rec.buf) {
+        for (i = 0; i < n_ports; i++) srv_set_recorder(&S[i], NULL);
+        diagsvc_drop();
+        free(rec.buf);
+        diagcap_init(&rec, NULL);
+        logf_(CFG_LOG_INFO, "start-up recording off: its memory given back");
+    }
+}
+
+/* Only a failed call can become available. The capture and JSON share
+ * the recorder generation. No network work until the operator clicks. */
+static void rec_save(int port, uint32_t now_ms)
+{
+    const st_call_t *c = status_call(&S[port].status, 0);
+    if (!srv_recording_done(&S[port])) return;
+    saved.port = 0;
+    diagsvc_drop();
+    if (!c || c->tel_result != ST_TEL_ANSWERED) return;
+    switch (c->end) {
+    case ST_END_TRAIN_FAILED: case ST_END_RETRAIN_FAILED: case ST_END_CARRIER_LOST:
+    case ST_END_AUTH_FAILED: case ST_END_ECHO_TIMEOUT: case ST_END_ERROR: break;
+    default: return;
+    }
+    if (diagjson_build(&S[port], port + 1, &rec, rec_json, sizeof rec_json) < 0) return;
+    saved.port = port + 1;
+    saved.number = c->number;
+    saved.seq = rec.seq;
+    saved.ended = now_ms;
+    saved.offered = 0;
+}
+
+static const char *rec_request(int port, uint32_t number, const char *dest, size_t len, uint32_t now)
+{
+    const char *url = live.diag_url[0] ? live.diag_url : DIAG_ISP;
+    const char *token = live.diag_url[0] ? live.diag_token : "";
+    uint8_t mac[6];
+    char serial[24] = "unknown", call[24];
+    if (port != saved.port || !saved.port || number != saved.number || saved.seq != rec.seq ||
+        rec.state != DIAGCAP_DONE || !CFG_ON(&S[port - 1].cfg, CFG_OPT_STARTUP_REC)) return NULL;
+    if (saved.offered && diagsvc_pending()) return "Queued. Waiting for upload.";
+    if (saved.offered && diagsvc_delivered()) return "Recording sent.";
+    if (!*token && !strcmp(url, DIAG_ISP) && !strcmp(live.diag_header, CFG_DIAG_HEADER_DEFAULT))
+        token = FIRMWARE_TOKEN;
+    if (!*token) return "Configure diagnostics upload in System settings.";
+    if (!dest) return url;
+    if (strlen(url) != len || memcmp(url, dest, len)) return NULL;
+    if (if_mac(lan_if, mac) == 0)
+        snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    diagsvc_set_box(serial, V90D_VERSION);
+    diagsvc_config(url, live.diag_header, token);
+    snprintf(call, sizeof call, "%d-%lu", port, (unsigned long)number);
+    diagsvc_offer(rec.buf, diagcap_size(&rec), rec_json, strlen(rec_json), rec.seq, call, saved.ended, now);
+    saved.offered = 1;
+    return "Queued. Waiting for upload.";
 }
 
 static int fw_text(void *ctx, int which, char *buf, size_t cap)
@@ -542,6 +643,7 @@ static void log_decisions(int port)
         char to[32] = "";
         /* (0.8.14) the modulation named exactly, if the library filled it */
         v90m_conn m = r.size >= offsetof(v90m_decision, conn) + sizeof r.conn ? r.conn : r.modulation;
+        if (S[port].rec_now) diagcap_note_decision(&rec, &r);      /* the start-up recording's, while it runs */
         if (r.rx_bps_to) snprintf(to, sizeof to, ", rx to %d", r.rx_bps_to);
         logf_(r.shadow ? CFG_LOG_DEBUG : CFG_LOG_INFO,
               "%s  decision %lu%s at %lu.%03lu s: %s -> %s, %s %d/%d bit/s%s, "
@@ -703,6 +805,12 @@ int main(int argc, char **argv)
     /* the telephone lights: <prefix><port>/brightness, lit while the port is off hook */
     const char *led_prefix = "/sys/class/leds/ht802:phone"; int led_fd[PORTS] = { -1, -1 }, led_on[PORTS] = { -1, -1 };
 
+    /* the start-up recording's TLS client is this same file under
+     * another name (capup.h): run as that, it is only that */
+    if (argc > 0 && argv[0]) {
+        const char *b = strrchr(argv[0], '/');
+        if (strcmp(b ? b + 1 : argv[0], DIAGSVC_CAPUP_NAME) == 0) return capup_main(argc, argv);
+    }
     /* tests: the loop's millisecond clock may start anywhere, so that its
      * wrap at 2^32 can be crossed in a test run */
     { const char *c0 = getenv("V90D_CLOCK0"); if (c0) now_ms = (uint32_t)strtoul(c0, NULL, 0); }
@@ -855,6 +963,7 @@ int main(int argc, char **argv)
     settings_set_svc_rows(bbslink_svc_rows);
     radsvc_set_nas(if_address(lan_if));
     radsvc_apply(&live);
+    H.recording = rec_request;
 
     /* The line gives us 10 ms blocks and wants each answered in time; a late
      * one costs the caller's modem its training. So: ahead of everything
@@ -928,7 +1037,7 @@ int main(int argc, char **argv)
                     pending_n[p] = 0;               /* sent, or nobody to send it to */
                 }
             }
-            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); store_spec(p); }
+            if (S[p].status.calls_total != calls_seen[p]) { calls_seen[p] = S[p].status.calls_total; log_last_call(p); feed_entropy(p); store_spec(p); rec_save(p, now_ms); }
             /* the law of the settings in force (the port's own, taken on hook):
              * no copy of the whole configuration every block */
             if (S[p].tel.state == TEL_ONHOOK && line_law[p] != (S[p].cfg.law == CFG_LAW_ALAW)) {
@@ -955,6 +1064,14 @@ int main(int argc, char **argv)
             clat_poll(now_ms);
             update_poll(now_ms);
             netsvc_poll(now_ms);
+            {
+                /* the start-up recorder: its memory as the settings want it,
+                 * and the last recording sent, only with every line free */
+                int free_ = all_onhook();
+                if (free_) rec_apply();
+                diagsvc_poll(now_ms, free_, rec.seq);
+                status_diag(rec_ports, diagsvc_result());
+            }
             if (fw_pid > 0 && blocks == 50 && waitpid(fw_pid, NULL, WNOHANG) == fw_pid) fw_pid = 0;   /* once a second (blocks counts to 100 and starts again) */
             /* the Restart button, once its answer has gone out */
             if (H.restart_asked && httpd_active(&H) == 0) {
@@ -1006,6 +1123,7 @@ int main(int argc, char **argv)
     httpd_close(&H);
     dialsvc_stop();
     radsvc_stop();
+    diagsvc_stop();
     netsvc_stop();
     bbslink_stop();
     update_stop();

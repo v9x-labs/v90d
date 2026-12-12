@@ -181,6 +181,7 @@ int status_render_json(const status_t *s, char *buf, size_t cap)
     j_key(&b, "v92"); sb_puts(&b, s->v92 ? "true," : "false,");
     j_key(&b, "ppp_compression"); sb_puts(&b, s->ppp_compression ? "true," : "false,");
     j_key(&b, "ppp_encryption"); sb_puts(&b, s->ppp_encryption ? "true," : "false,");
+    j_key(&b, "startup_recording"); sb_puts(&b, s->startup_rec ? "true," : "false,");
     j_str(&b, "line", name_of(line_names, COUNT(line_names), (long)s->line), ",");
     j_str(&b, "modulation", name_of(mod_json, COUNT(mod_json), (long)s->modulation), ",");
     j_num(&b, "down_bps", s->down_bps, ",");
@@ -478,7 +479,7 @@ int status_render_bbs(status_bbs_rows rows, void *ctx, const char *query, size_t
     "border-radius:2px;box-shadow:0 12px 40px rgba(0,0,0,.4);overflow:hidden}" \
     ".pop textarea{display:block;width:100%;height:60vh;padding:12px 14px;border:0;resize:vertical;" \
     "background:var(--pn);color:var(--fg);font:13px/1.5 ui-monospace,monospace;white-space:pre}" \
-    ".pop p{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:0;" \
+    ".pop .sendnote{padding:0 14px 12px;overflow-wrap:anywhere;font-size:13px;color:var(--mu)}.pop p{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:10px;margin:0;" \
     "padding:12px 14px;border-top:1px solid var(--ln)}" \
     ".pop p span{margin-right:auto;color:var(--mu)}" \
     ".pop input[type=button]{padding:9px 26px;font-weight:700;letter-spacing:.08em;" \
@@ -900,7 +901,7 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
     if (g->vfc.valid) vfc_text(b, &g->vfc);
 }
 
-static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
+static void call_log_json(sbuf_t *b, const st_call_t *c, int port, int private_)
 {
     const st_neg_t *g = &c->neg;
     unsigned i, n = g->n_events > STATUS_NEG_EVENTS ? STATUS_NEG_EVENTS : g->n_events;
@@ -910,7 +911,7 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
     j_key(b, "outgoing"); sb_puts(b, c->outgoing ? "true," : "false,");
     j_num(b, "start_unix", c->start_time, ",");
     j_num(b, "duration_s", c->duration_s, ",");
-    j_key(b, "dialed"); json_text(b, c->dialed, sizeof c->dialed); sb_putc(b, ',');
+    if (!private_) { j_key(b, "dialed"); json_text(b, c->dialed, sizeof c->dialed); sb_putc(b, ','); }
     j_str(b, "tel_result", name_of(tel_json, COUNT(tel_json), (long)c->tel_result), ",");
     j_str(b, "end", end_text(c, 1), ",");
     j_str(b, "login", name_of(login_json, COUNT(login_json), (long)c->login), ",");
@@ -969,7 +970,15 @@ static void call_log_json(sbuf_t *b, const st_call_t *c, int port)
         j_key(b, "rx_bps"); sb_i32(b, g->no_rate.rx_bps); sb_putc(b, ',');
         j_int_or_null(b, "snr_db10", g->no_rate.snr_db10, ST_NO_FIGURE, "}");
     }
-    sb_puts(b, "]}\n");
+    sb_puts(b, private_ ? "]}" : "]}\n");
+}
+
+int status_call_json_private(const st_call_t *c, int port, char *buf, size_t cap)
+{
+    sbuf_t b;
+    sb_init(&b, buf, cap);
+    call_log_json(&b, c, port, 1);
+    return sb_end(&b);
 }
 
 const char *status_login_text(int login)
@@ -987,7 +996,7 @@ int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, 
         for (i = 0; (c = status_call(ports[port - 1], i)) != NULL && c->number != number; i++) { }
     if (!c || !c->neg.valid) return STATUS_NO_CALL;
     sb_init(&b, buf, cap);
-    if (json) call_log_json(&b, c, port); else call_log_text(&b, c, port);
+    if (json) call_log_json(&b, c, port, 0); else call_log_text(&b, c, port);
     return sb_end(&b);
 }
 
@@ -1048,6 +1057,7 @@ static void line_box(sbuf_t *b, const status_t *s, const char *title)
         h_str(b, "Last Connection", "none yet");
     }
     h_num(b, "Calls", s->calls_total, "");
+    if (s->startup_rec) h_str(b, "Start-up Recording", "on (for diagnosis)");
     sb_puts(b, "</table></section>\n");
 }
 
@@ -1131,6 +1141,8 @@ void status_side(const status_t *port1, const status_t *port2)
     page_side = port1 ? side : NULL;
 }
 void status_model(const char *model) { page_model = model; }
+static const char *diag_ports, *diag_upload;
+void status_diag(const char *ports, const char *upload) { diag_ports = ports; diag_upload = upload; }
 /* the page about line *s; ports: both lines of a two-port box, or NULL.
  * Laid out as a router's status page: each line in a box of its own with
  * its state in the title bar, the last calls of the box, the box itself
@@ -1156,6 +1168,15 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
     sb_u64(&b, s->uptime_s / 86400u); sb_puts(&b, (s->uptime_s / 86400u) == 1u ? " day, " : " days, ");
     put_hms(&b, s->uptime_s % 86400u, 1);
     h_close(&b);
+    /* the start-up recorder (srv/diagcap.h): on which lines, and what came
+     * of sending the last recording */
+    h_open(&b, "Start-up Recording");
+    if (diag_ports && diag_ports[0]) {
+        sb_puts(&b, "on, "); html_text(&b, diag_ports, 32);
+        sb_puts(&b, ": start-up and latest retrain kept in RAM. Use Send recording in the Call Log after a failure");
+    } else sb_puts(&b, "off");
+    h_close(&b);
+    if (diag_upload) { h_open(&b, "Last Upload"); html_text(&b, diag_upload, STATUS_DIAG_UPLOAD_MAX); h_close(&b); }
     sb_puts(&b, "</table></section>\n<section class=\"hp\"><h2>Help...</h2>\n"
                 "<p><b>Rx / Tx Rate</b> is the speed toward the caller and from the caller, in bits a second.</p>\n"
                 "<p>This page refreshes every 5 seconds. Each call's start-up is in its log, on the Call Log page.</p>\n"

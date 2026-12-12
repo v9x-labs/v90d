@@ -427,6 +427,7 @@ static void adopt(srv_t *s, const cfg_t *cfg)
     s->cfg = *cfg; s->have_next = 0;
     s->status.service = cfg->service;
     s->status.v92 = cfg->v92 && full_options(cfg, 0);
+    s->status.startup_rec = CFG_ON(cfg, CFG_OPT_STARTUP_REC);
     s->status.ppp_compression = cfg->compression && full_options(cfg, 0);
     /* MPPE for a caller that asks: a login offers MS-CHAP first
      * (call_start), never on a console or WebTV port */
@@ -461,6 +462,24 @@ void srv_reconfigure(srv_t *s, const cfg_t *cfg)
 
 void srv_set_echo_delay(srv_t *s, int samples) { s->echo_delay = samples; }
 void srv_set_rx_linear(srv_t *s, int on) { s->rx_linear = on != 0; }
+void srv_set_recorder(srv_t *s, diagcap_t *r)
+{
+    if (r == s->rec) return;
+    if (s->rec && s->rec_call && s->rec->owner == (const void *)s) diagcap_drop(s->rec);
+    s->rec = r; s->rec_now = 0; s->rec_call = 0;
+}
+int srv_recording_done(const srv_t *s)
+{
+    return s->rec && s->rec_call && !s->rec_now && !s->in_call && s->rec->owner == (const void *)s
+           && s->rec->state == DIAGCAP_DONE;
+}
+/* the start-up segment stops here (why: DIAGCAP_CUT_*) */
+static void rec_stop(srv_t *s, diagcap_cut_t why)
+{
+    if (!s->rec_now) return;
+    s->rec_now = 0;
+    diagcap_cut(s->rec, why);
+}
 void srv_set_originate(srv_t *s, int on)
 {
     tel_cfg t;
@@ -754,6 +773,7 @@ static void call_start(srv_t *s)
     s->link = SATURN_NONE;
     s->neg_offered = 0;                 /* until a modem runs for this call */
     s->spec.kept = 0; s->spec_last = 0;    /* nor a picture */
+    s->rec_now = 0; s->rec_call = 0;        /* nor a recording */
     s->call_start = s->clock; s->call_s = 0; s->ppp_up_once = 0; s->ppp_from_s = 0;
     /* a WebTV port: every call is the box's, whatever it dialled */
     s->webtv = webtv_here(s);
@@ -968,6 +988,11 @@ static void call_start(srv_t *s)
     dce_init(&s->dce, &d);
     s->neg_offered = srv_offered_of(d.modulations);
     callspec_begin(&s->spec, s->dce.modem);
+    /* the start-up recorder, from the modem's first sample (our answer: no
+     * dialing in it), when the owner turned it on for this port and no
+     * other port's call is being recorded */
+    if (s->rec && CFG_ON(c, CFG_OPT_STARTUP_REC) && s->dce.modem && diagcap_begin(s->rec, s, silence(s)) == 0)
+        s->rec_now = s->rec_call = 1;
     dce_get_status(&s->dce, &s->ds);
     s->in_call = 1; s->hangup_sent = 0;
 }
@@ -1127,6 +1152,7 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (ts == TEL_ANSWERED) call_start(s);
         else if (s->last_tel == TEL_ANSWERED && s->in_call) {
             /* dropped, or the caller hung up: the call object is abandoned as it is */
+            rec_stop(s, DIAGCAP_CUT_END);
             dce_get_status(&s->dce, &s->ds);
             heavy_release(s);
             callspec_end(&s->spec);
@@ -1144,7 +1170,31 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
 
     if (s->in_call) {
         if (s->tel.want_hangup && !s->hangup_sent) { dce_hangup(&s->dce); s->hangup_sent = 1; }
-        if (!dce_tick_lin(&s->dce, lin, &out)) {
+        uint32_t sample = s->dce.call_ms * 8u + (unsigned)s->dce.sub;
+        int alive = dce_tick_lin(&s->dce, lin, &out);
+        if (alive && !s->rec_now && s->rec_call && s->rec && s->rec->owner == s) {
+            if (s->dce.stopped && s->dce.retraining && !s->dce.moving)
+                diagcap_retrain(s->rec, s->dce.modem, sample, lin, out);
+            else if (s->rec->rt.active)
+                diagcap_retrain(s->rec, NULL, sample, 0, 0);
+        }
+        /* the start-up recorder (srv/diagcap.h): this sample, unless the
+         * call ended with it or the start-up is over in it. Error control
+         * found: kept up to here. Data mode without it, or the call ended
+         * or the cap reached in V.42's detection: cut back to data mode,
+         * since the caller's own characters may follow it. */
+        if (s->rec_now) {
+            int ph = alive ? dce_rec_phase(&s->dce) : DCE_REC_PLAIN;
+            if (!alive) rec_stop(s, DIAGCAP_CUT_END);
+            else if (ph == DCE_REC_EC) rec_stop(s, DIAGCAP_CUT_EC);
+            else if (ph == DCE_REC_PLAIN) rec_stop(s, DIAGCAP_CUT_NO_EC);
+            else {
+                if (ph == DCE_REC_DETECT) diagcap_mark_data(s->rec);
+                diagcap_put(s->rec, lin, out);
+                if (s->rec->state != DIAGCAP_RECORDING) s->rec_now = 0;    /* the cap */
+            }
+        }
+        if (!alive) {
             dce_get_status(&s->dce, &s->ds);
             heavy_release(s);
             callspec_end(&s->spec);

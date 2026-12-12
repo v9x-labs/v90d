@@ -8,7 +8,7 @@
  *   # comment            a line whose first non-blank character is # or ;
  *   [section]            opens a section: network, ppp, modem, modem2, line,
  *                        line2, status, log, system, services, dialout,
- *                        radius
+ *                        radius, diag
  *   key = value          sets a key of the open section
  *
  * Blanks around section names, keys and values are ignored. There are no
@@ -154,7 +154,16 @@
  *                             before, 3 s later, and V.23 still last. Not
  *                             with v23_half or v23_caller_fwd, nor with
  *                             bell103 on and v21 off: V.23 stays last.
- *   rings = 1                rings before answer, 1..10
+ *   startup_recording [on]    the daemon's, not the modem's: each call's
+ *                             start-up as the modem heard and sent it, kept
+ *                             in memory from our answer until error control
+ *                             comes up (LAPM or MNP found by V.42's
+ *                             detection, which is kept), or to the connect
+ *                             only when the call goes on without error
+ *                             control, or 40 s, whichever is first, and
+ *                             sent on request for a failed call for
+ *                             diagnosis (srv/diagcap.h)
+ *   rings = 1               rings before answer, 1..10
  *   law = ulaw                ulaw | alaw
  *
  *   [line]
@@ -246,6 +255,29 @@
  *                             against BlastRADIUS (CVE-2024-3596). Keep it on;
  *                             off only for an old server that cannot send one
  *
+ *   [diag]
+ *   Where the start-up recordings of a port with startup_recording = on go
+ *   (srv/diagcap.h): sent only on request after a failure and every line
+ *   is on hook, as one multipart POST over https with the server's
+ *   certificate checked (srv/diagsvc.h), tried a few times and then
+ *   dropped. A firmware token is only used for Netstalgia.
+ *   upload_url = ""           https://HOST[:PORT][/PATH], at most
+ *                             CFG_DIAG_URL_MAX octets: HOST a name of
+ *                             letters, digits, dots and hyphens, PATH
+ *                             printable ASCII without blanks, quotes,
+ *                             backslashes or #. https only: the token and
+ *                             the recording never go in the clear. Empty:
+ *                             use the built-in Netstalgia destination if provisioned
+ *   token_header = X-Capture-Token
+ *                             the request header the token goes in: 1..40
+ *                             of the characters a header name may have
+ *                             (RFC 9110 token), not one the request has of
+ *                             its own (Host, Content-Type, ...)
+ *   upload_token = ""         the box's own token for that server: 0..64
+ *                             octets of printable ASCII without blanks,
+ *                             quotes or backslashes; redacted in a dump as
+ *                             the admin password is
+ *
  * Numbers are plain decimal without leading zeros. Addresses are dotted
  * quads without leading zeros.
  *
@@ -269,6 +301,9 @@
 #define CFG_SVC_HOST_MAX 63
 #define CFG_SVC_NAME_MAX 47
 #define CFG_RADIUS_PORT 1812   /* [radius] port's default */
+#define CFG_DIAG_URL_MAX 160   /* [diag] upload_url's longest */
+#define CFG_DIAG_HEADER_MAX 40 /* [diag] token_header's longest */
+#define CFG_DIAG_HEADER_DEFAULT "X-Capture-Token"  /* [diag] token_header's default */
 #define CFG_PATH_MAX    255    /* longest path cfg_save takes */
 #define CFG_LINE_MAX    640    /* longest line, without the line end */
 #define CFG_FILE_MAX    16384  /* largest file cfg_load reads */
@@ -297,7 +332,8 @@
 /* The modem's further switches, each an on | off key of [modem] (and
  * [modem2]) in this order, one bit each of cfg_t.opts: bit CFG_OPT_x is
  * the key cfg_opt_key(CFG_OPT_x). Each is libv90modem's own modulation
- * or option of that name (v90modem.h), for the port's calls. */
+ * or option of that name (v90modem.h), for the port's calls, except the
+ * last, startup_recording, which is the daemon's own. */
 enum {
     CFG_OPT_VFC,            /* vfc: V.FC, both roles (experimental) */
     CFG_OPT_TERBO,          /* terbo: V.32terbo with V.32bis, both roles (experimental) */
@@ -329,12 +365,16 @@ enum {
                                up to libv90modem 0.8.11 (V90M_OPT_V92_UP_LC) */
     CFG_OPT_V23_EARLY,      /* v23_early: answering a caller without V.8, V.23 tried 8 s into
                                V.22bis's wait, not last (V90M_OPT_V23_EARLY, libv90modem 0.8.14) */
+    CFG_OPT_STARTUP_REC,    /* startup_recording: not the library's: each call's start-up recorded
+                               in memory for diagnosis, until error control comes up (or to the
+                               connect without it) or 40 s, and
+                               sent on request for failed calls (srv/diagcap.h); on */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))
 #define CFG_OPT_ALL        (CFG_OPT(CFG_OPT_COUNT) - 1u)
 #define CFG_OPT_DEFAULTS   (CFG_OPT(CFG_OPT_ECHO_SEARCH) | CFG_OPT(CFG_OPT_QC) | CFG_OPT(CFG_OPT_V34_3429) \
-                            | CFG_OPT(CFG_OPT_VFC_WEBTV))
+                            | CFG_OPT(CFG_OPT_VFC_WEBTV) | CFG_OPT(CFG_OPT_STARTUP_REC))
 /* is switch i of a cfg_t (or cfg_port_t) on */
 #define CFG_ON(c, i)       ((int)(((c)->opts >> (i)) & 1u))
 /* the key of switch i ("vfc", ...); NULL outside 0..CFG_OPT_COUNT-1 */
@@ -478,6 +518,10 @@ typedef struct {
     int        radius_timeout;  /* seconds to wait for an answer, 1..10 */
     int        radius_tries;    /* times a request is sent, 1..5 */
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
+    /* [diag] */
+    char       diag_url[CFG_DIAG_URL_MAX + 1];     /* where start-up recordings go, "" = nowhere */
+    char       diag_header[CFG_DIAG_HEADER_MAX + 1];    /* the header the token goes in */
+    char       diag_token[CFG_SECRET_MAX + 1];     /* the box's token for it, "" = none (nothing sent) */
     /* port 2; the [modem] and [line] fields above and ppp_peer are port 1 */
     cfg_port_t port2;
 } cfg_t;
@@ -558,5 +602,12 @@ uint32_t cfg_webtv_fixed(const cfg_t *c);
 int cfg_webtv_usable(uint32_t a);
 /* the server's name, for the log and the pages ("Other" for an address) */
 const char *cfg_webtv_name(int server);
+/* [diag] upload_url's parts: the host into host[hcap], the port (443 when
+ * the URL names none) and the path from its first '/' ("/" when it has
+ * none). 0, or -1 when u is not a URL upload_url takes (an empty one
+ * included). */
+int cfg_diag_url_parts(const char *u, char *host, size_t hcap, unsigned *port, const char **path);
+/* 1 if h is a [diag] token_header value */
+int cfg_diag_header_ok(const char *h);
 
 #endif

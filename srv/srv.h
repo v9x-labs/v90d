@@ -23,6 +23,7 @@
 #include "saturn.h"
 #include "bbs.h"
 #include "callspec.h"
+#include "diagcap.h"
 
 typedef void (*srv_ip_fn)(void *ctx, const uint8_t *pkt, size_t len);
 typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
@@ -89,6 +90,9 @@ typedef struct srv {
     uint32_t   neg_offered;     /* what the call's modem offered (st_neg_t); 0 = no modem ran */
     callspec_t spec;            /* the call's start-up picture (callspec.h, 128 kB) */
     int        spec_last;       /* the newest call in the history has it (srv_spec) */
+    diagcap_t *rec;             /* the start-up recorder (srv_set_recorder), NULL = none */
+    int        rec_now;         /* this call's start-up is being recorded */
+    int        rec_call;        /* the recorder's recording is this port's current or last call */
     srv_raw_fn raw_out;         /* service = saturn: octets from the caller's modem */
     int        link; uint32_t link_addr;   /* the call in progress there: SATURN_*, whom to call */
     char       link_game[3];                /* matchmaking: the two-character game id */
@@ -131,6 +135,14 @@ void    srv_set_echo_delay(srv_t *s, int samples);
  * 1..31; 0 = the default 23 (-12 dBm0). */
 void    srv_set_rx_linear(srv_t *s, int on);
 void    srv_set_max_tx_code(srv_t *s, int code);
+/* The start-up recorder (diagcap.h) the port's calls use while its
+ * startup_recording switch is on; one may serve every port. NULL (the
+ * default): none. Taking it away stops a recording of this port's under
+ * way and drops it. */
+void    srv_set_recorder(srv_t *s, diagcap_t *r);
+/* 1 when the recorder holds a whole recording of this port's last call, the
+ * call over (from its end until another call begins one) */
+int     srv_recording_done(const srv_t *s);
 /* Bench: the box calls. A modem on the port that goes off hook (it was told
  * ATA) is called at once by the library's calling modem (V.34, V.32bis,
  * V.22bis, V.22, V.21 so far), with V.42 as the originator. Takes effect with the next

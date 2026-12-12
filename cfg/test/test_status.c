@@ -707,7 +707,11 @@ static void test_bounds(void)
     status_t s;
     int pass, n, cap;
 
+    static char up[STATUS_DIAG_UPLOAD_MAX + 40];
     worst(&s);
+    /* the start-up recorder's rows at their longest: every octet escaped */
+    memset(up, '<', sizeof up - 1);
+    status_diag("line 1 and line 2 and the third<<<<<<", up);
     n = status_render_html(&s, html, sizeof html);
     CHECK(n > 0 && n < STATUS_HTML_MAX);
     printf("  worst-case HTML %d of %d bytes", n, STATUS_HTML_MAX);
@@ -744,6 +748,7 @@ static void test_bounds(void)
         }
         CHECK(cap == n + 2);
     }
+    status_diag(NULL, NULL);
 }
 
 /* the dashboard of a box with two ports */
@@ -1519,8 +1524,57 @@ static void test_terbo_name(void)
     CHECK(has(html, "<td>V.FC</td><td>28800</td>"));
 }
 
+/* the start-up recorder on the status page: the line says it records, the
+ * box says on which lines and how the last upload went; and the call's
+ * export as the recording's diagnostics carry it, without the number dialed */
+static void test_startup_rec(void)
+{
+    static status_t s;
+    static char one[STATUS_JSON_MAX];
+    st_call_t c;
+    int n;
+
+    status_init(&s);
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(has(json, "\"startup_recording\":false,"));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(!has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
+    CHECK(has(html, "<tr><th>Start-up Recording</th><td>off</td></tr>"));
+    CHECK(!has(html, "Last Upload"));
+    s.startup_rec = 1;
+    status_diag("line 1", "try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 <x>");
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(json_ok(json));
+    CHECK(has(json, "\"startup_recording\":true,"));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
+    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on, line 1: start-up and latest retrain kept in RAM. Use Send recording in the Call Log after a failure</td></tr>"));
+    CHECK(has(html, "<tr><th>Last Upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 &lt;x&gt;</td></tr>"));
+    status_diag(NULL, NULL);
+
+    memset(&c, 0, sizeof c);
+    c.start_time = 1700000000u; c.duration_s = 12;
+    strcpy(c.dialed, "5551234");
+    c.tel_result = ST_TEL_ANSWERED; c.end = ST_END_CALLER_HANGUP;
+    c.neg.valid = 1;
+    status_add_call(&s, &c);
+    n = status_call_json_private(status_call(&s, 0), 2, one, sizeof one);
+    CHECK(n > 0 && n == (int)strlen(one));
+    CHECK(json_ok(one));
+    CHECK(!has(one, "5551234") && !has(one, "\"dialed\""));
+    CHECK(has(one, "\"port\":2,") && one[n - 1] == '}');
+    /* the Call Log's own export still has it */
+    {
+        const status_t *ports[STATUS_PORTS] = { &s, NULL, NULL };
+        CHECK(status_render_call_log(ports, 1, 1, 1, one, sizeof one) > 0);
+        CHECK(has(one, "\"dialed\":\"5551234\""));
+    }
+    CHECK_EQ_I(status_call_json_private(status_call(&s, 0), 2, one, 8), -1);
+}
+
 int main(void)
 {
+    test_startup_rec();
     test_terbo_name();
     test_call_log();
     test_ports();

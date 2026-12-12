@@ -110,7 +110,12 @@ uimage: build/v90d.zimage tools/mkuimage.py
 # mkgsfw.py verify), the files as they would stand in flash put before
 # the loader's deciding part on the host, and the running system's own
 # check of a file it is given (v90nv check, on a made-up box).
-REL_VERSION ?= 90.$(VERSION)
+# A version of four parts (0.18.3.1: a build between two releases) has no
+# room after the 90.: its leading 0 gives way (90.18.3.1). Releases are
+# 90.0.B.C, so the two never meet; the upgrader asks only for a version
+# other than the one it runs.
+VER_PARTS   := $(subst ., ,$(VERSION))
+REL_VERSION ?= $(if $(word 4,$(VER_PARTS)),$(if $(filter 0,$(word 1,$(VER_PARTS))),90.$(word 2,$(VER_PARTS)).$(word 3,$(VER_PARTS)).$(word 4,$(VER_PARTS)),$(error VERSION $(VERSION): four parts must begin with 0)),90.$(VERSION))
 REL_BITS    ?= 0000:0000:0000:7fff
 REL         := build/release
 REL_FILE    := $(REL)/v90d-ht802fw$(if $(ALLOW_DEBUG),-bench).bin
@@ -177,6 +182,7 @@ test-release: test-v90nv
 	tools/test_confpack.sh
 	tools/test_startgood.sh
 	tools/test_bbsfetch.sh
+	tools/test_ntpsync.sh
 	python3 tools/test_mkgsfw.py
 	python3 tools/test_release.py
 	$(MAKE) -s -C loader test test-arm

@@ -1868,6 +1868,35 @@ static void put_spec_file(const char *dir, const char *name, size_t n, unsigned 
     }
     close(fd);
 }
+static int requests;
+static const char *recording(int port, uint32_t number, const char *dest, size_t len, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (port != 1 || number != 7) return NULL;
+    if (!dest) return "https://example.org";
+    if (len != 19 || memcmp(dest, "https://example.org", 19)) return NULL;
+    requests++;
+    return "Queued.";
+}
+
+static void test_recording(void)
+{
+#define REC_PATH " /calls/recording?port=1&call=7 HTTP/1.0\r\nHost: 192.168.1.2\r\n"
+#define DEST "X-Send-Recording: https://example.org\r\n\r\n"
+    H.recording = recording;
+    CHECK_EQ_I(code_of("GET" REC_PATH "\r\n"), 200);
+    CHECK_EQ_I(code_of("POST" REC_PATH "\r\n"), 403);
+    CHECK_EQ_I(code_of("POST" REC_PATH "Origin: https://elsewhere.org\r\n" DEST), 403);
+    CHECK_EQ_I(code_of("POST /calls/recording?port=1&call=6 HTTP/1.0\r\nHost: 192.168.1.2\r\n" DEST), 404);
+    CHECK_EQ_I(code_of("POST" REC_PATH "X-Send-Recording: https://elsewhere.org\r\n\r\n"), 404);
+    CHECK_EQ_I(requests, 0);
+    CHECK_EQ_I(code_of("POST" REC_PATH DEST), 200);
+    CHECK_EQ_I(requests, 1);
+    H.recording = NULL;
+#undef REC_PATH
+#undef DEST
+}
+
 static void test_call_spec(void)
 {
     char dir[] = "/tmp/v90d-spec-test-XXXXXX", path[200];
@@ -2734,6 +2763,7 @@ int main(void)
     test_restart();
     test_firmware();
     test_pages();
+    test_recording();
     test_call_spec();
     test_two_ports();
     test_bbs_page();

@@ -736,7 +736,7 @@ static void test_modem_switches(void)
                          "&retrain_clean=on&v92_rate_up=on&click_reneg=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT(CFG_OPT_UP_SLIP) | CFG_OPT(CFG_OPT_V32_SLIP) | CFG_OPT(CFG_OPT_V90_SLIP)
                          | CFG_OPT(CFG_OPT_RETRAIN_CLEAN) | CFG_OPT(CFG_OPT_V92_RATE_UP) | CFG_OPT(CFG_OPT_CLICK_RENEG)
-                         | CFG_OPT(CFG_OPT_VFC_WEBTV));
+                         | CFG_OPT(CFG_OPT_VFC_WEBTV) | CFG_OPT(CFG_OPT_STARTUP_REC));
     /* the WebTV adaptations: on by default, off from the page */
     CHECK_EQ_I(apply(&c, "vfc_webtv=off", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS & ~CFG_OPT(CFG_OPT_VFC_WEBTV));
@@ -927,6 +927,179 @@ static void test_radius_page(void)
         CHECK(k <= SETTINGS_BODY_MAX);
         CHECK_EQ_I(apply(&c, b, &out), SETTINGS_OK);
         CHECK_EQ_I(strspn(out.radius_secret, "\""), CFG_SECRET_MAX);
+    }
+}
+
+/* the start-up recorder: its switch on the Modem page of each port (off
+ * unless turned on, what it records and where it goes said in plain
+ * words), and where recordings go on the System page (the token a secret:
+ * never shown back) */
+static void test_diag_settings(void)
+{
+    static char ref[SETTINGS_HTML_MAX];
+    cfg_t c, out;
+    int n, i;
+
+    base(&c);
+    n = settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html);
+    CHECK(n > 0);
+    CHECK(has(html, "<section><h2>Start-up recording for diagnosis</h2>"));
+    CHECK(has(html, "<select name=\"startup_recording\"><option value=\"off\">Off: nothing is recorded</option>"));
+    CHECK(has(html, "from our answer onwards, both ways"));
+    CHECK(has(html, "to the moment error control comes up (with the short V.42 detection exchange after"));
+    CHECK(has(html, "for a call without error control, to the connect itself; 40 seconds at"));
+    CHECK(has(html, "Nothing dialed before the answer and nothing of the call's data"));
+    CHECK(has(html, "Send recording in a failed call log to send it over HTTPS to the upload address"));
+    CHECK(has(html, "without user names, passwords or phone numbers"));
+    CHECK(has(html, "kept in memory only, never written to the box's flash"));
+    CHECK(has(html, "(Netstalgia if provisioned)"));
+    /* exercise opt-in for previously disabled ports */
+    c.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
+    c.port2.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
+    CHECK_EQ_I(apply(&c, "startup_recording=on", &out), SETTINGS_OK);
+    CHECK(CFG_ON(&out, CFG_OPT_STARTUP_REC) && !CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
+    CHECK_EQ_I(apply(&c, "port=2&startup_recording=on", &out), SETTINGS_OK);
+    CHECK(!CFG_ON(&out, CFG_OPT_STARTUP_REC) && CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
+    n = settings_render_page(&out, SETTINGS_MODEM2, 0, NULL, html, sizeof html);
+    CHECK(n > 0 && has(html, "<select name=\"startup_recording\"><option value=\"off\">Off: nothing is recorded</option><option value=\"on\" selected>"));
+
+    /* the System page: the address and the token */
+    base(&c);
+    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    CHECK(n > 0);
+    CHECK(has(html, "<section><h2>Diagnostics upload</h2>"));
+    CHECK(has(html, "<input type=\"text\" name=\"diag_upload_url\" size=\"50\" maxlength=\"160\" placeholder=\"https://example.net/debug/capture\" value=\"\">"));
+    CHECK(has(html, "<input type=\"text\" name=\"diag_token_header\" size=\"24\" maxlength=\"40\" value=\"X-Capture-Token\">"));
+    CHECK(has(html, "<input type=\"password\" name=\"diag_upload_token\" size=\"24\" maxlength=\"64\" autocomplete=\"new-password\">"));
+    CHECK(has(html, "The built-in token, if present, works only for Netstalgia."));
+    CHECK(has(html, "with the token in the header named above"));
+    CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
+    CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the firmware's build time for the date (a certificate that expired before the build, a wrong root or a wrong name are still refused) and says so."));
+    CHECK(!has(html, "does not check the server's certificate"));
+    /* the untouched page posts back to the same config */
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
+    CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* set both */
+    CHECK_EQ_I(apply(&c, "diag_upload_url=+https%3A%2F%2Fdiag.example.net%2Fup%3Fbox%3D7+&diag_upload_token=tok-9f8e7d6c&diag_token_header=+X-Box-Token+", &out),
+               SETTINGS_OK);
+    CHECK(strcmp(out.diag_url, "https://diag.example.net/up?box=7") == 0);
+    CHECK(strcmp(out.diag_token, "tok-9f8e7d6c") == 0);
+    CHECK(strcmp(out.diag_header, "X-Box-Token") == 0);
+    c = out;
+    /* the token never shown back; the address is, and the Modem page names it */
+    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    CHECK(n > 0 && !has(html, "tok-9f8e7d6c"));
+    CHECK(has(html, "A token is set. Empty: keep it."));
+    CHECK(has(html, "value=\"https://diag.example.net/up?box=7\">"));
+    n = settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html);
+    CHECK(n > 0 && has(html, " (https://diag.example.net/up?box=7), for the people") && !has(html, "tok-9f8e7d6c"));
+    for (i = SETTINGS_ALL; i < SETTINGS_PAGES; i++) {
+        CHECK(settings_render_page(&c, i, 0, NULL, html, sizeof html) > 0);
+        CHECK(!has(html, "tok-9f8e7d6c"));
+    }
+    /* posted back untouched (an empty token field): kept */
+    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
+    CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* a new one replaces it; the box removes it */
+    CHECK_EQ_I(apply(&c, "diag_upload_token=other", &out), SETTINGS_OK);
+    CHECK(strcmp(out.diag_token, "other") == 0);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=1", &out), SETTINGS_OK);
+    CHECK(out.diag_token[0] == 0 && strcmp(out.diag_url, c.diag_url) == 0);
+    /* "on" too (a checked box with no value); anything else is refused */
+    CHECK_EQ_I(apply(&c, "diag_token_clear=on", &out), SETTINGS_OK);
+    CHECK(out.diag_token[0] == 0 && strcmp(out.diag_url, c.diag_url) == 0);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=0", &out), SETTINGS_OK);
+    CHECK(strcmp(out.diag_token, c.diag_token) == 0);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=off", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] diag_token_clear: 'off' is not 0 or 1"));
+    CHECK_EQ_I(apply(&c, "diag_token_clear=onn", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=on&diag_upload_token=x", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_token: a new token and diag_token_clear together"));
+    CHECK_EQ_I(apply(&c, "diag_token_clear=1&diag_upload_token=x", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_token: a new token and diag_token_clear together"));
+    /* the address emptied: nothing is sent */
+    CHECK_EQ_I(apply(&c, "diag_upload_url=", &out), SETTINGS_OK);
+    CHECK(out.diag_url[0] == 0 && strcmp(out.diag_token, "tok-9f8e7d6c") == 0);
+
+    /* refused, named as the config file names it */
+    CHECK_EQ_I(apply(&c, "diag_upload_url=ftp%3A%2F%2Fa.example%2F", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_url: not https://HOST[:PORT][/PATH]"));
+    CHECK_EQ_I(apply(&c, "diag_upload_url=http%3A%2F%2Fnetstalgia.online%2Fdebug%2Fcapture", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_url: https only: the token and the recording are not sent in the clear"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=Content-Length", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] token_header: 1..40 characters of a header name, not one the request has of its own"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=X%0D%0AHost", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] token_header: 1..40 characters of a header name"));
+    CHECK_EQ_I(apply(&c, "diag_token_header=", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "diag_upload_url=https%3A%2F%2Fa.example%2Fx%0D%0AHost%3A+b", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_url: not https://HOST"));
+    CHECK_EQ_I(apply(&c, "diag_upload_token=a%0D%0AX%3A+y", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_token: printable ASCII without blanks"));
+    CHECK_EQ_I(apply(&c, "diag_upload_token=a+b", &out), SETTINGS_INVALID);
+    {
+        char b[600]; int k = snprintf(b, sizeof b, "diag_upload_url=https%%3A%%2F%%2F");
+        for (i = 0; i < CFG_DIAG_URL_MAX; i++) b[k++] = 'h';
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);
+        CHECK(has(err, "[diag] upload_url: longer than 160 characters"));
+        k = snprintf(b, sizeof b, "diag_token_header=");
+        for (i = 0; i < CFG_DIAG_HEADER_MAX + 1; i++) b[k++] = 'X';
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);
+        CHECK(has(err, "[diag] token_header: longer than 40 characters"));
+        k = snprintf(b, sizeof b, "diag_upload_url=");
+        for (i = 0; i < 3 * CFG_DIAG_URL_MAX; i++) b[k++] = ' ' + 1 + (i % 2) * 0x40;
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);     /* long and odd: refused, never read past */
+        k = snprintf(b, sizeof b, "diag_upload_token=");
+        for (i = 0; i < CFG_SECRET_MAX + 1; i++) b[k++] = 'z';
+        b[k] = 0;
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_INVALID);
+        CHECK(has(err, "[diag] upload_token: longer than 64 octets"));
+    }
+    /* the error page shows what was posted, the token never */
+    CHECK_EQ_I(apply(&c, "diag_upload_url=nope&diag_upload_token=hushhush", &out), SETTINGS_INVALID);
+    CHECK(settings_render_page(&out, SETTINGS_SYSTEM, 0, err, html, sizeof html) > 0);
+    CHECK(!has(html, "hushhush"));
+    /* not on the page of all settings, whose post leaves them alone */
+    CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
+    CHECK(!has(html, "name=\"diag_upload_url\"") && !has(html, "name=\"startup_recording\""));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
+    CHECK(strcmp(out.diag_url, c.diag_url) == 0 && strcmp(out.diag_token, c.diag_token) == 0);
+
+    /* the largest pages and post: in bounds */
+    {
+        cfg_t w; char msg[SETTINGS_MSG_MAX], b[SETTINGS_BODY_MAX + 1]; int k;
+        worst(&w);
+        memcpy(w.diag_url, "https://h/", 10); memset(w.diag_url + 10, '&', CFG_DIAG_URL_MAX - 10);
+        memset(w.diag_header, 'H', CFG_DIAG_HEADER_MAX);
+        memset(w.diag_token, 't', CFG_SECRET_MAX);
+        w.opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
+        memset(msg, '"', sizeof msg - 1); msg[sizeof msg - 1] = '\0';
+        n = settings_render_page(&w, SETTINGS_SYSTEM, 1, msg, ref, sizeof ref);
+        CHECK(n > 0 && n < SETTINGS_HTML_MAX);
+        printf("  worst-case System page %d of %d bytes\n", n, SETTINGS_HTML_MAX);
+        n = settings_render_page(&w, SETTINGS_MODEM, 1, msg, ref, sizeof ref);
+        CHECK(n > 0 && n < SETTINGS_HTML_MAX);
+        printf("  worst-case Modem page %d of %d bytes\n", n, SETTINGS_HTML_MAX);
+        k = snprintf(b, sizeof b, "update_check=on&admin_password=");
+        for (i = 0; i < CFG_SECRET_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%22");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_upload_url=https%%3A%%2F%%2Fh%%2F");
+        for (i = 0; i < CFG_DIAG_URL_MAX - 10; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%26");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_token_header=");
+        for (i = 0; i < CFG_DIAG_HEADER_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%7E");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_upload_token=");
+        for (i = 0; i < CFG_SECRET_MAX; i++) k += snprintf(b + k, sizeof b - (size_t)k, "%%7E");
+        k += snprintf(b + k, sizeof b - (size_t)k, "&diag_token_clear=0");
+        CHECK(k <= SETTINGS_BODY_MAX);
+        CHECK_EQ_I(apply(&c, b, &out), SETTINGS_OK);
+        CHECK_EQ_I((int)strlen(out.diag_url), CFG_DIAG_URL_MAX);
+        CHECK_EQ_I((int)strspn(out.diag_token, "~"), CFG_SECRET_MAX);
+        CHECK_EQ_I((int)strspn(out.diag_header, "~"), CFG_DIAG_HEADER_MAX);
     }
 }
 
@@ -1766,6 +1939,7 @@ int main(void)
     test_one_port();
     test_dialout_page();
     test_radius_page();
+    test_diag_settings();
     test_consoles_page();
     test_services_page();
     test_apply();

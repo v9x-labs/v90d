@@ -34,6 +34,10 @@ int main(void)
     CHECK(update_ver_cmp("0.6.0", "0.5.9") > 0);
     CHECK(update_ver_cmp("0.5", "0.5.1") < 0);
     CHECK(update_ver_cmp("v0.5.2", "0.5.2") == 0);
+    /* a build between two releases (0.18.3.1-debug1): above the one before, below the next */
+    CHECK(update_ver_cmp("0.18.3.1", "0.18.3") > 0);
+    CHECK(update_ver_cmp("0.18.3.1", "0.18.4") < 0);
+    CHECK(update_ver_cmp("0.18.4", "0.18.3.1") > 0);
     CHECK(update_ver_cmp("1.0", "0.9.9") > 0);
     CHECK(update_ver_cmp("0.10.0", "0.9.0") > 0);
     CHECK(update_ver_cmp("0.5.2", "0.5.10") < 0);
