@@ -21,7 +21,7 @@ PPP_SRC := $(addprefix ../ppp/,ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_d
 CFG_SRC := ../cfg/config.c ../cfg/status.c
 # everything portable that goes into the daemon
 # (the modem and V.42: libv90modem)
-CORE_SRC := srv.c dialout.c callspec.c rfc2217.c console.c dclist.c dcnow.c upnp.c saturn.c stun.c bbs.c svc.c bbssig.c ed25519.c telnet.c bbsdial.c line.c ../tel/tel.c ../dce/dce.c $(PPP_SRC) $(CFG_SRC)
+CORE_SRC := srv.c diagcap.c dialout.c callspec.c rfc2217.c console.c dclist.c dcnow.c upnp.c saturn.c stun.c bbs.c svc.c bbssig.c ed25519.c telnet.c bbsdial.c line.c ../tel/tel.c ../dce/dce.c $(PPP_SRC) $(CFG_SRC)
 # test side: the calling DCE and PPP client; the simulated line and caller
 # are in the library's dev archive (linked last, after the sources)
 SIM_SRC := ../dce/test/caller.c ../ppp/test/pppc.c $(LIBV90M_DEV)
@@ -30,7 +30,7 @@ HDRS := $(wildcard *.h ../tel/*.h ../dce/*.h ../dce/test/*.h ../cfg/*.h ../ppp/*
 # the terminal menu (shared with Netstalgia's nsdiald)
 TERM_SRC := $(addprefix ../term/,tscr.c tart.c guide.c tdir.c tmenu.c)
 
-DAEMON_SRC := main.c radius.c radsvc.c webtv.c satlink.c bbslink.c termsvc.c dialsvc.c acts.c actsvc.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c $(CORE_SRC) $(TERM_SRC)
+DAEMON_SRC := main.c diagjson.c diagsvc.c radius.c radsvc.c webtv.c satlink.c bbslink.c termsvc.c dialsvc.c acts.c actsvc.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c $(CORE_SRC) $(TERM_SRC)
 # the firmware's version, shown on the pages: one place, fw/VERSION
 VERSION := $(shell cat ../fw/VERSION 2>/dev/null || echo dev)
 DAEMON_DEF := -DV90D_VERSION='"$(VERSION)"'
@@ -108,7 +108,7 @@ test-ns: $(BUILD)/v90d-nstest $(BUILD)/ns_call test-ns-nat test-ns-upnp
 	@rm -f $(BUILD)/ns_flash.bin
 	@$(MAKE) -s test-ns-pppd
 
-test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc
+test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc $(BUILD)/test_diagsvc
 	./$(BUILD)/test_srv
 	./$(BUILD)/test_xlat
 	./$(BUILD)/test_acts
@@ -116,6 +116,7 @@ test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialo
 	./$(BUILD)/test_dnsrelay
 	./$(BUILD)/test_ra6
 	./$(BUILD)/test_update
+	./$(BUILD)/test_diagsvc
 	./$(BUILD)/test_rig
 	./$(BUILD)/test_orig
 	./$(BUILD)/test_rfc2217
@@ -187,15 +188,17 @@ $(BUILD)/test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD
 $(BUILD)/arm_test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
 
+$(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -o $@ test/test_diagsvc.c diagsvc.c $(LDLIBS)
 $(BUILD)/test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -o $@ test/test_update.c update.c $(LDLIBS)
 $(BUILD)/arm_test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_update.c update.c $(LDLIBS)
-$(BUILD)/test_srv: test/test_srv.c $(CORE_SRC) $(SIM_SRC) $(HDRS)
+$(BUILD)/test_srv: test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC) $(HDRS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(INC) -o $@ test/test_srv.c $(CORE_SRC) $(SIM_SRC) $(LDLIBS)
-$(BUILD)/arm_test_srv: test/test_srv.c $(CORE_SRC) $(SIM_SRC_ARM) $(HDRS)
+	$(CC) $(CFLAGS) $(INC) -o $@ test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC) $(LDLIBS)
+$(BUILD)/arm_test_srv: test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC_ARM) $(HDRS)
 	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_srv.c $(CORE_SRC) $(SIM_SRC_ARM) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_srv.c diagjson.c $(CORE_SRC) $(SIM_SRC_ARM) $(LDLIBS)
 clean:
 	rm -rf $(BUILD)

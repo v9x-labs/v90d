@@ -292,6 +292,8 @@ typedef struct {
     int       compression;      /* V.42bis in use */
     int       service;          /* the port's service, 0 internet, 1 archive, 2 dreamcast, 3 saturn, 4 webtv (the setting) */
     int       v92;              /* V.92 is allowed on this port (the setting, not a measurement) */
+    int       startup_rec;      /* the port's calls' start-ups are recorded for diagnosis
+                                   ([modem] startup_recording; srv/diagcap.h) */
     /* PPP */
     st_ppp_t  ppp;
     char      peer_name[STATUS_NAME_MAX + 1];  /* as the peer sent it; the
@@ -372,5 +374,15 @@ int status_render_json(const status_t *s, char *buf, size_t cap);
 #define STATUS_NO_CALL (-2)
 int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int json,
                            char *buf, size_t cap);
+/* The same JSON object of call *c of port `port`, for the start-up
+ * recording's diagnostics (srv/diagjson.h): every member but the number
+ * the caller dialed, without the line end. Returns the length, or -1 if it
+ * did not fit. */
+int status_call_json_private(const st_call_t *c, int port, char *buf, size_t cap);
+/* Start-up recording on the status page: ports, a text naming the ports
+ * that record ("port 1", "ports 1 and 2"), NULL or "" when none; upload,
+ * the last upload's result in words, NULL for none yet. Kept as pointers
+ * (the daemon's), as status_model. */
+void status_diag(const char *ports, const char *upload);
 
 #endif

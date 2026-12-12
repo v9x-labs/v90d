@@ -8,6 +8,7 @@
 #include <string.h>
 #include "test.h"
 #include "srv.h"
+#include "diagjson.h"
 #include "v90modem_priv.h"   /* the tests look at the modem's internals */
 #include "line.h"
 #include "console.h"
@@ -90,12 +91,31 @@ static int16_t c_lin;               /* ... and what a V.92 caller's line hands t
 
 /* one sample; `tone` is what the caller's dialler puts on the line while its
  * modem is not running */
+/* The start-up recorder's tests (test_startup_rec): every sample the
+ * server's modem ran on, as the test handed it over (the linear value) and
+ * what came back, from the answer; and the first of them after which the
+ * call was past its start-up (dce_ec_reached), -1 none yet */
+#define TAP_MAX (DIAGCAP_SAMPLES + 8 * FS)
+static int tap_on;
+static long tap_n, tap_ec;
+static int16_t tap_heard[TAP_MAX];
+static uint8_t tap_sent[TAP_MAX];
+static void tap(int16_t fed, uint8_t out)
+{
+    if (!tap_on || !S.in_call) return;
+    if (tap_ec < 0 && dce_ec_reached(&S.dce)) tap_ec = tap_n;
+    if (tap_n < TAP_MAX) { tap_heard[tap_n] = fed; tap_sent[tap_n] = out; tap_n++; }
+}
+static void tap_start(void) { tap_on = 1; tap_n = 0; tap_ec = -1; }
+
 static void step(double tone)
 {
-    double crx; uint8_t srv_rx; int16_t x;
+    double crx; uint8_t srv_rx; int16_t x, fed;
     /* a V.92 caller brings its own line (sim/v92call): octets both ways */
     if (modem_on && C.cfg.v92) {
+        fed = lin_mode ? c_lin : v90m_g711_decode(S.cfg.law == CFG_LAW_ALAW, c_oct);
         s_tx = lin_mode ? srv_tick_lin(&S, hook, c_lin) : srv_tick(&S, hook, c_oct);
+        tap(fed, s_tx);
         c_oct = caller_tick_v92(&C, s_tx);
         c_lin = C.vc.rx_lin;
         now++;
@@ -104,8 +124,9 @@ static void step(double tone)
     channel_tick(&CH, s_tx, hook ? c_tx : 0.0, &crx, &srv_rx);
     if (!hook) srv_rx = 0xFF;
     /* the sample before the channel's mu-law encoder is what a linear codec gives */
-    if (lin_mode) { srv_set_rx_linear(&S, 1); s_tx = srv_tick_lin(&S, hook, hook ? CH.us_lin : 0); }
-    else s_tx = srv_tick(&S, hook, srv_rx);
+    if (lin_mode) { srv_set_rx_linear(&S, 1); fed = hook ? CH.us_lin : 0; s_tx = srv_tick_lin(&S, hook, fed); }
+    else { fed = v90m_g711_decode(S.cfg.law == CFG_LAW_ALAW, srv_rx); s_tx = srv_tick(&S, hook, srv_rx); }
+    tap(fed, s_tx);
     x = (int16_t)lround(crx);
     c_rx_pw += ((double)x * x - c_rx_pw) / 400.0;
     if (modem_on) c_tx = caller_tick_pcm(&C, x, s_tx);
@@ -3433,8 +3454,388 @@ static void test_svc_list(void)
     CHECK_EQ_I(cfg_svc_number_begins("555", "5556"), 0);
 }
 
+/* ---- the start-up recorder (diagcap.h) and its diagnostics (diagjson.h) ---- */
+
+static uint8_t rec_mem[DIAGCAP_BYTES];
+static diagcap_t REC;
+
+/* a JSON text, checked whole: 1 when it is one value and nothing after */
+static const char *js_value(const char *p, int depth);
+static const char *js_ws(const char *p) { while (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r') p++; return p; }
+static const char *js_string(const char *p)
+{
+    if (*p != '"') return NULL;
+    for (p++; *p && *p != '"'; p++) {
+        if ((unsigned char)*p < 0x20) return NULL;
+        if (*p == '\\') {
+            p++;
+            if (*p == 'u') { int i; for (i = 1; i <= 4; i++) if (!strchr("0123456789abcdefABCDEF", p[i]) || !p[i]) return NULL; p += 4; }
+            else if (!*p || !strchr("\"\\/bfnrt", *p)) return NULL;
+        }
+    }
+    return *p == '"' ? p + 1 : NULL;
+}
+static const char *js_value(const char *p, int depth)
+{
+    p = js_ws(p);
+    if (depth > 32) return NULL;
+    if (*p == '{' || *p == '[') {
+        char end = *p == '{' ? '}' : ']';
+        int obj = *p == '{';
+        p = js_ws(p + 1);
+        if (*p == end) return p + 1;
+        for (;;) {
+            if (obj) { p = js_string(js_ws(p)); if (!p) return NULL; p = js_ws(p); if (*p++ != ':') return NULL; }
+            p = js_value(p, depth + 1);
+            if (!p) return NULL;
+            p = js_ws(p);
+            if (*p == ',') { p++; continue; }
+            return *p == end ? p + 1 : NULL;
+        }
+    }
+    if (*p == '"') return js_string(p);
+    if (!strncmp(p, "true", 4)) return p + 4;
+    if (!strncmp(p, "false", 5)) return p + 5;
+    if (!strncmp(p, "null", 4)) return p + 4;
+    if (*p == '-' || (*p >= '0' && *p <= '9')) {
+        const char *q = p + (*p == '-');
+        if (!(*q >= '0' && *q <= '9')) return NULL;
+        while ((*q >= '0' && *q <= '9') || *q == '.' || *q == 'e' || *q == 'E' || *q == '+' || *q == '-') q++;
+        return q;
+    }
+    return NULL;
+}
+static int json_ok(const char *z) { const char *e = js_value(z, 0); return e && *js_ws(e) == '\0'; }
+
+/* the recording holds exactly the first n samples the test tapped, then
+ * silence to the end of its last block */
+static int rec_matches(const diagcap_t *r, long n)
+{
+    long i;
+    uint8_t sil = v90m_g711_encode(0, 0);
+    if (memcmp(r->buf, "V90DLIN1", 8)) return 0;
+    if ((long)r->n != n || n > tap_n) return 0;
+    for (i = 0; i < (long)((r->n + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK * DIAGCAP_BLOCK); i++) {
+        const uint8_t *blk = r->buf + DIAGCAP_HDR + (size_t)(i / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+        int j = (int)(i % DIAGCAP_BLOCK);
+        int16_t h = (int16_t)(uint16_t)(blk[2 * j] | blk[2 * j + 1] << 8);
+        uint8_t s = blk[2 * DIAGCAP_BLOCK + j];
+        if (i < n ? (h != tap_heard[i] || s != tap_sent[i]) : (h != 0 || s != sil)) {
+            printf("    sample %ld: recorded %d / 0x%02x, want %d / 0x%02x\n", i, h, s,
+                   i < n ? tap_heard[i] : 0, i < n ? tap_sent[i] : sil);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* the diagnostics of the recording just made: valid JSON, about this call,
+ * and nothing in it the owner must not give away */
+static char rec_json[DIAGJSON_MAX];
+static int rec_json_check(const cfg_t *c, const char *must)
+{
+    int n;
+    static const char *const never[] = { "alice", "wonderland", "5551234", "\"dialed\"", "radius-shh-42",
+                                         "tok-9f8e7d6c", "upload.example" };
+    size_t i;
+    CHECK(srv_recording_done(&S));
+    n = diagjson_build(&S, 1, &REC, rec_json, sizeof rec_json);
+    CHECK(n > 0 && n < DIAGJSON_MAX);
+    CHECK(json_ok(rec_json));
+    for (i = 0; i < sizeof never / sizeof never[0]; i++) {
+        if (strstr(rec_json, never[i])) printf("    the diagnostics hold \"%s\"\n", never[i]);
+        CHECK(strstr(rec_json, never[i]) == NULL);
+    }
+    /* and the configured ones themselves, whatever they are */
+    CHECK(!c->users[0].name[0] || !strstr(rec_json, c->users[0].name));
+    CHECK(!c->users[0].secret[0] || !strstr(rec_json, c->users[0].secret));
+    CHECK(!c->line_number[0] || !strstr(rec_json, c->line_number));
+    CHECK(!c->radius_secret[0] || !strstr(rec_json, c->radius_secret));
+    CHECK(!c->diag_token[0] || !strstr(rec_json, c->diag_token));
+    CHECK(strstr(rec_json, must) != NULL);
+    return n;
+}
+
+/* the settings these tests use: the owner's secrets set, so that a leak
+ * shows */
+static void rec_cfg(cfg_t *c, unsigned mods)
+{
+    base_cfg(c); c->modulations = mods; c->rings = 0;
+    c->opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
+    strcpy(c->radius_secret, "radius-shh-42");
+    strcpy(c->diag_url, "https://upload.example/diag");
+    strcpy(c->diag_token, "tok-9f8e7d6c");
+}
+
+static void test_startup_rec_unit(void)
+{
+    static uint8_t mem[DIAGCAP_BYTES];
+    diagcap_t r;
+    long i;
+    printf("  start-up recorder:\n");
+    CHECK_EQ_I(DIAGCAP_BYTES, 960008);
+    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC)));      /* off unless turned on */
+    diagcap_init(&r, NULL);
+    CHECK_EQ_I(diagcap_begin(&r, &r, 0xFF), -1);                    /* no memory: nothing */
+    diagcap_init(&r, mem);
+    CHECK_EQ_I(diagcap_size(&r), 0);
+    CHECK_EQ_I(diagcap_begin(&r, &r, 0xFF), 0);
+    CHECK_EQ_I(diagcap_begin(&r, mem, 0xFF), -1);                   /* one at a time */
+    CHECK_EQ_I(diagcap_size(&r), 0);                                /* not while it is taken */
+    /* the cap: 40 s, and not a sample more */
+    for (i = 0; i < DIAGCAP_SAMPLES + 5000; i++) diagcap_put(&r, (int16_t)(i * 7), (uint8_t)i);
+    CHECK_EQ_I(r.state, DIAGCAP_DONE); CHECK_EQ_I(r.cut, DIAGCAP_CUT_CAP);
+    CHECK_EQ_I(r.n, DIAGCAP_SAMPLES);
+    CHECK_EQ_I(diagcap_size(&r), DIAGCAP_BYTES);
+    CHECK(mem[DIAGCAP_BYTES - 1] == (uint8_t)(DIAGCAP_SAMPLES - 1));
+    /* a short one: the last block filled with silence */
+    CHECK_EQ_I(diagcap_begin(&r, &r, 0x7F), 0);
+    CHECK_EQ_I(r.seq, 2);
+    for (i = 0; i < 85; i++) diagcap_put(&r, -1, 0x11);
+    diagcap_cut(&r, DIAGCAP_CUT_END);
+    diagcap_put(&r, 5, 5);                                          /* after the cut: nothing */
+    CHECK_EQ_I(r.n, 85);
+    CHECK_EQ_I(diagcap_size(&r), 8 + 2 * 240);
+    CHECK(mem[8 + 240 + 2 * 4] == 0xFF && mem[8 + 240 + 2 * 5] == 0 && mem[8 + 240 + 160 + 4] == 0x11
+          && mem[8 + 240 + 160 + 5] == 0x7F && mem[8 + 240 + 239] == 0x7F);
+    diagcap_drop(&r);
+    CHECK_EQ_I(diagcap_size(&r), 0);
+}
+
+/* off unless the owner turns it on: a recorder given, the switch off */
+static void test_startup_rec_off(void)
+{
+    cfg_t c;
+    base_cfg(&c); c.rings = 0;
+    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC));
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 61, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    CHECK_EQ_I(S.status.startup_rec, 0);
+    place_call("5551234", 6000);
+    start_modem(0, "alice", "wonderland");
+    CHECK(wait_ip(20000) > 0);
+    hang_up();
+    CHECK_EQ_I(REC.state, DIAGCAP_EMPTY); CHECK_EQ_I(REC.seq, 0);
+    CHECK(!srv_recording_done(&S));
+    /* the switch on, but no recorder (the daemon has none yet): nothing */
+    c.opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
+    line_init();
+    srv_init(&S, &c, 62, lan_rx, NULL);
+    CHECK_EQ_I(S.status.startup_rec, 1);
+    place_call("5551234", 6000);
+    start_modem(0, "alice", "wonderland");
+    CHECK(wait_ip(20000) > 0);
+    hang_up();
+    CHECK(!srv_recording_done(&S));
+    CHECK_EQ_I(REC.state, DIAGCAP_EMPTY);
+}
+
+/* A V.34 call that reaches error control: the recording stops at the
+ * sample in which it came up, and holds every sample before it, both ways,
+ * exactly as the modem took and gave them; nothing after it, however long
+ * the call goes on */
+static void test_startup_rec_v34_ec(void)
+{
+    cfg_t c;
+    const st_call_t *h;
+    uint32_t n_at_ec;
+    long i;
+    static dce_t R;
+    int same = 1;
+    rec_cfg(&c, CFG_MOD_ALL);
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 41, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    CHECK_EQ_I(REC.state, DIAGCAP_RECORDING);
+    CHECK(tap_n > 0 && tap_n < 8);              /* from the answer: no dialing in it */
+    start_modem(2, "alice", "wonderland");
+    CHECK(wait_ip(30000) > 0);
+    CHECK_EQ_I(S.status.modulation, ST_MOD_V34);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_EC);
+    CHECK(tap_ec > 0);
+    CHECK_EQ_I(REC.n, tap_ec);                  /* the sample of error control is not in it */
+    CHECK(rec_matches(&REC, tap_ec));
+    n_at_ec = REC.n;
+    printf("  V.34 to error control: %lu samples recorded (%.2f s), cut at error control; the call goes on to %.2f s\n",
+           (unsigned long)REC.n, REC.n / 8000.0, tap_n / 8000.0);
+    exchange(10);                               /* PPP data after it: never recorded */
+    CHECK_EQ_I(REC.n, n_at_ec);
+    CHECK(tap_n > (long)n_at_ec + 8000);
+    CHECK(rec_matches(&REC, tap_ec));
+    CHECK(!srv_recording_done(&S));             /* the call is not over */
+    /* the recording replays: a modem set up the same and fed what was
+     * heard sends, sample for sample, what was sent */
+    dce_init(&R, &S.dce.cfg);
+    for (i = 0; i < (long)REC.n; i++) {
+        uint8_t o;
+        if (!dce_tick_lin(&R, tap_heard[i], &o) || o != tap_sent[i]) { same = 0; printf("    replay differs at sample %ld\n", i); break; }
+    }
+    CHECK(same);
+    hang_up();
+    h = status_call(&S.status, 0);
+    CHECK(h && h->modulation == ST_MOD_V34);
+    CHECK_EQ_I(REC.n, n_at_ec);
+    rec_json_check(&c, "\"cut\":\"error_control\"");
+    CHECK(strstr(rec_json, "\"modulation\":\"V.34\"") != NULL);
+    CHECK(strstr(rec_json, "\"tx_sym_rate\":") && !strstr(rec_json, "\"tx_sym_rate\":null"));
+    CHECK(strstr(rec_json, "\"protocol\":\"lapm\"") != NULL);
+    {
+        char want[64];
+        snprintf(want, sizeof want, "\"samples\":%lu,", (unsigned long)REC.n);
+        CHECK(strstr(rec_json, want) != NULL);
+    }
+    printf("    diagnostics: %d octets of JSON with it\n", (int)strlen(rec_json));
+    {
+        /* at its longest: every decision kept, each figure at its widest */
+        unsigned k;
+        int n;
+        diagcap_t big = REC;
+        for (k = 0; k < DIAGCAP_DECISIONS; k++) {
+            memset(&big.dec[k], 0x80, sizeof big.dec[k]);
+            big.dec[k].size = sizeof big.dec[k];
+            big.dec[k].rule = 0; big.dec[k].action = 0; big.dec[k].cause = 0;
+            big.dec[k].modulation = 0; big.dec[k].conn = 0;
+        }
+        big.n_dec = DIAGCAP_DECISIONS; big.dec_more = 0xffffffffu;
+        n = diagjson_build(&S, 3, &big, rec_json, sizeof rec_json);
+        CHECK(n > 0 && n < DIAGJSON_MAX && json_ok(rec_json));
+        printf("    with %d decisions at their widest: %d of %d octets\n", DIAGCAP_DECISIONS, n, DIAGJSON_MAX);
+        n = diagjson_build(&S, 1, &REC, rec_json, sizeof rec_json);
+        CHECK(n > 0);
+        CHECK_EQ_I(diagjson_build(&S, 1, &REC, rec_json, 100), -1);         /* too small: said, not cut */
+    }
+    if (getenv("V90D_SHOW_DIAG")) printf("%s\n", rec_json);
+    tap_on = 0;
+}
+
+/* a V.34 start-up that fails (the caller's modem goes quiet in its
+ * training): kept whole, every sample to the end of the call */
+static void test_startup_rec_v34_failed(void)
+{
+    cfg_t c;
+    rec_cfg(&c, CFG_MOD_ALL);
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 43, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    start_modem(2, "alice", "wonderland");
+    run_ms(2600);                               /* into V.34's training */
+    modem_on = 0; c_tx = 0;                     /* the caller's modem stops: the line quiet */
+    {
+        long i;
+        for (i = 0; i < 60L * FS && S.in_call; i++) step(0);
+    }
+    CHECK(!S.in_call);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_END);
+    CHECK_EQ_I(tap_ec, -1);
+    CHECK(REC.n > 2600 * 8 && REC.n < DIAGCAP_SAMPLES);
+    CHECK(rec_matches(&REC, tap_n));            /* the whole start-up */
+    printf("  V.34 start-up that failed: %lu samples recorded (%.2f s), the whole call\n",
+           (unsigned long)REC.n, REC.n / 8000.0);
+    hang_up();
+    rec_json_check(&c, "\"cut\":\"call_end\"");
+    CHECK(strstr(rec_json, "\"data_reached\":0") != NULL);
+    tap_on = 0;
+}
+
+/* a V.FC caller (libv90modem's test caller) that never sends its E: the
+ * start-up fails, and is kept whole with V.FC's own record of it */
+static void test_startup_rec_vfc_failed(void)
+{
+    cfg_t c;
+    long k, first;
+    int err;
+    int16_t rx = 0;
+    rec_cfg(&c, CFG_MOD_V32BIS | CFG_MOD_V22BIS | CFG_MOD_V22 | CFG_MOD_V21);
+    c.opts |= CFG_OPT(CFG_OPT_VFC);
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 45, lan_rx, NULL);
+    srv_set_rx_linear(&S, 1);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    CHECK((S.dce.cfg.modulations & V90M_MOD_VFC) != 0);
+    CHECK_EQ_I(REC.n, tap_n);                   /* the answer's first samples, as the channel gave them */
+    /* from here libv90modem's V.FC test caller is on the line, sample for
+     * sample, and never sends its E */
+    first = tap_n;
+    vc_a = v90m_async_create(&err);
+    vfccall_init(&VC, v90m_async_getbit, v90m_async_putbit, vc_a);
+    VC.s2.e_reps = 0;
+    for (k = 0; k < 8000L * 60 && S.in_call; k++) {
+        uint8_t tx = srv_tick_lin(&S, 1, rx);
+        tap(rx, tx);
+        rx = vfccall_tick(&VC, v90m_g711_decode(0, tx));
+    }
+    v90m_async_destroy(vc_a);
+    CHECK(!S.in_call);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_END);
+    CHECK_EQ_I(tap_ec, -1);
+    CHECK(tap_n - first > 8000);
+    CHECK(rec_matches(&REC, tap_n));            /* every sample of it, both ways */
+    printf("  V.FC start-up that failed (no E): %lu samples recorded (%.2f s), the whole call\n",
+           (unsigned long)REC.n, REC.n / 8000.0);
+    s_tx = 0xFF; c_tx = 0; hook = 0; run_ms(800);
+    rec_json_check(&c, "\"cut\":\"call_end\"");
+    CHECK(strstr(rec_json, "VFCA_ERR_NO_E") != NULL);
+    CHECK(strstr(rec_json, "\"clock_ppm\":") != NULL);
+    tap_on = 0;
+}
+
+/* a caller that sends nothing for longer than the cap: 40 s, no more */
+static void test_startup_rec_cap(void)
+{
+    cfg_t c;
+    long i;
+    rec_cfg(&c, CFG_MOD_V22BIS | CFG_MOD_V22 | CFG_MOD_V21);
+    c.v23 = 1;
+    diagcap_init(&REC, rec_mem);
+    line_init();
+    srv_init(&S, &c, 31, lan_rx, NULL);
+    srv_set_recorder(&S, &REC);
+    tap_start();
+    place_call("5551234", 6000);
+    for (i = 0; i < 90L * FS && S.in_call; i++) step(0);
+    printf("  a silent caller: the call ran %.2f s, %lu samples recorded\n", tap_n / 8000.0, (unsigned long)REC.n);
+    CHECK(tap_n > DIAGCAP_SAMPLES);
+    CHECK_EQ_I(REC.state, DIAGCAP_DONE); CHECK_EQ_I(REC.cut, DIAGCAP_CUT_CAP);
+    CHECK_EQ_I(REC.n, DIAGCAP_SAMPLES);
+    CHECK_EQ_I(diagcap_size(&REC), DIAGCAP_BYTES);
+    CHECK(rec_matches(&REC, DIAGCAP_SAMPLES));
+    hang_up();
+    rec_json_check(&c, "\"cut\":\"cap\"");
+    /* the next call replaces it; the switch turned off mid-call drops it */
+    tap_start();
+    place_call("5551234", 6000);
+    CHECK_EQ_I(REC.seq, 2); CHECK_EQ_I(REC.state, DIAGCAP_RECORDING);
+    run_ms(500);
+    srv_set_recorder(&S, NULL);
+    CHECK_EQ_I(REC.state, DIAGCAP_EMPTY);
+    run_ms(500);
+    CHECK_EQ_I(REC.n, 0);
+    hang_up();
+    CHECK(!srv_recording_done(&S));
+    tap_on = 0;
+}
+
 int main(void)
 {
+    test_startup_rec_unit();
+    test_startup_rec_off();
+    test_startup_rec_v34_ec();
+    test_startup_rec_v34_failed();
+    test_startup_rec_vfc_failed();
+    test_startup_rec_cap();
     test_lin_scale();
     test_webtv();
     test_legacy_mods();

@@ -10,8 +10,8 @@
 
 #define MSG_MAX 128     /* message without the "file:line: " prefix */
 
-enum { S_NETWORK, S_PPP, S_MODEM, S_LINE, S_STATUS, S_LOG, S_MODEM2, S_LINE2, S_SYSTEM, S_SERVICES, S_DIALOUT, S_RADIUS, S_COUNT };
-static const char *const sec_names[S_COUNT] = { "network", "ppp", "modem", "line", "status", "log", "modem2", "line2", "system", "services", "dialout", "radius" };
+enum { S_NETWORK, S_PPP, S_MODEM, S_LINE, S_STATUS, S_LOG, S_MODEM2, S_LINE2, S_SYSTEM, S_SERVICES, S_DIALOUT, S_RADIUS, S_DIAG, S_COUNT };
+static const char *const sec_names[S_COUNT] = { "network", "ppp", "modem", "line", "status", "log", "modem2", "line2", "system", "services", "dialout", "radius", "diag" };
 
 enum {
     K_LAN, K_ADDRESS, K_NETMASK, K_GATEWAY, K_PPP_LOCAL, K_PPP_PEER, K_DNS1, K_DNS2, K_NAT,
@@ -26,6 +26,7 @@ enum {
     K_SVC_NETSTALGIA, K_SVC_MENU, K_SVC, K_SVC_WTV,
     K_DO_RAW, K_DO_RFC2217,         /* [dialout] */
     K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA,   /* [radius] */
+    K_DIAG_URL, K_DIAG_TOKEN,      /* [diag] */
     /* port 2: the keys of [modem] and [line] again, in the same order */
     K2_MODS, K2_MAXDOWN, K2_MAXUP, K2_TXLEVEL, K2_V42, K2_V42BIS, K2_V92, K2_X2, K2_K56, K2_BELL103, K2_BELL212A, K2_V23, K2_MNP, K2_HST, K2_V8,
     K2_OPT, K2_OPT_LAST = K2_OPT + CFG_OPT_COUNT - 1,
@@ -41,7 +42,7 @@ enum {
     { s, "x2_retrain" }, { s, "x2_alaw" }, { s, "x2_up31200" }, { s, "k56_v1" }, { s, "k56_v2_only" }, \
     { s, "k56_real" }, { s, "k56_alaw" }, { s, "v23_half" }, { s, "v23_caller_fwd" }, \
     { s, "hst_adapt" }, { s, "hst_full_level" }, { s, "hst_fwd_full" }, { s, "vfc_webtv" }, { s, "v92_up_lc" }, \
-    { s, "v23_early" }
+    { s, "v23_early" }, { s, "startup_recording" }
 typedef struct { int sec; const char *name; } keydef_t;
 static const keydef_t keydefs[K_COUNT] = {
     { S_NETWORK, "lan" }, { S_NETWORK, "address" }, { S_NETWORK, "netmask" }, { S_NETWORK, "gateway" },
@@ -63,6 +64,7 @@ static const keydef_t keydefs[K_COUNT] = {
     { S_DIALOUT, "raw_port" }, { S_DIALOUT, "rfc2217_port" },
     { S_RADIUS, "enabled" }, { S_RADIUS, "server" }, { S_RADIUS, "port" }, { S_RADIUS, "secret" },
     { S_RADIUS, "timeout" }, { S_RADIUS, "tries" }, { S_RADIUS, "require_message_authenticator" },
+    { S_DIAG, "upload_url" }, { S_DIAG, "upload_token" },
     { S_MODEM2, "modulations" }, { S_MODEM2, "max_downstream" }, { S_MODEM2, "max_upstream" },
     { S_MODEM2, "tx_level" }, { S_MODEM2, "v42" }, { S_MODEM2, "v42bis" }, { S_MODEM2, "v92" }, { S_MODEM2, "x2" }, { S_MODEM2, "k56" },
     { S_MODEM2, "bell103" }, { S_MODEM2, "bell212a" }, { S_MODEM2, "v23" }, { S_MODEM2, "mnp" }, { S_MODEM2, "hst" }, { S_MODEM2, "v8" },
@@ -436,6 +438,25 @@ static int modem_rules(const cfg_t *c, int o, char *msg, int *k1, int *k2)
     return 0;
 }
 
+/* [diag]'s words, the URL and the token: printable ASCII without blanks,
+ * quotes or backslashes, so that each goes into a request (the URL, a
+ * header line) as it is and can never end the line early */
+static int diag_word_ok(const char *z)
+{
+    for (; *z; z++) if (*z <= ' ' || *z > '~' || *z == '"' || *z == '\\') return 0;
+    return 1;
+}
+/* "" or http(s)://HOST..., the host not empty */
+static int diag_url_ok(const char *u)
+{
+    if (!u[0]) return 1;
+    if (!diag_word_ok(u)) return 0;
+    if (!strncmp(u, "https://", 8)) u += 8;
+    else if (!strncmp(u, "http://", 7)) u += 7;
+    else return 0;
+    return *u && *u != '/' && *u != ':' && *u != '?' && *u != '#';
+}
+
 static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
 {
     char ip[16], nm[16], sn[41];
@@ -594,6 +615,19 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
         return kerr(msg, K_RAD_SECRET, "needed with enabled = on");
     }
     *k2 = -1;
+
+    /* [diag]: words a request can carry as they are */
+    *k1 = K_DIAG_URL;
+    if (!memchr(c->diag_url, '\0', sizeof c->diag_url))
+        return kerr(msg, K_DIAG_URL, "longer than %d octets", CFG_DIAG_URL_MAX);
+    if (!diag_url_ok(c->diag_url))
+        return kerr(msg, K_DIAG_URL, "not http://HOST/PATH or https://HOST/PATH in printable ASCII "
+                                     "without blanks, quotes or backslashes");
+    *k1 = K_DIAG_TOKEN;
+    if (!memchr(c->diag_token, '\0', sizeof c->diag_token))
+        return kerr(msg, K_DIAG_TOKEN, "longer than %d octets", CFG_SECRET_MAX);
+    if (!diag_word_ok(c->diag_token))
+        return kerr(msg, K_DIAG_TOKEN, "printable ASCII without blanks, quotes or backslashes only");
 
     /* port 2 */
     {
@@ -826,6 +860,22 @@ static int set_password(char *field, int k, const char *what, const char *v, cha
     return 0;
 }
 
+static int set_diag_url(cfg_t *c, int k, const char *v, char *msg)
+{
+    char u[CFG_DIAG_URL_MAX + 1];
+    const char *p = v, *why = "";
+    char esc = ' ';
+    int quoted;
+
+    memset(u, 0, sizeof u);
+    if (get_word(&p, u, CFG_DIAG_URL_MAX, &quoted, &why, &esc))
+        return word_err(msg, k, "URL", CFG_DIAG_URL_MAX, why, esc);
+    while (is_blank(*p)) p++;
+    if (*p != '\0') return kerr(msg, k, "unexpected text after the URL");
+    memcpy(c->diag_url, u, sizeof u);
+    return 0;
+}
+
 static int set_number(cfg_t *c, int k, const char *v, char *msg)
 {
     memset(c->line_number, 0, sizeof c->line_number);
@@ -1008,6 +1058,8 @@ static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *
     case K_RAD_TIMEOUT: return set_int(&c->radius_timeout, mk, v, msg);
     case K_RAD_TRIES: return set_int(&c->radius_tries, mk, v, msg);
     case K_RAD_REQMA: return set_enum(&c->radius_require_ma, mk, v, n_onoff, 2, l_onoff, msg);
+    case K_DIAG_URL:  return set_diag_url(c, mk, v, msg);
+    case K_DIAG_TOKEN: return set_password(c->diag_token, mk, "token", v, msg);
     case K_LEVEL:     return set_enum(&c->log_level, mk, v, n_level, 4, l_level, msg);
     default:          return -1;
     }
@@ -1363,6 +1415,17 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
     w_int(&s, K_RAD_TIMEOUT, c->radius_timeout);
     w_int(&s, K_RAD_TRIES, c->radius_tries);
     w_str(&s, K_RAD_REQMA, nm(n_onoff, 2, c->radius_require_ma));
+
+    sb_puts(&s, "\n[diag]\n");
+    w_key(&s, K_DIAG_URL);
+    w_quoted(&s, c->diag_url, sizeof c->diag_url);
+    sb_putc(&s, '\n');
+    w_key(&s, K_DIAG_TOKEN);
+    if (with_secrets || c->diag_token[0] == '\0')
+        w_quoted(&s, c->diag_token, sizeof c->diag_token);
+    else
+        sb_puts(&s, "<redacted>");
+    sb_putc(&s, '\n');
     return sb_end(&s);
 }
 

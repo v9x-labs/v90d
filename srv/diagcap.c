@@ -1,0 +1,85 @@
+/* See diagcap.h. */
+#include <string.h>
+#include "diagcap.h"
+
+void diagcap_init(diagcap_t *r, uint8_t *buf)
+{
+    memset(r, 0, sizeof *r);
+    r->buf = buf;
+}
+
+int diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence)
+{
+    if (!r->buf || r->state == DIAGCAP_RECORDING) return -1;
+    r->state = DIAGCAP_RECORDING;
+    r->cut = DIAGCAP_CUT_NONE;
+    r->n = 0;
+    r->seq++;
+    r->owner = owner;
+    r->silence = silence;
+    r->n_dec = 0;
+    r->dec_more = 0;
+    memcpy(r->buf, "V90DLIN1", DIAGCAP_HDR);
+    return 0;
+}
+
+/* sample i of the recording: its heard value and its sent codeword */
+static void store(uint8_t *buf, uint32_t i, int16_t heard, uint8_t sent)
+{
+    uint8_t *blk = buf + DIAGCAP_HDR + (size_t)(i / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+    uint32_t j = i % DIAGCAP_BLOCK;
+    uint16_t u = (uint16_t)heard;
+    blk[2 * j] = (uint8_t)(u & 0xFFu);
+    blk[2 * j + 1] = (uint8_t)(u >> 8);
+    blk[2 * DIAGCAP_BLOCK + j] = sent;
+}
+
+void diagcap_put(diagcap_t *r, int16_t heard, uint8_t sent)
+{
+    if (r->state != DIAGCAP_RECORDING) return;
+    store(r->buf, r->n++, heard, sent);
+    if (r->n >= DIAGCAP_SAMPLES) diagcap_cut(r, DIAGCAP_CUT_CAP);
+}
+
+void diagcap_cut(diagcap_t *r, diagcap_cut_t why)
+{
+    uint32_t i;
+    if (r->state != DIAGCAP_RECORDING) return;
+    /* the last block whole: silence after the last real sample */
+    for (i = r->n; i % DIAGCAP_BLOCK; i++) store(r->buf, i, 0, r->silence);
+    r->state = DIAGCAP_DONE;
+    r->cut = why;
+}
+
+void diagcap_drop(diagcap_t *r)
+{
+    r->state = DIAGCAP_EMPTY;
+    r->cut = DIAGCAP_CUT_NONE;
+    r->n = 0;
+    r->owner = NULL;
+    r->n_dec = 0;
+    r->dec_more = 0;
+}
+
+void diagcap_note_decision(diagcap_t *r, const v90m_decision *d)
+{
+    if (r->state == DIAGCAP_EMPTY) return;
+    if (r->n_dec < DIAGCAP_DECISIONS) r->dec[r->n_dec++] = *d;
+    else r->dec_more++;
+}
+
+size_t diagcap_size(const diagcap_t *r)
+{
+    if (r->state != DIAGCAP_DONE || !r->n) return 0;
+    return DIAGCAP_HDR + (size_t)((r->n + DIAGCAP_BLOCK - 1) / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS;
+}
+
+const char *diagcap_cut_name(diagcap_cut_t c)
+{
+    switch (c) {
+    case DIAGCAP_CUT_EC:  return "error_control";
+    case DIAGCAP_CUT_CAP: return "cap";
+    case DIAGCAP_CUT_END: return "call_end";
+    default:              return "none";
+    }
+}

@@ -838,6 +838,12 @@ int dce_tick_lin(dce_t *d, int16_t rx, uint8_t *tx)
     return 0;
 }
 
+int dce_ec_reached(const dce_t *d)
+{
+    if (d->state == DCE_ONLINE || d->online_ms) return 1;
+    return d->v42_on && v90m_ec_state(d->v42) != V90M_EC_DETECT;
+}
+
 int dce_tick(dce_t *d, int16_t rx, int16_t *tx)
 {
     if (d->state != DCE_ENDED) {

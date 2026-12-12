@@ -20,6 +20,7 @@ enum {
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
     F_TXLEVEL,                      /* the Modem page: the transmit level */
+    F_DIAGURL, F_DIAGTOKEN, F_DIAGTOKCLR,  /* the System page: where start-up recordings go */
     F_OPT, F_OPT_LAST = F_OPT + CFG_OPT_COUNT - 1,     /* the Modem page: the further switches, CFG_OPT_* (names: cfg_opt_key) */
     F_COUNT,
     F_USER = 100, F_PASS = 200,     /* plus the row */
@@ -51,6 +52,7 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "v42", "modem" }, { "v42bis", "modem" }, { "mod_bell103", "modem" }, { "mod_bell212a", "modem" },
     { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" }, { "v8", "modem" },
     { "tx_level", "modem" },
+    { "diag_upload_url", "diag" }, { "diag_upload_token", "diag" }, { "diag_token_clear", "diag" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -292,6 +294,10 @@ static const opt_row_t opt_hst[] = {
 static const opt_row_t opt_vfc[] = {
     { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits) and our answer on the old, later timing",
                                                      "On: our answer timed to the caller's 800 Hz reversal; a WebTV's mark gets our switch at 7936, and a caller that trains after us longer waits for its training and its E" } },
+};
+static const opt_row_t opt_rec[] = {
+    { CFG_OPT_STARTUP_REC, "Start-up recording for diagnosis", { "Off: nothing is recorded",
+        "On: each call's start-up on this port is recorded and sent for diagnosis after the call" } },
 };
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
@@ -607,6 +613,22 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " Courier, which trains over our zeros and locks, keeps a Courier's waits. Off: every"
                 " caller gets the start-up of before, the old answer timing included. Each V.FC call's log has its"
                 " start-up as our receiver saw it, with the caller's message records.</p></section>\n");
+    opt_section(&b, c, "Start-up recording for diagnosis", opt_rec, (int)(sizeof opt_rec / sizeof opt_rec[0]),
+                "<p>Off unless turned on, and meant to be on only while a modem's start-up is being"
+                " diagnosed. On: each call this port answers is recorded from our answer onwards, both ways"
+                " (the line's sound as the modem heard it and what it sent back), until error control comes"
+                " up or for 40 seconds at most. Nothing dialed before the answer, nothing after error control"
+                " (the call's data: what the caller sends and receives, its login) is ever recorded; a"
+                " start-up that fails is kept up to the 40 seconds. With it go the call's start-up"
+                " details from the call log and the modem, without user names, passwords or phone numbers."
+                " The recording is kept in memory only, never written to the box's flash; each call's"
+                " replaces the last one's. After the call, with every line free, it is sent to the upload"
+                " address on the System page");
+    sb_puts(&b, c->diag_url[0] ? " (" : " (none is set: nothing is sent");
+    if (c->diag_url[0]) { sb_html(&b, c->diag_url, sizeof c->diag_url, 0); sb_puts(&b, ")"); }
+    else sb_puts(&b, ")");
+    sb_puts(&b, ", for the people who make the modem software to replay. The Status page says when it"
+                " is on and how the last upload went.</p></section>\n");
     }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
@@ -722,6 +744,31 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "");
     sb_puts(&b, "</table></section>\n");
     }
+    /* where start-up recordings go: on the System page itself (the
+     * all-in-one page of scripts leaves them as they are) */
+    if (page == SETTINGS_SYSTEM) {
+    sb_puts(&b, "<section><h2>Diagnostics upload</h2>\n<table>\n");
+    row_open(&b, "Upload address");
+    in_open(&b, "text", fields[F_DIAGURL].name, -1, 40, CFG_DIAG_URL_MAX);
+    sb_puts(&b, " placeholder=\"https://example.net/v90d/startup\" value=\"");
+    sb_html(&b, c->diag_url, sizeof c->diag_url, 0);
+    sb_puts(&b, "\">");
+    row_close(&b, "http:// or https://; empty: recordings are not sent");
+    row_open(&b, "Token");
+    in_password(&b, fields[F_DIAGTOKEN].name, -1);
+    row_close(&b, c->diag_token[0] ? "A token is set. Empty: keep it."
+                                   : "No token is set: the upload goes without one.");
+    row_open(&b, "Remove");
+    in_check(&b, F_DIAGTOKCLR, 0, "remove the token");
+    row_close(&b, "");
+    sb_puts(&b, "</table>\n<p>Where the start-up recordings go when a port's Start-up recording for"
+                " diagnosis (Modem page) is on: after each recorded call, with every line free, the box"
+                " sends the recording and its details to this address in one POST, with the token in its"
+                " " CFG_DIAG_TOKEN_HEADER " header, and tries three times at most before it gives the"
+                " recording up. The token is the one whoever runs the address gave this box; it is kept with"
+                " the settings and not shown again. Over https the box encrypts the upload but does not check"
+                " the server's certificate: it cannot tell the real server from one put in its way.</p></section>\n");
+    }
     if (page == SETTINGS_SERVICES) {
     sb_puts(&b, "<section><h2>Numbers to services</h2>\n<div class=\"x\"><table>\n"
                 "<thead><tr><th>#</th><th>Number</th><th>Host</th><th>Port</th><th>Mode</th><th>Name</th></tr></thead>\n"
@@ -832,6 +879,7 @@ typedef struct {
     int         sw[F_COUNT];                /* the 0/1 fields: -1 = not posted */
     char        admin_pw[CFG_SECRET_MAX + 1];
     char        rad_secret[CFG_SECRET_MAX + 1];   /* the RADIUS secret as posted, "" = keep */
+    char        diag_token[CFG_SECRET_MAX + 1];   /* the upload token as posted, "" = keep */
     char        wtv_addr[VAL_MAX + 1];      /* the WebTV server's address as posted (F_WTVADDR) */
     int         invalid;
     int         port2;                      /* the line and modem fields are port 2's */
@@ -858,6 +906,8 @@ static const char *key_of(const form_t *f, int fi)
     /* the RADIUS page's fields carry the section in their names */
     if (fi == F_RADON) return "enabled";
     if (fi > F_RADON && fi <= F_RADREQMA) return fields[fi].name + 7;
+    /* and the upload's, in [diag] */
+    if (fi == F_DIAGURL || fi == F_DIAGTOKEN) return fields[fi].name + 5;
     return fname(fi);
 }
 
@@ -1115,6 +1165,23 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
         else
             memcpy(f->rad_secret, v, len + 1);
         break;
+    case F_DIAGURL:
+        /* blanks around it dropped; what is left is checked with the rest */
+        while (len && *v == ' ') { v++; len--; }
+        while (len && v[len - 1] == ' ') len--;
+        if (len > CFG_DIAG_URL_MAX) {
+            fail(f, "[diag] upload_url: longer than %d characters", CFG_DIAG_URL_MAX);
+            break;
+        }
+        memset(c->diag_url, 0, sizeof c->diag_url);
+        memcpy(c->diag_url, v, len);
+        break;
+    case F_DIAGTOKEN:
+        if (len > CFG_SECRET_MAX)
+            fail(f, "[diag] upload_token: longer than %d octets", CFG_SECRET_MAX);
+        else
+            memcpy(f->diag_token, v, len + 1);
+        break;
     case F_UP:      set_num(f, fi, &c->max_up, v); break;
     case F_TXLEVEL: set_snum(f, fi, &c->tx_level, v); break;
     case F_PORT:
@@ -1335,6 +1402,12 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
         memcpy(out->admin_password, f.admin_pw, sizeof f.admin_pw);
 
     if (f.rad_secret[0]) memcpy(out->radius_secret, f.rad_secret, sizeof f.rad_secret);
+    if (f.sw[F_DIAGTOKCLR] == 1 && f.diag_token[0])
+        fail(&f, "[diag] upload_token: a new token and diag_token_clear together");
+    else if (f.sw[F_DIAGTOKCLR] == 1)
+        memset(out->diag_token, 0, sizeof out->diag_token);
+    else if (f.diag_token[0])
+        memcpy(out->diag_token, f.diag_token, sizeof f.diag_token);
     build_users(&f, cur);
     build_services(&f, cur);
     /* the WebTV server: the address counts only for Other (and then must be

@@ -69,10 +69,11 @@ jobs:
       - name: The version is the tag
         if: env.TAG != ''
         run: |
-          # a pre-release tag is the version with -rcN after it (fw/VERSION
+          # a pre-release tag is the version with -rcN or -debugN after it (fw/VERSION
           # stays numeric: the stock image header takes digits and dots only)
           v=$(cat fw/VERSION)
-          [ "v$v" = "${TAG%-rc[0-9]*}" ] || { echo "fw/VERSION says $v, the tag is $TAG"; exit 1; }
+          t=${TAG%-rc[0-9]*}; t=${t%-debug[0-9]*}
+          [ "v$v" = "$t" ] || { echo "fw/VERSION says $v, the tag is $TAG"; exit 1; }
 
       - name: HT801 / HT802 / HT813 images
         run: |

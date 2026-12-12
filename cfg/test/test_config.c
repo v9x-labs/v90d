@@ -1073,7 +1073,9 @@ static void test_options(void)
                        "k56_alaw = off\nv23_half = off\nv23_caller_fwd = off\nhst_adapt = off\nhst_full_level = off\n"
                        "hst_fwd_full = off\nvfc_webtv = on\nv92_up_lc = off\nv23_early = off\n") != NULL);
     CHECK_EQ_S(cfg_opt_key(0), "vfc");
-    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "v23_early");
+    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "startup_recording");
+    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && !CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));   /* off unless turned on */
+    CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC)));
     CHECK_EQ_S(cfg_opt_key(CFG_OPT_V23_EARLY), "v23_early");
     CHECK(!CFG_ON(&c, CFG_OPT_V23_EARLY) && !CFG_ON(&c.port2, CFG_OPT_V23_EARLY));
     CHECK(!CFG_ON(&c, CFG_OPT_V92_UP_LC) && !CFG_ON(&c.port2, CFG_OPT_V92_UP_LC));
@@ -1423,9 +1425,80 @@ static void test_radius(void)
     CHECK_EQ_S(err, "[radius] secret: longer than 64 octets");
 }
 
+/* [diag]: where start-up recordings go, and the box's token for it (a
+ * secret: never in a redacted dump) */
+static void test_diag(void)
+{
+    static char text[CFG_TEXT_MAX];
+    cfg_t c, d;
+    static const struct { const char *text; int line; const char *what; } wrong[] = {
+        { "[diag]\nupload_url = ftp://x.example/\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = https://\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = https:///path\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = \"https://a.example/x y\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = \"https://a.example/\\\"\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = \"https://a.example/\\x0d\"\n", 2, "[diag] upload_url: not http://HOST/PATH or https://HOST/PATH" },
+        { "[diag]\nupload_url = https://a.example/0123456789012345678901234567890123456789012345678x\n", 2,
+          "[diag] upload_url: URL is longer than 63 octets" },
+        { "[diag]\nupload_url = https://a.example/ x\n", 2, "[diag] upload_url: unexpected text after the URL" },
+        { "[diag]\nupload_token = <redacted>\n", 2, "[diag] upload_token: token is <redacted>" },
+        { "[diag]\nupload_token = \"a b\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
+        { "[diag]\nupload_token = \"a\\x0ab\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
+        { "[diag]\nupload_token = \"a\\\\b\"\n", 2, "[diag] upload_token: printable ASCII without blanks" },
+        { "[diag]\nurl = http://a.example/\n", 2, "unknown key 'url' in [diag]" },
+    };
+    size_t i;
+
+    cfg_default(&c);
+    CHECK(c.diag_url[0] == 0 && c.diag_token[0] == 0);
+    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && !CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
+    CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\nupload_token = \"\"\n") != NULL);
+    CHECK(strstr(text, "\nstartup_recording = off\n") != NULL);
+
+    CHECK_EQ_I(parse(&c, "[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://diag.example.net/v90d/up?box=7\n"
+                         "upload_token = tok-9f8e7d6c.A_b~\n"), CFG_OK);
+    if (err[0]) printf("  unexpected: %s\n", err);
+    CHECK(!CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));     /* per port */
+    CHECK_EQ_S(c.diag_url, "https://diag.example.net/v90d/up?box=7");
+    CHECK_EQ_S(c.diag_token, "tok-9f8e7d6c.A_b~");
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://diag.example.net/v90d/up?box=7\"\nupload_token = \"tok-9f8e7d6c.A_b~\"\n") != NULL);
+    CHECK_EQ_I(parse(&d, text), CFG_OK);
+    CHECK(memcmp(&c, &d, sizeof c) == 0);
+    /* redacted: the token is not in the dump, the address is */
+    CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://diag.example.net/v90d/up?box=7\"\nupload_token = <redacted>\n") != NULL);
+    CHECK(strstr(text, "tok-9f8e7d6c") == NULL);
+    CHECK_EQ_I(parse(&d, text), CFG_ERR);
+    /* http too, and 63 octets */
+    CHECK_EQ_I(parse(&c, "[diag]\nupload_url = http://10.0.0.5:8080/012345678901234567890123456789012345678901\n"), CFG_OK);
+    CHECK_EQ_I((int)strlen(c.diag_url), CFG_DIAG_URL_MAX);
+
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        char want[200];
+        snprintf(want, sizeof want, "t.conf:%d: %s", wrong[i].line, wrong[i].what);
+        CHECK_EQ_I(parse(&c, wrong[i].text), CFG_ERR);
+        if (strncmp(err, want, strlen(want)) != 0) printf("    case %u: got \"%s\"\n", (unsigned)i, err);
+        CHECK(strncmp(err, want, strlen(want)) == 0);
+    }
+    /* the same rules on a struct built otherwise */
+    cfg_default(&c);
+    strcpy(c.diag_url, "https://a.example/\r\nX: y");
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    cfg_default(&c);
+    strcpy(c.diag_token, "a\r\nHost: evil");
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    cfg_default(&c);
+    memset(c.diag_url, 'x', sizeof c.diag_url);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+    CHECK_EQ_S(err, "[diag] upload_url: longer than 63 octets");
+}
+
 int main(void)
 {
     test_defaults();
+    test_diag();
     test_radius();
     test_dialout();
     test_gateway();
