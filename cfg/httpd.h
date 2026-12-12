@@ -141,6 +141,7 @@ typedef struct {
                                     collected in tx[] */
     int      file_fd;            /* a file sent after the head in pieces of tx[], or -1 */
     size_t   file_left;          /* its octets not yet read */
+    int      post_firmware;      /* return to Firmware after saving the daily check */
     int      post_page;          /* ... or the settings page (settings.h) it came from */
     int      post_login;         /* the body being collected is a login form (1) or a VPN profile (2) */
     char     rx[HTTPD_REQ_MAX];

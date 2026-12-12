@@ -170,7 +170,8 @@ test-ns: $(BUILD)/v90d-nstest $(BUILD)/ns_call test-ns-nat test-ns-upnp
 	@rm -f $(BUILD)/ns_flash.bin
 	@$(MAKE) -s test-ns-pppd
 
-test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc $(BUILD)/test_diagsvc
+test: $(BUILD)/test_reports $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc $(BUILD)/test_diagsvc
+	./$(BUILD)/test_reports
 	./$(BUILD)/test_srv
 	./$(BUILD)/test_xlat
 	./$(BUILD)/test_acts
@@ -249,6 +250,12 @@ $(BUILD)/test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD
 	$(CC) $(CFLAGS) $(INC) -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
 $(BUILD)/arm_test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
+
+# A synthetic credential, even when the developer has provisioned a real one.
+$(BUILD)/test_reports: test/test_reports.c main.c diagjson.c diagsvc.c $(CORE_SRC) $(HDRS) $(LIBV90M_A) $(BUILD)/build_epoch.h
+	@mkdir -p $(BUILD)/synthetic
+	@echo '#define FIRMWARE_TOKEN "synthetic"' >$(BUILD)/synthetic/diagtoken.h
+	$(CC) $(CFLAGS) $(DAEMON_INC) -I$(BUILD)/synthetic -I$(BUILD) $(DAEMON_DEF) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ test/test_reports.c srv.c diagjson.c diagcap.c diagsvc.c $(CFG_SRC) ../dce/dce.c $(LIBV90M_A) $(LDLIBS)
 
 $(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h ../cfg/config.c $(HDRS) $(BUILD)/v90capup $(BUILD)/v90capup-late $(BUILD)/capup_roots.h $(MB_HOST)/.built $(wildcard test/tls/*.pem)
 	$(CC) $(CFLAGS) $(INC) $(TLS_HOST) $(TEST_FLOOR) -o $@ test/test_diagsvc.c diagsvc.c ../cfg/config.c $(TLS_HOST_LD) $(LDLIBS)

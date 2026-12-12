@@ -992,7 +992,10 @@ static void call_start(srv_t *s)
      * dialing in it), when the owner turned it on for this port and no
      * other port's call is being recorded */
     if (s->rec && CFG_ON(c, CFG_OPT_STARTUP_REC) && s->dce.modem && diagcap_begin(s->rec, s, silence(s)) == 0)
+    {
         s->rec_now = s->rec_call = 1;
+        s->rec->automatic = c->diag_auto;
+    }
     dce_get_status(&s->dce, &s->ds);
     s->in_call = 1; s->hangup_sent = 0;
 }

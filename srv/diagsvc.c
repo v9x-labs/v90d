@@ -161,6 +161,12 @@ void diagsvc_drop(void)
     forget();
 }
 
+void diagsvc_cancel(void)
+{
+    diagsvc_drop();
+    say("automatic report cancelled");
+}
+
 void diagsvc_stop(void) { end_try(); }
 
 void diagsvc_offer(const uint8_t *cap, size_t cap_len, const char *json, size_t json_len,

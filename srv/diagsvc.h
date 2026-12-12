@@ -84,6 +84,7 @@ void diagsvc_offer(const uint8_t *cap, size_t cap_len, const char *json, size_t 
  * another is no longer the newest and is dropped. */
 void diagsvc_poll(uint32_t now_ms, int lines_free, uint32_t current_seq);
 /* forget the recording, stopping a send under way (the switch turned off) */
+void diagsvc_cancel(void);
 void diagsvc_drop(void);
 /* the last outcome in words for the status page, NULL before any */
 const char *diagsvc_result(void);

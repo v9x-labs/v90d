@@ -20,17 +20,18 @@ enum {
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
     F_TXLEVEL,                      /* the Modem page: the transmit level */
-    F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* the System page: where start-up recordings go */
+    F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* manual uploads */
+    F_AUTO, F_DIAGFORM, F_REC2, F_DAILY, F_DAILYFORM,
     F_OPT, F_OPT_LAST = F_OPT + CFG_OPT_COUNT - 1,     /* the Modem page: the further switches, CFG_OPT_* (names: cfg_opt_key) */
     F_COUNT,
-    F_USER = 100, F_PASS = 200,     /* plus the row */
+    F_USER = 128, F_PASS = 200,     /* plus the row */
     F_SVC = 300                     /* plus 100 * the S_ column, plus the row */
 };
 /* the columns of the service rows */
 enum { S_NUM, S_HOST, S_PORT, S_MODE, S_NAME, S_COLS };
 static const char *const svc_col[S_COLS] = { "snum", "shost", "sport", "smode", "sname" };
 /* name on the wire, and the config section for messages */
-typedef char fields_fit_the_seen_bits[F_COUNT <= 128 ? 1 : -1];
+typedef char fields_fit_the_seen_bits[F_COUNT <= F_USER ? 1 : -1];
 static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "number", "line" }, { "tones", "line" }, { "rings", "modem" }, { "busy_chance", "line" },
     { "drop_mean", "line" }, { "session_limit", "line" }, { "idle_timeout", "line" },
@@ -53,7 +54,8 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "mod_v23", "modem" }, { "mnp", "modem" }, { "mod_hst", "modem" }, { "v8", "modem" },
     { "tx_level", "modem" },
     { "diag_upload_url", "diag" }, { "diag_token_header", "diag" }, { "diag_upload_token", "diag" },
-    { "diag_token_clear", "diag" },
+    { "diag_token_clear", "diag" }, { "diag_auto", "diag" }, { "diag_form", "diag" },
+    { "startup_recording2", "modem2" }, { "daily", "system" }, { "daily_form", "system" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -72,19 +74,12 @@ static const char *const t_dcupnp[] = { "Off", "On: ask the router to send the g
 static const char *const t_dciwango[] = { "Off", "On: reach the IWANGO games' servers through the VPN (needs a profile, below)" };
 static const char *const t_satmatch[] = { "Off: direct only (dial 0 to wait, #a*b*c*d# to call an address)",
                                           "On: pair players through saturn.dreampipe.net (dial #0NN# and #NN)" };
-static const char *const t_v8[]       = { "Off: plain answer tone; callers start as without V.8 (HST, V.32bis and slower only)",
-                                          "On: V.8 picks the best modulation both modems have" };
-static const char *const t_v42[]      = { "Off: no error control, characters as they come",
-                                          "On: V.42 error control (LAPM) for a caller that does it" };
-static const char *const t_mnp[]      = { "Off: LAPM only",
-                                          "On: also MNP error control for a caller that asks for it (needs V.42)" };
-static const char *const t_v42bis[]   = { "Off",
-                                          "On: V.42bis or V.44, whichever the caller does (needs V.42)" };
-static const char *const t_update[] = { "Off: the box never contacts GitHub",
-                                        "On: check GitHub once a day and offer a newer release on the Firmware page" };
-static const char *const n_comp[]  = { "off", "on" };
-static const char *const t_comp[]  = { "Off: no PPP compression",
-                                       "On: Deflate or MPPC, whichever the caller asks for" };
+static const char *const t_v8[] = { "Off", "Automatic negotiation" };
+static const char *const t_v42[] = { "Off", "LAPM when supported" };
+static const char *const t_mnp[] = { "Off", "On" };
+static const char *const t_v42bis[] = { "Off", "V.42bis or V.44" };
+static const char *const n_comp[] = { "off", "on" };
+static const char *const t_comp[] = { "Off", "Deflate or MPPC" };
 static const char *const t_mods[]  = { "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21" };     /* bit i */
 static const char *const n_svcmode[] = { "raw", "telnet" };        /* CFG_SVC_* */
 static const char *const t_svcnet[] = { "Off: only the numbers above",
@@ -296,10 +291,6 @@ static const opt_row_t opt_vfc[] = {
     { CFG_OPT_VFC_WEBTV, "V.FC: WebTV adaptations", { "Off: a Courier's start-up for every caller (switch at 8191, a Courier's waits) and our answer on the old, later timing",
                                                      "On: our answer timed to the caller's 800 Hz reversal; a WebTV's mark gets our switch at 7936, and a caller that trains after us longer waits for its training and its E" } },
 };
-static const opt_row_t opt_rec[] = {
-    { CFG_OPT_STARTUP_REC, "Start-up recording for diagnosis", { "Off: nothing is recorded",
-        "On: keep the latest start-up in memory for diagnosis" } },
-};
 static void opt_section(sbuf_t *b, const cfg_t *c, const char *title, const opt_row_t *rows, int n, const char *text)
 {
     int i;
@@ -316,6 +307,7 @@ static const struct { const char *path, *title; } pages[SETTINGS_PAGES] = {
     { "/line2", "line, port 2" }, { "/modem2", "modem, port 2" },
     { "/dreamcast", "Consoles" }, { "/dreamcast2", "Consoles, port 2" },
     { "/services", "services" }, { "/dialout", "modem (FXO)" }, { "/radius", "RADIUS" },
+    { "/diagnostics", "Diagnostics" }, { "/webtv", "WebTV" },
 };
 
 const char *settings_page_path(int page)
@@ -379,6 +371,8 @@ static void user_row(sbuf_t *b, int i, const char *name, size_t nl, int used)
     }
     sb_puts(b, "</td><td>");
     in_password(b, "pass", i);
+    sb_puts(b, "</td><td>");
+    if (form_safe(name, nl)) sb_puts(b, "<button type=button class=remove hidden>Remove</button>");
     sb_puts(b, "</td></tr>\n");
 }
 
@@ -412,7 +406,9 @@ static void svc_row(sbuf_t *b, int i, const cfg_service_t *e)
  * without it, it posts the form and the page comes back with a new row */
 static void add_button(sbuf_t *b, const char *tpl, const char *rows, int max)
 {
-    sb_puts(b, "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl=\""); sb_puts(b, tpl);
+    sb_puts(b, strcmp(tpl, "utpl") == 0 ? "<p class=bottom><input class=secondary type=\"submit\" name=\"add\" value=\"Add User\" data-tpl=\""
+                                         : "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl=\"");
+    sb_puts(b, tpl);
     sb_puts(b, "\" data-rows=\""); sb_puts(b, rows);
     sb_puts(b, "\" data-max=\""); sb_u64(b, (uint64_t)max); sb_puts(b, "\"></p>\n");
 }
@@ -445,21 +441,76 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
              : SETTINGS_CONSOLES;
     }
     page_top(&b, pages[own].title, "",
+             page == SETTINGS_DIAG ? PAGE_TAB_DIAG : page == SETTINGS_WEBTV ? PAGE_TAB_WEBTV :
              page == SETTINGS_CONSOLES ? PAGE_TAB_CONSOLES : page == SETTINGS_SERVICES ? PAGE_TAB_SERVICES
              : page == SETTINGS_DIALOUT ? PAGE_TAB_FXO : page == SETTINGS_RADIUS ? PAGE_TAB_RADIUS : page ? page : -1, NULL);
+    if (page) {
+        static const char *const titles[SETTINGS_PAGES] = {
+            "Settings", "Line Settings", "Modem Settings", "PPP Users", "Network", "System", "", "",
+            "Consoles", "", "Numbers", "Modem (FXO)", "RADIUS", "Diagnostics", "WebTV"
+        };
+        sb_puts(&b, "<div class=head><h1>"); sb_puts(&b, titles[page]); sb_puts(&b, "</h1>");
+        if (page == SETTINGS_USERS) sb_puts(&b, "<a href=/radius>RADIUS settings</a>");
+        if (page == SETTINGS_WEBTV) sb_puts(&b, "<a href=/line>Line settings</a>");
+        if (page == SETTINGS_SYSTEM) sb_puts(&b, "<a href=/firmware>Firmware</a>");
+    }
+    if (two_ports && (page == SETTINGS_LINE || page == SETTINGS_MODEM || page == SETTINGS_CONSOLES)) {
+        const char *base = pages[page].path;
+        sb_puts(&b, "<div class=tabs>");
+        if (port2) { sb_puts(&b, "<a href=\""); sb_puts(&b, base); sb_puts(&b, "\">Line 1</a> <a class=sel aria-current=page>Line 2</a>"); }
+        else { sb_puts(&b, "<a class=sel aria-current=page>Line 1</a> <a href=\""); sb_puts(&b, base); sb_puts(&b, "2\">Line 2</a>"); }
+        sb_puts(&b, "</div>");
+    }
+    if (page) {
+        const char *help = "";
+        sb_puts(&b, "</div>");
+        switch (page) {
+        case SETTINGS_DIAG:
+            help = "<p><b>When uploads happen</b><br>After you enable and save, future failed calls are sent when the lines are idle. Past calls are not sent automatically.</p>"
+                   "<p><b>What stays private</b><br>Logs exclude dialed numbers, credentials and other calls. Recording skips normal data traffic.</p>"
+                   "<p><b>Access and retention</b><br>Authorized capture reviewers and ISP administrators can access reports for 30 days.</p>"
+                   "<p><b>Turn off reporting</b><br>Uncheck the box and save to cancel pending automatic reports.</p><a href=/calls>View call log</a>";
+            break;
+        case SETTINGS_WEBTV:
+            help = "<p><b>Set up WebTV</b><br>Choose a server here and save. Open Phone Lines, select the port connected to the box and choose WebTV under Service.</p>"
+                   "<p><b>Dialing and login</b><br>A WebTV line accepts any number and login. PPP encryption is off.</p>"
+                   "<p><b>Using your own server</b><br>Select Other to enter its IPv4 address.</p>"
+                   "<p><b>Modem compatibility</b><br>V.FC settings are under Modem Settings, separate from the WebTV server.</p><a href=/modem#advanced>Advanced modem settings</a>";
+            break;
+        case SETTINGS_USERS:
+            help = "<p><b>Local users</b><br>Up to 16 PPP accounts share this list. These are separate from the administrator login.</p>"
+                   "<p><b>Passwords</b><br>Leave a password blank to keep it. New or renamed accounts need a password.</p>"
+                   "<p><b>Remove a user</b><br>Choose Remove and save. Cancel restores the saved list.</p>"
+                   "<p><b>WebTV</b><br>WebTV accepts any login and bypasses RADIUS.</p><a href=/webtv>WebTV settings</a>";
+            break;
+        case SETTINGS_MODEM:
+            help = "<p data-pane=basic><b>Modem</b><br>Choose only the protocols you want to offer. V.92 requires V.90. V.32terbo requires V.32bis.</p>"
+                   "<p data-pane=repair><b>Line repair</b><br>Enable only the repairs needed for this line. Check decisions in the System Log.</p>"
+                   "<p data-pane=advanced><b>Advanced</b><br>WebTV adaptations change the V.FC answer timing only when V.FC is selected under Basic.</p>";
+            break;
+        case SETTINGS_LINE: help = "<p><b>Telephone line</b><br>Set the number a caller dials, the service to answer with and how long to ring.</p>"; break;
+        case SETTINGS_RADIUS: help = "<p><b>RADIUS server</b><br>The server checks remote accounts before the local list.</p>"; break;
+        case SETTINGS_NETWORK: help = "<p><b>Ethernet</b><br>Use DHCP for automatic addressing. A new address can change how you reach this page.</p>"; break;
+        case SETTINGS_SERVICES: help = "<p><b>Numbers to services</b><br>Assign a dialed number to each service.</p><p><a href=/webtv>WebTV settings</a></p>"; break;
+        case SETTINGS_SYSTEM: help = "<p><b>General</b><br>System settings apply to all telephone lines. Firmware and System share one update schedule.</p>"; break;
+        case SETTINGS_CONSOLES: help = "<p><b>Consoles</b><br>Select the game console and configure its online service.</p>"; break;
+        default: help = "<p>Connect a computer on your network to the dial-out modem.</p>"; break;
+        }
+        page_help(&b, help);
+        if (page == SETTINGS_LINE || page == SETTINGS_MODEM) {
+            sb_puts(&b, port2 ? "<p><b>Line 2" : "<p><b>Line 1");
+            sb_puts(&b, "</b><br>The next call uses your changes. PPP compression applies to all lines.</p>");
+        }
+        if (page != SETTINGS_WEBTV && page != SETTINGS_DIAG && page != SETTINGS_USERS)
+            sb_puts(&b, "<p><a href=/>Check line status</a></p>");
+        sb_puts(&b, PAGE_HELP_END);
+    }
     if (error) {
         sb_puts(&b, "<p><b>Not saved:</b> ");
         sb_html(&b, error, SETTINGS_MSG_MAX, 0);
         sb_puts(&b, "</p>\n");
     } else if (saved) {
         sb_puts(&b, "<p><b>Settings saved.</b></p>\n");
-    }
-    if (two_ports && (page == SETTINGS_LINE || page == SETTINGS_MODEM || page == SETTINGS_CONSOLES)) {
-        const char *base = pages[page].path;
-        sb_puts(&b, "<p class=\"sw\">");
-        if (port2) { sb_puts(&b, "<a href=\""); sb_puts(&b, base); sb_puts(&b, "\">Port 1</a> <b>Port 2</b>"); }
-        else { sb_puts(&b, "<b>Port 1</b> <a href=\""); sb_puts(&b, base); sb_puts(&b, "2\">Port 2</a>"); }
-        sb_puts(&b, "</p>\n");
     }
     sb_puts(&b, "<form method=\"post\" action=\""); sb_puts(&b, pages[own].path); sb_puts(&b, "\">\n");
     /* Enter in a field presses the form's first button: a Save first, out of
@@ -472,6 +523,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     }
 
     if (ON(SETTINGS_LINE)) {
+    if (page) sb_puts(&b, "<div data-pane=telephone>");
     sb_puts(&b, "<section><h2>Telephone line</h2>\n<table>\n");
     row_open(&b, "Phone number");
     in_open(&b, "text", fields[F_NUMBER].name, -1, 22, CFG_NUMBER_MAX);
@@ -480,24 +532,20 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     in_select(&b, "Service", F_SERVICE, c->service, n_service, t_service, CFG_SERVICE_COUNT);
     in_select(&b, "Tones", F_TONES, c->line_tones, n_tones, t_tones, 2);
     in_int(&b, "Rings before answer", F_RINGS, c->rings, "1 to 10");
+    if (page) {
+        sb_puts(&b, "</table></section><div class=report id=serviceNote><b>WebTV / MSN TV</b>Any number and login are accepted. PPP encryption is off.<br>Server: ");
+        sb_puts(&b, cfg_webtv_name(c->webtv_server));
+        sb_puts(&b, " &middot; <a href=/webtv>WebTV settings</a></div></div><section data-pane=limits><h2>Call limits</h2><table>");
+    }
     in_int(&b, "Busy signal", F_BUSY, c->busy_chance, "percent of calls, 0 to 100");
     in_int(&b, "Line drop", F_DROP, c->drop_mean_min,
            "mean minutes until the line drops at random, 0 = never");
     in_int(&b, "Session limit", F_SESSION, c->session_limit_min, "minutes, 0 = none");
     in_int(&b, "Idle timeout", F_IDLE, c->idle_timeout_min, "minutes without traffic, 0 = none");
-    sb_puts(&b, "</table>\n<p>Service says what a caller on this port gets. Archive: every web"
-                " (HTTP) and FTP address the caller opens is fetched from Protoweb, the archive of"
-                " the web as it was, with no proxy to set on the caller's computer; mail, chat and"
-                " secure sites do not work. Dreamcast: set the console to dial this port's number"
-                " with a user name and password of the Users page; PPP compression, PPP encryption and V.92 are off"
-                " for this port and the console is given the name servers of the game revival"
-                " projects, whatever the other pages say. Its further switches are on the Consoles page (under Services). Saturn: two consoles that telephone each other, each on a box of its own; dial 0 to wait for the other player, #a*b*c*d# to call the one at that address. The last two have not been tried with a real"
-                " console. WebTV: for a WebTV or MSN TV box, whatever number it dials; any login, no encryption, and its"
-                " service goes to the WebTV server (Services page). A change takes effect when the lines are free.</p></section>\n");
-
+    sb_puts(&b, "</table></section>\n");
     }
     if (ON(SETTINGS_CONSOLES)) {
-    sb_puts(&b, "<section><h2>Dreamcast</h2>\n<table>\n");
+    sb_puts(&b, "<section data-pane=dreamcast><h2>Dreamcast</h2>\n<table>\n");
     in_select(&b, "Dreamcast Now", F_DCNOW, c->dc_now, n_v92, t_dcnow, 2);
     in_select(&b, "Console on the network", F_DCLAN, c->dc_lan, n_v92, t_dclan, 2);
     in_select(&b, "Game ports from the router", F_DCUPNP, c->dc_upnp, n_v92, t_dcupnp, 2);
@@ -518,7 +566,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " change takes effect when the lines are free.</p></section>\n");
     }
     if (ON(SETTINGS_CONSOLES)) {
-    sb_puts(&b, "<section><h2>Saturn</h2>\n<table>\n");
+    sb_puts(&b, "<section data-pane=saturn><h2>Saturn</h2>\n<table>\n");
     in_select(&b, "Matchmaking", F_SATMATCH, c->sat_match, n_v92, t_satmatch, 2);
     sb_puts(&b, "</table>\n<p>");
     if (page == SETTINGS_CONSOLES)
@@ -533,15 +581,17 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " sent but your game choice and public address are. A change takes effect at the next call.</p></section>\n");
     }
     if (ON(SETTINGS_MODEM)) {
+    if (page) sb_puts(&b, "<div data-pane=basic>");
     sb_puts(&b, has_fxo ? "<section><h2>Modem (FXS)</h2>\n<table>\n" : "<section><h2>Modem</h2>\n<table>\n");
     row_open(&b, "Modulations");
+    sb_puts(&b, "<div class=checkgrid>");
     sb_puts(&b, "<input type=\"hidden\" name=\""); sb_puts(&b, fields[F_MODS].name);
     sb_puts(&b, "\" value=\"1\">");
     {
         /* every modulation in one row, fastest first: the six of the
          * modulations list and the nine with switches of their own */
         static const signed char order[] = { -F_V92, 0, -F_X2, -F_K56, 1, -(F_OPT + CFG_OPT_VFC), -(F_OPT + CFG_OPT_TERBO), 2, 3, 4,
-                                             -F_BELL212A, -F_V23, 5, -F_BELL103, -F_HST };
+                                             -F_BELL212A, -F_BELL103, -F_V23, 5, -F_HST };
         static const char *const t_own[F_COUNT] = { [F_V92] = "V.92", [F_X2] = "x2", [F_K56] = "K56flex",
             [F_BELL212A] = "Bell 212A", [F_V23] = "V.23", [F_BELL103] = "Bell 103", [F_HST] = "HST",
             [F_OPT + CFG_OPT_VFC] = "V.FC", [F_OPT + CFG_OPT_TERBO] = "V.32terbo" };
@@ -552,86 +602,25 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
             else in_check(&b, -o, own_switch(c, -o), t_own[-o]);
         }
     }
-    row_close(&b, "V.92 rides on V.90, V.32terbo on V.32bis, Bell 212A on V.22; x2 and K56flex need V.34; K56flex, V.FC and V.32terbo are experimental; V.23 is untested against real modems");
-    in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s, 300 to 56000");
-    in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, 300 to 48000");
-    in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0, -30 to -6");
+    sb_puts(&b, "</div>");
+    row_close(&b, "");
+    in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s");
+    in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s");
+    in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0");
     in_select(&b, "V.8", F_V8, c->v8, n_v92, t_v8, 2);
     in_select(&b, "V.42", F_V42, c->v42, n_v92, t_v42, 2);
     in_select(&b, "MNP", F_MNP, c->mnp, n_v92, t_mnp, 2);
     in_select(&b, "Modem compression", F_V42BIS, c->v42bis, n_v92, t_v42bis, 2);
     in_select(&b, "PPP compression", F_COMPRESSION, c->compression, n_comp, t_comp, 2);
-    sb_puts(&b, "</table>\n<p>With V.92 on, PCM upstream is used when the caller's modem asks for it (for"
-                " example AT+PIG=0 on Conexant modems); set Max upstream above 33600 to let"
-                " it go faster. A caller that does not ask gets V.90. PPP compression (for both ports) works on"
-                " top of the modem's own: web pages and text arrive about three times as fast"
-                " as the line rate. PPP encryption needs no setting: a caller that asks for it (Windows with"
-                " \"require data encryption\", for one) gets MPPE; any other is served in the clear. Either login"
-                " offers MS-CHAP, which encryption needs (MS-CHAPv2; v1 to Windows 98, which needs it), and a"
-                " caller that cannot do it gets CHAP or PAP as before. Bell 103 and Bell 212A answer the"
-                " old US modems. V.FC, V.32terbo, V.23 and HST are off unless turned on; V.FC and V.32terbo are"
-                " experimental, and V.23 is untested against real modems (a caller without V.8"
-                " reaches V.23 only after the V.22 and V.21 waits, some 28 seconds, unless both are off)."
-                " With V.FC on, every caller hears V.FC's signal under the answer tone, 11 dB down; a"
-                " Courier that hears it starts V.FC (14400 to 28800). V.32terbo adds 16800 and 19200 to V.32bis."
-                " With V.42 off, every call is characters as they come, with no error control or modem"
-                " compression.</p></section>\n");
-
-    /* the further switches: on the Modem page itself (not the all-in-one
-     * page of scripts, whose post leaves them as they are) */
+    sb_puts(&b, "</table></section>\n");
     if (page == SETTINGS_MODEM) {
-    opt_section(&b, c, "Line repair", opt_repair, (int)(sizeof opt_repair / sizeof opt_repair[0]),
-                "<p>Between the box and the far modem the call crosses a network that may drop or repeat"
-                " a sample now and then (a jitter buffer's slip); the slip switches mend such a step"
-                " where it happens instead of losing the rate. Echo search is on unless turned off; the"
-                " rest are off unless turned on. Downstream slips and Click recovery act only when the"
-                " port calls (the bench's v90d -o); a port that answers ignores them. Each thing the modem"
-                " decides about the line is a \"decision\" line in the System Log.</p></section>\n");
-    opt_section(&b, c, "V.92, V.34, x2 and K56flex", opt_56k, (int)(sizeof opt_56k / sizeof opt_56k[0]),
-                "<p>Quick Connect and 3429 baud are on unless turned off, for a caller or a line that"
-                " misbehaves with them. The old upload limit keeps V.92's upload design at 42666 as"
-                " before; off, a caller whose modem allows only faster upload rates is tried at them before"
-                " the box gives V.92's upload up (a retrain to V.90, logged as v92_no_rate either way). The x2 and K56flex switches act only on a port that offers x2 or"
-                " K56flex; A-law, K56flex version 1 and its real training are experimental. K56flex"
-                " version 1 and version 2 only cannot both be on.</p></section>\n");
-    opt_section(&b, c, "HST and V.23", opt_hst, (int)(sizeof opt_hst / sizeof opt_hst[0]),
-                "<p>These act only on a port that offers HST or V.23. HST is sent 6 dB under the"
-                " transmit level and forward at 9600 at most unless turned up here: a USR Courier on the"
-                " bench lost fewer frames that way (up to 14400 is experimental). V.23 has no way to"
-                " agree its direction: both ends must be set the same. A V.23 terminal that calls without"
-                " V.8 waits some 33 s for its connection, through every other start-up; trying it early"
-                " connects it at about 14 s, and with V.21 on a V.21 caller loses only 3 s (one that answers"
-                " our 1300 Hz with its 980 Hz, none). Half duplex, the caller's direction, and Bell 103"
-                " without V.21 keep V.23 last.</p></section>\n");
-    opt_section(&b, c, "V.FC", opt_vfc, (int)(sizeof opt_vfc / sizeof opt_vfc[0]),
-                "<p>This acts only on a port with V.FC on, when it answers. On by default. Our answer to"
-                " every caller's 800 Hz is timed to its phase reversal, to the sample, as a Courier answers"
-                " (a USR Courier calling in connected at 28800 on the library's bench, 14400 before). A"
-                " WebTV box's V.FC start-up stalled against a Courier's (it trains after us and sends its E"
-                " late): a caller that identifies as a WebTV gets our training 1's switch moved, and any"
-                " caller that trains after us (a WebTV, D-Modem) gets longer waits for its training and its"
-                " E, a lock on its training that failed dropped and its training listened for again. A"
-                " Courier, which trains over our zeros and locks, keeps a Courier's waits. Off: every"
-                " caller gets the start-up of before, the old answer timing included. Each V.FC call's log has its"
-                " start-up as our receiver saw it, with the caller's message records.</p></section>\n");
-    opt_section(&b, c, "Start-up recording for diagnosis", opt_rec, (int)(sizeof opt_rec / sizeof opt_rec[0]),
-                "<p>On by default. Each call this port answers is recorded from our answer onwards, both ways"
-                " (the line's sound as the modem heard it and what it sent back), until the start-up is"
-                " over: to the moment error control comes up (with the short V.42 detection exchange after"
-                " the connect) or, for a call without error control, to the connect itself; 40 seconds at"
-                " most. Nothing dialed before the answer and nothing of the call's data (what the caller"
-                " sends and receives, its login) is ever recorded; a start-up that fails is kept up to the"
-                " 40 seconds. If the modem retrains later, the box also keeps up to 15 seconds of the"
-                " latest retrain, from detection until data resumes or the call ends. It skips the gap."
-                " With it go the device ID and call details from the call log and the modem,"
-                " without user names, passwords or phone numbers. The recording is kept in memory only,"
-                " never written to the box's flash. The next recording replaces it. Click"
-                " Send recording in a failed call log to send it over HTTPS to the upload address");
-    sb_puts(&b, c->diag_url[0] ? " (" : " (Netstalgia if provisioned");
-    if (c->diag_url[0]) { sb_html(&b, c->diag_url, sizeof c->diag_url, 0); sb_puts(&b, ")"); }
-    else sb_puts(&b, ")");
-    sb_puts(&b, ", for the people who make the modem software to replay. The Status page says when it"
-                " is on and how the last upload went.</p></section>\n");
+        sb_puts(&b, "</div><div data-pane=repair>");
+        opt_section(&b, c, "Line repair", opt_repair, sizeof opt_repair / sizeof opt_repair[0], "</section>");
+        sb_puts(&b, "</div><div data-pane=advanced>");
+        opt_section(&b, c, "Advanced", opt_56k, sizeof opt_56k / sizeof opt_56k[0], "</section>");
+        opt_section(&b, c, "HST and V.23", opt_hst, sizeof opt_hst / sizeof opt_hst[0], "</section>");
+        opt_section(&b, c, "WebTV adaptations", opt_vfc, 1, "</section>");
+        sb_puts(&b, "</div>");
     }
     }
     if (page == SETTINGS_DIALOUT && has_fxo) {
@@ -645,10 +634,16 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " as any Hayes modem: AT+MS=V90 to offer V.90 (V.34 and below unless asked).</p></section>\n");
     }
     if (ON(SETTINGS_USERS)) {
-    sb_puts(&b, "<section><h2>PPP login</h2>\n<table>\n");
+    sb_puts(&b, "<section class=wide><h2>PPP Login</h2>\n<table>\n");
     in_select(&b, "Authentication", F_AUTH, c->auth, n_auth, t_auth, 3);
-    sb_puts(&b, "</table>\n<div class=\"x\"><table>\n"
-                "<thead><tr><th>#</th><th>User name</th><th>Password</th></tr></thead>\n<tbody id=\"urows\">\n");
+    row_open(&b, "RADIUS");
+    if (c->radius_on) { sb_puts(&b, "Enabled &middot; "); sb_ip(&b, c->radius_addr); }
+    else sb_puts(&b, "Disabled");
+    row_close(&b, "");
+    sb_puts(&b, "</table></section><section><h2>Local Accounts<span class=state id=count>");
+    sb_u64(&b, (unsigned)c->n_users);
+    sb_puts(&b, " of 16</span></h2><div class=\"x\"><table class=accounts>\n"
+                "<thead><tr><th>#</th><th>User name</th><th>Password</th><th>Action</th></tr></thead>\n<tbody id=\"urows\">\n");
     n = c->n_users < 0 ? 0 : c->n_users > CFG_MAX_USERS ? CFG_MAX_USERS : c->n_users;
     /* the users there are, and an empty row when there is none yet or Add
      * asked for one */
@@ -658,21 +653,8 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     }
     sb_puts(&b, "</tbody></table></div>\n");
     if (n < CFG_MAX_USERS) add_button(&b, "utpl", "urows", CFG_MAX_USERS);
-    sb_puts(&b, "<p>");
-    if (n >= CFG_MAX_USERS) sb_puts(&b, "There are 16 users, as many as the box takes. ");
-    else sb_puts(&b, "Add gives the table an empty row for a new user; Save keeps what you fill in. ");
-    sb_puts(&b, "To remove one, empty its name and save. Passwords are not shown: leave the"
-                " field empty to keep the one a user has, type a new one to change it.</p>\n");
-    /* the RADIUS server, which is asked before this list */
-    sb_puts(&b, "<p>RADIUS: ");
-    if (c->radius_on) {
-        sb_puts(&b, "on, server "); sb_ip(&b, c->radius_addr);
-        sb_puts(&b, ". Each login is put to it first; this list decides when it rejects one or does not answer.");
-    } else {
-        sb_puts(&b, "off. Only this list decides.");
-    }
-    sb_puts(&b, " <a href=\"/radius\">RADIUS settings</a></p></section>\n");
-
+    else sb_puts(&b, "<p class=bottom><input type=submit class=secondary name=add value=\"Add User\" disabled data-tpl=utpl data-rows=urows data-max=16></p>");
+    sb_puts(&b, "<noscript>To remove a user, empty its name and save.</noscript></section>\n");
     }
     if (page == SETTINGS_RADIUS) {
     sb_puts(&b, "<section><h2>RADIUS</h2>\n<table>\n");
@@ -728,11 +710,14 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
 
     }
     if (ON(SETTINGS_SYSTEM)) {
-    sb_puts(&b, "<section><h2>Software updates</h2>\n<table>\n");
-    in_select(&b, "Check for updates", F_UPDATE_CHECK, c->update_check, n_v92, t_update, 2);
-    sb_puts(&b, "</table>\n<p>When on, the box asks GitHub once a day whether a newer v90d"
-                " release exists and, if there is, offers it on the Firmware page. Nothing is"
-                " installed without your click. Off: the box never contacts GitHub.</p></section>\n");
+    if (page) {
+        sb_puts(&b, "<div data-pane=general>");
+        page_updates(&b, c->update_check, 0);
+    } else {
+        sb_puts(&b, "<section><h2>Software updates</h2><table>");
+        in_select(&b, "Check for updates", F_UPDATE_CHECK, c->update_check, n_v92, n_v92, 2);
+        sb_puts(&b, "</table></section>");
+    }
     sb_puts(&b, "<section><h2>Login</h2>\n<table>\n");
     row_open(&b, "Admin password");
     in_password(&b, fields[F_ADMINPW].name, -1);
@@ -747,10 +732,28 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "");
     sb_puts(&b, "</table></section>\n");
     }
-    /* where start-up recordings go: on the System page itself (the
-     * all-in-one page of scripts leaves them as they are) */
-    if (page == SETTINGS_SYSTEM) {
-    sb_puts(&b, "<section><h2>Diagnostics upload</h2>\n<table>\n");
+    if (page == SETTINGS_DIAG) {
+    static const char *const rec_labels[] = { "Off", "On" };
+    sb_puts(&b, "<section class=wide><h2>Failed Call Reports<span class=state>");
+    sb_puts(&b, c->diag_auto ? "On" : "Off");
+    sb_puts(&b, "</span></h2><div class=help>Netstalgia support can use these reports to investigate connection failures. Successful calls are never sent.</div><table>"
+                "<tr><th>Destination</th><td>Netstalgia &middot; HTTPS</td></tr>"
+                "<tr><th>Recording</th><td>Up to 40 seconds of start-up and up to 15 seconds of the latest detected retrain.</td></tr>"
+                "<tr><th>Call log</th><td>The failed call&rsquo;s negotiation timeline and modem error.</td></tr>"
+                "<tr><th>System logs</th><td>Redacted device events around the failure.</td></tr>"
+                "<tr><th>Device details</th><td>Device ID, firmware version, line and call time.</td></tr></table>"
+                "<div class=permission><input type=\"hidden\" name=\"diag_form\" value=\"1\">");
+    in_check(&b, F_AUTO, c->diag_auto, two_ports ? "Automatically send a diagnostic report to Netstalgia after each failed call on either line."
+                                              : "Automatically send a diagnostic report to Netstalgia after each failed call.");
+    sb_puts(&b, "</div><div class=report id=summary aria-live=polite>");
+    sb_puts(&b, c->diag_auto ? "Enabled for future failed calls." : "Automatic reporting is off.");
+    sb_puts(&b, "</div></section><div class=actions><input class=action type=submit value=\"Save Settings\">"
+                "<input class=secondary type=reset value=Cancel></div><details><summary>Local recording and manual uploads</summary>"
+                "<section><h2>Start-up recording</h2><table>");
+    in_select(&b, "Line 1", F_OPT + CFG_OPT_STARTUP_REC, CFG_ON(c, CFG_OPT_STARTUP_REC), n_v92, rec_labels, 2);
+    if (two_ports) in_select(&b, "Line 2", F_REC2, CFG_ON(&c->port2, CFG_OPT_STARTUP_REC), n_v92, rec_labels, 2);
+    sb_puts(&b, "</table><p>Only recorded failures can be reported. The next recording replaces the previous one in memory.</p>"
+                "</section><section><h2>Manual uploads</h2><table>");
     row_open(&b, "Upload address");
     in_open(&b, "text", fields[F_DIAGURL].name, -1, 50, CFG_DIAG_URL_MAX);
     sb_puts(&b, " placeholder=\"https://example.net/debug/capture\" value=\"");
@@ -770,18 +773,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_open(&b, "Remove");
     in_check(&b, F_DIAGTOKCLR, 0, "remove the token");
     row_close(&b, "");
-    sb_puts(&b, "</table>\n<p>These settings apply when Start-up recording for"
-                " diagnosis (Modem page) is on. After you click Send recording, with every line free, the box"
-                " sends the recording and its details to this address in one POST, with the token in the"
-                " header named above, and tries three times at most before it gives the recording up."
-                " Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"
-                " (Let's Encrypt's roots) and is for the address's own name: a server put in its way gets"
-                " nothing. The certificate's dates need the time of day, so after a start the box waits"
-                " for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with"
-                " the firmware's build time for the date (a certificate that expired before the build, a"
-                " wrong root or a wrong name are still refused) and says so. The token is the"
-                " one whoever runs the address gave"
-                " this box; it is kept with the settings and not shown again.</p></section>\n");
+    sb_puts(&b, "</table><p>Custom destinations apply only to Send once in the Call Log.</p></section></details>");
     }
     if (page == SETTINGS_SERVICES) {
     sb_puts(&b, "<section><h2>Numbers to services</h2>\n<div class=\"x\"><table>\n"
@@ -795,13 +787,6 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     sb_puts(&b, "<table>\n");
     in_select(&b, "Netstalgia's numbers", F_SVCNET, c->svc_netstalgia, n_v92, t_svcnet, 2);
     in_select(&b, "Terminal menu", F_SVCMENU, c->svc_menu, n_v92, t_svcmenu, 2);
-    {   /* the servers' names as the log has them (cfg_webtv_name) */
-        const char *t[CFG_WTV_COUNT]; int i;
-        for (i = 0; i < CFG_WTV_COUNT - 1; i++) t[i] = cfg_webtv_name(i);
-        t[CFG_WTV_OTHER] = "Other: the address below";
-        in_select(&b, "WebTV server", F_WTV, c->webtv_server, n_wtv, t, CFG_WTV_COUNT);
-    }
-    in_addr(&b, "Its address", F_WTVADDR, c->webtv_server == CFG_WTV_OTHER ? c->webtv_addr : 0, "");
     sb_puts(&b, "</table>\n<p>A caller who dials one of these numbers, on either port and whatever its"
                 " service, is connected straight to the host: no PPP, the call carries what the modems"
                 " send. Raw passes the octets both ways as they are, for a game or program with a protocol"
@@ -817,16 +802,31 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " Dial-Up Networking callers are not affected: their first PPP frame takes them straight to"
                 " PPP. A PPP program that waits for the box to speak first needs it off.</p></section>\n");
     }
-    /* Save, inside the last card of the form */
-    {
-        static const char end[] = "</section>\n";
-        size_t k = sizeof end - 1;
-        /* the card's close, or (the page cut off) as much of it as was written */
-        if (b.ovf) { while (k && !(b.len >= k && memcmp(b.p + b.len - k, end, k) == 0)) k--; }
-        else if (!(b.len >= k && memcmp(b.p + b.len - k, end, k) == 0)) k = 0;
-        b.len -= k;
-        sb_puts(&b, "<p class=\"act\"><input type=\"submit\" value=\"Save\"></p></section>\n</form>\n");
+    if (page == SETTINGS_WEBTV) {
+    sb_puts(&b, "<section class=wide><h2>WebTV / MSN TV</h2><table>");
+    {   /* the servers' names as the log has them (cfg_webtv_name) */
+        const char *t[CFG_WTV_COUNT]; int i;
+        for (i = 0; i < CFG_WTV_COUNT - 1; i++) t[i] = cfg_webtv_name(i);
+        t[CFG_WTV_OTHER] = "Other: the address below";
+        in_select(&b, "WebTV server", F_WTV, c->webtv_server, n_wtv, t, CFG_WTV_COUNT);
     }
+    in_addr(&b, "Its address", F_WTVADDR, c->webtv_server == CFG_WTV_OTHER ? c->webtv_addr : 0, "");
+    sb_puts(&b, "</table><div class=report>This server applies to all lines using the WebTV service.</div></section>"
+                "<section><h2>Service by Line</h2><table class=list><tr><th>Port</th><th>Current service</th><th>Settings</th></tr>");
+    for (i = 0; i <= two_ports; i++) {
+        int svc = i ? c->port2.service : c->service;
+        static const char *const names[] = { "Internet", "Archive", "Dreamcast", "Saturn", "WebTV" };
+        sb_puts(&b, i ? "<tr><td>Line 2</td><td>" : "<tr><td>Line 1</td><td>");
+        sb_puts(&b, (unsigned)svc < CFG_SERVICE_COUNT ? names[svc] : "-");
+        sb_puts(&b, i ? "</td><td><a href=/line2>Edit line 2</a></td></tr>" : "</td><td><a href=/line>Edit line 1</a></td></tr>");
+    }
+    sb_puts(&b, "</table></section>");
+    }
+    if (page != SETTINGS_DIAG)
+        sb_puts(&b, "<div class=actions><input type=\"submit\" class=action value=\"Save Settings\">"
+                    "<input type=reset class=secondary value=Cancel></div>");
+    if (page == SETTINGS_SYSTEM) sb_puts(&b, "</div>");
+    sb_puts(&b, "</form>\n");
     /* the new rows the Add button copies (outside the form: never posted) */
     if (ON(SETTINGS_USERS)) {
         sb_puts(&b, "<template id=\"utpl\">"); user_row(&b, ROW_TEMPLATE, "", 0, 0); sb_puts(&b, "</template>\n");
@@ -837,7 +837,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     if (page == SETTINGS_CONSOLES) {
         /* one profile for the box, whichever port's page this is; posted as
          * it is (text/plain), since it is longer than a form field may be */
-        sb_puts(&b, "<section><h2>VPN profile for the IWANGO games</h2>\n"
+        sb_puts(&b, "<section data-pane=dreamcast><h2>VPN profile for the IWANGO games</h2>\n"
                     "<form method=\"post\" action=\"/dreamcast/vpn\" enctype=\"text/plain\">\n<p>");
         if (vpn_stored) { sb_puts(&b, "A profile is stored (server "); sb_html(&b, vpn_remote, sizeof vpn_remote, 0); sb_puts(&b, ")."); }
         else sb_puts(&b, "No profile is stored.");
@@ -853,10 +853,13 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         sb_puts(&b, "</section>\n");
     }
     if (page == SETTINGS_SERVICES) {
+        sb_puts(&b, "<div class=report>WebTV server: ");
+        sb_puts(&b, cfg_webtv_name(c->webtv_server));
+        sb_puts(&b, " &middot; <a href=/webtv>WebTV settings</a></div>");
 #define SVC_NOTE "<p>The list is Netstalgia's, signed by it; the box fetches it once a day while the switch" \
                  " above is on. Your own numbers come first when a number is on both.</p></section>\n"
         /* room kept for what follows the rows */
-        static const char tail[] = "</table></div>\n<p>... and 00000 more.</p>" SVC_NOTE PAGE_END;
+        static const char tail[] = "</table></div>\n<p>... and 00000 more.</p>" SVC_NOTE PAGE_RAIL_END PAGE_END;
         sb_puts(&b, "<section><h2>Netstalgia's numbers</h2>\n");
         if (!c->svc_netstalgia) sb_puts(&b, "<p>Off: the box does not answer these.</p>\n");
         if (svc_rows && b.cap > b.len + sizeof tail + 128) {
@@ -871,11 +874,12 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
 #undef SVC_NOTE
     }
     if (ON(SETTINGS_SYSTEM))
-        sb_puts(&b, "<form method=\"post\" action=\"/restart\">\n"
+        sb_puts(&b, "<div data-pane=maintenance><form method=\"post\" action=\"/restart\">\n"
                     "<section><h2>Restart</h2>\n<p>Restarts the box. A call in progress is cut off;"
                     " the box is back in about 20 seconds.</p>\n"
                     "<p><input type=\"submit\" value=\"Restart\"></p></section>\n"
-                    "</form>\n");
+                    "</form></div>\n");
+    if (page) sb_puts(&b, PAGE_RAIL_END);
     sb_puts(&b, PAGE_END);
 #undef ON
     return sb_end(&b);
@@ -1129,6 +1133,14 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
         return;
     }
     switch (fi) {
+    case F_REC2: {
+        int on = CFG_ON(&c->port2, CFG_OPT_STARTUP_REC);
+        if (!two_ports || f->port2) { f->bad = 1; break; }
+        set_enum(f, fi, &on, v, n_v92, 2, "on, off");
+        if (on) c->port2.opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
+        else c->port2.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
+        break;
+    }
     case F_NUMBER:
         if (len > CFG_NUMBER_MAX) {
             fail(f, "[%s] number: longer than %d characters", sec_of(f, fi), CFG_NUMBER_MAX);
@@ -1437,6 +1449,8 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
     else if (f.admin_pw[0])
         memcpy(out->admin_password, f.admin_pw, sizeof f.admin_pw);
 
+    if (f.sw[F_DIAGFORM] == 1) out->diag_auto = f.sw[F_AUTO] == 1;
+    if (f.sw[F_DAILYFORM] == 1) out->update_check = f.sw[F_DAILY] == 1;
     if (f.rad_secret[0]) memcpy(out->radius_secret, f.rad_secret, sizeof f.rad_secret);
     if (f.sw[F_DIAGTOKCLR] == 1 && f.diag_token[0])
         fail(&f, "[diag] upload_token: a new token and diag_token_clear together");
@@ -1497,7 +1511,7 @@ int login_render_html(int failed, char *buf, size_t cap)
         " autocomplete=\"current-password\"></td></tr>\n"
         "</table>\n"
         "<p class=\"act\"><input type=\"submit\" value=\"Log In\"></p></section>\n"
-        "</form></div>\n" PAGE_END);
+        "</form></div>\n" PAGE_ALONE_END);
     return sb_end(&b);
 }
 

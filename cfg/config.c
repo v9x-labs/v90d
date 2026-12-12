@@ -27,7 +27,7 @@ enum {
     K_SVC_NETSTALGIA, K_SVC_MENU, K_SVC, K_SVC_WTV,
     K_DO_RAW, K_DO_RFC2217,         /* [dialout] */
     K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA,   /* [radius] */
-    K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN,     /* [diag] */
+    K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN, K_DIAG_AUTO,     /* [diag] */
     /* port 2: the keys of [modem] and [line] again, in the same order */
     K2_MODS, K2_MAXDOWN, K2_MAXUP, K2_TXLEVEL, K2_V42, K2_V42BIS, K2_V92, K2_X2, K2_K56, K2_BELL103, K2_BELL212A, K2_V23, K2_MNP, K2_HST, K2_V8,
     K2_OPT, K2_OPT_LAST = K2_OPT + CFG_OPT_COUNT - 1,
@@ -65,7 +65,7 @@ static const keydef_t keydefs[K_COUNT] = {
     { S_DIALOUT, "raw_port" }, { S_DIALOUT, "rfc2217_port" },
     { S_RADIUS, "enabled" }, { S_RADIUS, "server" }, { S_RADIUS, "port" }, { S_RADIUS, "secret" },
     { S_RADIUS, "timeout" }, { S_RADIUS, "tries" }, { S_RADIUS, "require_message_authenticator" },
-    { S_DIAG, "upload_url" }, { S_DIAG, "token_header" }, { S_DIAG, "upload_token" },
+    { S_DIAG, "upload_url" }, { S_DIAG, "token_header" }, { S_DIAG, "upload_token" }, { S_DIAG, "automatic" },
     { S_MODEM2, "modulations" }, { S_MODEM2, "max_downstream" }, { S_MODEM2, "max_upstream" },
     { S_MODEM2, "tx_level" }, { S_MODEM2, "v42" }, { S_MODEM2, "v42bis" }, { S_MODEM2, "v92" }, { S_MODEM2, "x2" }, { S_MODEM2, "k56" },
     { S_MODEM2, "bell103" }, { S_MODEM2, "bell212a" }, { S_MODEM2, "v23" }, { S_MODEM2, "mnp" }, { S_MODEM2, "hst" }, { S_MODEM2, "v8" },
@@ -653,6 +653,9 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
     *k2 = -1;
 
     /* [diag]: https only, and words a request can carry as they are */
+    *k1 = K_DIAG_AUTO;
+    if (c->diag_auto != 0 && c->diag_auto != 1)
+        return kerr(msg, K_DIAG_AUTO, "expected on or off");
     *k1 = K_DIAG_URL;
     if (!memchr(c->diag_url, '\0', sizeof c->diag_url))
         return kerr(msg, K_DIAG_URL, "longer than %d octets", CFG_DIAG_URL_MAX);
@@ -1107,6 +1110,7 @@ static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *
     case K_RAD_TIMEOUT: return set_int(&c->radius_timeout, mk, v, msg);
     case K_RAD_TRIES: return set_int(&c->radius_tries, mk, v, msg);
     case K_RAD_REQMA: return set_enum(&c->radius_require_ma, mk, v, n_onoff, 2, l_onoff, msg);
+    case K_DIAG_AUTO: return set_enum(&c->diag_auto, mk, v, n_onoff, 2, l_onoff, msg);
     case K_DIAG_URL:  return set_diag_word(c->diag_url, CFG_DIAG_URL_MAX, mk, "URL", v, msg);
     case K_DIAG_HDR:  return set_diag_word(c->diag_header, CFG_DIAG_HEADER_MAX, mk, "header name", v, msg);
     case K_DIAG_TOKEN: return set_password(c->diag_token, mk, "token", v, msg);
@@ -1467,6 +1471,7 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
     w_str(&s, K_RAD_REQMA, nm(n_onoff, 2, c->radius_require_ma));
 
     sb_puts(&s, "\n[diag]\n");
+    w_str(&s, K_DIAG_AUTO, nm(n_onoff, 2, c->diag_auto));
     w_key(&s, K_DIAG_URL);
     w_quoted(&s, c->diag_url, sizeof c->diag_url);
     sb_putc(&s, '\n');

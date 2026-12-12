@@ -44,6 +44,11 @@ static int scheme_of(const char *where, char *set, size_t cap)
 
 int firmware_render_html(const char *version, const char *where, const char *state, int can_write, char *buf, size_t cap)
 {
+    return firmware_render_settings(version, where, state, can_write, 0, buf, cap);
+}
+
+int firmware_render_settings(const char *version, const char *where, const char *state, int can_write, int daily, char *buf, size_t cap)
+{
     sbuf_t b;
     char v[160], set[8];
     int scheme;
@@ -54,7 +59,11 @@ int firmware_render_html(const char *version, const char *where, const char *sta
     sb_init(&b, buf, cap);
     page_top(&b, "firmware", "", PAGE_TAB_FIRMWARE, NULL);
 
-    sb_puts(&b, "<section><h2>This firmware</h2>\n<table>\n");
+    sb_puts(&b, "<div class=head><h1>Firmware</h1><a href=/system>System settings</a></div>");
+    page_rail(&b, "<p><b>Daily checks</b><br>Firmware and System share one setting. The device checks GitHub for stable releases. It skips prereleases.</p>"
+                  "<p><b>Installation</b><br>A new version appears here with release notes and a Download and install button. Updates wait for your approval.</p>"
+                  "<p><b>Before updating</b><br>Wait until all lines are idle. Keep the box powered during the update.</p>");
+    sb_puts(&b, "<section><h2>This Firmware</h2>\n<table>\n");
     row(&b, "Version", version ? version : V90D_VERSION);
     sb_puts(&b, "<tr><th>Started</th><td>");
     if (scheme == 3) {
@@ -72,7 +81,7 @@ int firmware_render_html(const char *version, const char *where, const char *sta
         char n[16];
         sb_puts(&b, "<tr><th>In the flash</th><td>"); sb_html(&b, v, sizeof v, 0);
         if (firmware_value(where, "image_octets", n, sizeof n)) { sb_puts(&b, ", "); sb_html(&b, n, sizeof n, 0); sb_puts(&b, " octets"); }
-        sb_puts(&b, "<small>What the next start will run.</small></td></tr>\n");
+        sb_puts(&b, "</td></tr>\n");
     } else if (scheme) {
         row(&b, "In the flash", "no system image that checks: the next start is the stock firmware");
     }
@@ -92,6 +101,7 @@ int firmware_render_html(const char *version, const char *where, const char *sta
     if (firmware_value(where, "board", v, sizeof v)) row(&b, "Board", v);
     sb_puts(&b, "</table></section>\n");
 
+    page_updates(&b, daily, 1);
     if (firmware_value(where, "update_avail", v, sizeof v) && v[0]) {
         sb_puts(&b, "<section><h2>Update available</h2>\n<p>Version ");
         sb_html(&b, v, sizeof v, 0);
@@ -119,7 +129,7 @@ int firmware_render_html(const char *version, const char *where, const char *sta
         sb_puts(&b, "</p></section>\n");
     }
 
-    sb_puts(&b, "<section><h2>Upload new firmware</h2>\n");
+    sb_puts(&b, "<section><h2>Upload New Firmware</h2>\n");
     if (can_write && scheme == 3) {
         sb_puts(&b, "<form method=\"post\" action=\"/firmware/upload\" enctype=\"multipart/form-data\">\n"
                     "<p>A whole OBi firmware file: a v90d image built from your OBi firmware file, or that OBi"
@@ -134,19 +144,8 @@ int firmware_render_html(const char *version, const char *where, const char *sta
                     "</form>\n");
     } else if (can_write && scheme) {
         sb_puts(&b, "<form method=\"post\" action=\"/firmware/upload\" enctype=\"multipart/form-data\">\n"
-                    "<p>The v90d firmware file (the same file that goes on the stock firmware's upgrade page), or a"
-                    " bare system image &mdash; a v90d image of a few megabytes, <strong>not</strong> a Grandstream"
-                    " firmware file. It is checked in full before anything is written: a file that is damaged, built"
-                    " for another box, or not a v90d image is refused and nothing changes. Not while a call is in"
-                    " progress.</p>\n"
-                    "<p>To go back to the stock Grandstream firmware, do not upload it here &mdash; use"
-                    " &ldquo;Back to the stock firmware&rdquo; below. (A file much larger than a v90d image, such as"
-                    " a full Grandstream image, is turned away before it finishes sending, which a browser may show"
-                    " as a reset rather than a message.)</p>\n"
-                    "<p>Writing takes a few minutes, then the box restarts by itself. Leave the power on: if it"
-                    " goes while the flash is being written, the box starts the stock firmware and the file has"
-                    " to be given to that again. The settings are kept.</p>\n"
-                    "<p><input type=\"file\" name=\"image\" required> <input type=\"submit\" value=\"Upload and write\"></p>\n"
+                    "<div class=report>Choose a v90d image built for this box. The device verifies it before writing.</div>"
+                    "<div class=bottom><input type=\"file\" name=\"image\" required> <input class=secondary type=\"submit\" value=\"Upload and write\"></div>"
                     "</form>\n");
     } else {
         sb_puts(&b, "<p>Not from here: this system has no place in the flash to write to.</p>\n");
@@ -158,13 +157,12 @@ int firmware_render_html(const char *version, const char *where, const char *sta
         sb_puts(&b, "<p>Upload your OBi firmware file (the one this v90d image was built from) above: it differs from"
                     " the flash in /obi only, and writing it brings the maker's application back.</p>\n");
     } else if (can_write && scheme) {
-        sb_puts(&b, "<p>The stock firmware is still in the box, untouched, and one change makes the box start it"
-                    " again. The next page says what that means and asks before it does it.</p>\n"
-                    "<p><a href=\"/firmware/stock\">Back to the stock firmware&hellip;</a></p>\n");
+        sb_puts(&b, "<div class=bottom>The original Grandstream firmware is in the box."
+                    "<a href=\"/firmware/stock\">Review recovery</a></div>");
     } else {
         sb_puts(&b, "<p>Not from here: restart the box, it starts what is in its flash.</p>\n");
     }
-    sb_puts(&b, "</section>\n" PAGE_END);
+    sb_puts(&b, "</section>\n" PAGE_RAIL_END PAGE_END);
     return sb_end(&b);
 }
 

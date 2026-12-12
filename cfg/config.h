@@ -257,10 +257,11 @@
  *
  *   [diag]
  *   Where the start-up recordings of a port with startup_recording = on go
- *   (srv/diagcap.h): sent only on request after a failure and every line
+ *   (srv/diagcap.h): sent manually or with consent after a failure when every line
  *   is on hook, as one multipart POST over https with the server's
  *   certificate checked (srv/diagsvc.h), tried a few times and then
  *   dropped. A firmware token is only used for Netstalgia.
+ *   automatic = off           on: report new failures to Netstalgia
  *   upload_url = ""           https://HOST[:PORT][/PATH], at most
  *                             CFG_DIAG_URL_MAX octets: HOST a name of
  *                             letters, digits, dots and hyphens, PATH
@@ -519,7 +520,8 @@ typedef struct {
     int        radius_tries;    /* times a request is sent, 1..5 */
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
     /* [diag] */
-    char       diag_url[CFG_DIAG_URL_MAX + 1];     /* where start-up recordings go, "" = nowhere */
+    int        diag_auto;       /* explicit consent for future failures at Netstalgia */
+    char       diag_url[CFG_DIAG_URL_MAX + 1];     /* manual destination, "" = Netstalgia */
     char       diag_header[CFG_DIAG_HEADER_MAX + 1];    /* the header the token goes in */
     char       diag_token[CFG_SECRET_MAX + 1];     /* the box's token for it, "" = none (nothing sent) */
     /* port 2; the [modem] and [line] fields above and ppp_peer are port 1 */

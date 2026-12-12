@@ -36,7 +36,7 @@ static void test_pages(void)
 {
     int n = firmware_render_html("0.1.0 (built today)", LOADER, "", 1, html, sizeof html);
     CHECK(n > 0 && n == (int)strlen(html) && n <= FIRMWARE_HTML_MAX);
-    CHECK(has("<title>" PAGE_NAME " firmware</title>") && has("<b>Firmware</b>") && has("<a href=\"/system\">System</a>"));
+    CHECK(has("<title>" PAGE_NAME " firmware</title>") && has("aria-current=page href=\"/firmware\">Firmware</a>") && has("<a href=\"/system\">System</a>"));
     CHECK(has("<tr><th>Version</th><td>0.1.0 (built today)</td></tr>"));
     CHECK(has("by the v90d loader, from set A of the flash"));
     CHECK(has("v90d ht802 0.1.0, 2182398 octets"));
@@ -46,7 +46,7 @@ static void test_pages(void)
     CHECK(has("action=\"/firmware/upload\" enctype=\"multipart/form-data\"") && has("<input type=\"file\" name=\"image\" required>"));
     CHECK(has("href=\"/firmware/stock\""));
     CHECK(!has("Last upload") && !has("not complete"));
-    CHECK(has("v90d firmware " V90D_VERSION "</footer>"));
+    CHECK(has("v90d " V90D_VERSION "</span>"));
 
     /* the bench scheme */
     n = firmware_render_html("x", OLD, "written: v90d ht802 0.1.0; the box restarts", 1, html, sizeof html);
@@ -56,12 +56,12 @@ static void test_pages(void)
 
     /* nothing to write to: no forms, and it says why */
     n = firmware_render_html("x", NONE, "", 1, html, sizeof html);
-    CHECK(n > 0 && has("from memory") && !has("<form") && !has("/firmware/stock") && has("no place in the flash"));
+    CHECK(n > 0 && has("from memory") && has("GitHub Software Updates") && !has("/firmware/upload") && !has("/firmware/stock") && has("no place in the flash"));
     n = firmware_render_html("x", NULL, NULL, 1, html, sizeof html);
-    CHECK(n > 0 && has("from memory") && !has("<form"));
+    CHECK(n > 0 && has("from memory") && has("GitHub Software Updates") && !has("/firmware/upload"));
     /* nobody to hand a post to */
     n = firmware_render_html("x", LOADER, "", 0, html, sizeof html);
-    CHECK(n > 0 && has("by the v90d loader") && !has("<form") && !has("href=\"/firmware/stock\""));
+    CHECK(n > 0 && has("by the v90d loader") && has("GitHub Software Updates") && !has("/firmware/upload") && !has("href=\"/firmware/stock\""));
     /* half an installation is said */
     n = firmware_render_html("x", "scheme=loader\nset=A\ninstalled=half\n", "", 1, html, sizeof html);
     CHECK(n > 0 && has("<tr><th>Installation</th><td>not complete") && has("no system image that checks"));

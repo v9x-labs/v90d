@@ -263,9 +263,9 @@ static int render_syslog(httpd_t *h, char *buf, size_t cap)
 
     sb_init(&b, buf, cap);
     page_top(&b, "system log", "", PAGE_TAB_SYSLOG, NULL);
-    sb_puts(&b, "<section><h2>System Log<a href=\"/log\" download=\"v90d-log.txt\">Download log</a></h2>\n"
-                "<p>The box's recent log and the kernel's, the newest at the bottom. To report a problem, "
-                "download it and attach the file: nothing leaves the box on its own.</p>\n<pre class=\"log\">");
+    sb_puts(&b, "<div class=head><h1>System Log</h1><a href=/calls>Call log</a></div>"
+                "<section><h2>Recent Events<a href=\"/log\" download=\"v90d-log.txt\">Download log</a></h2>\n"
+                "<pre class=\"log\">");
     if (h->diag) n = h->diag(h->diag_ctx, syslog_raw, sizeof syslog_raw);
     if (n < 0) n = 0;
     if (n > (int)sizeof syslog_raw - 1) n = (int)sizeof syslog_raw - 1;
@@ -833,7 +833,7 @@ static void post_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
         sb_init(&s, body, HTTPD_BODY_MAX);
         sb_puts(&s, "<!DOCTYPE html>\n<html lang=\"en\"><head><title>" PAGE_NAME " settings</title></head><body>\n"
                     "<p>Settings saved. <a href=\"");
-        sb_puts(&s, settings_page_path(c->post_page));
+        sb_puts(&s, c->post_firmware ? "/firmware" : settings_page_path(c->post_page));
         sb_puts(&s, settings_added() ? "?saved=1&amp;add=1\">Continue</a></p>\n</body></html>\n"
                                      : "?saved=1\">Continue</a></p>\n</body></html>\n");
         {
@@ -842,7 +842,7 @@ static void post_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
             sbuf_t l;
             int blen = sb_end(&s);
             sb_init(&l, at, sizeof at);
-            sb_puts(&l, "Location: "); sb_puts(&l, settings_page_path(c->post_page));
+            sb_puts(&l, "Location: "); sb_puts(&l, c->post_firmware ? "/firmware" : settings_page_path(c->post_page));
             sb_puts(&l, settings_added() ? "?saved=1&add=1\r\n" : "?saved=1\r\n");
             sb_end(&l);
             finish(h, c, 303, CT_HTML, at, blen, 0, now);
@@ -915,6 +915,7 @@ static void settings_request(httpd_t *h, httpd_conn_t *c, size_t n, int method, 
         respond_text(h, c, 403, NULL, "Settings cannot be changed here.", 0, now);
         return;
     }
+    c->post_firmware = page == SETTINGS_SYSTEM && query && qlen == 8 && !memcmp(query, "firmware", 8);
     c->post_page = page;
     take_body(h, c, n, HTTPD_POST_MAX, 0, now);
 }
@@ -987,7 +988,7 @@ static void firmware_request(httpd_t *h, httpd_conn_t *c, size_t n, int method, 
         }
         finish(h, c, 200, CT_HTML, NULL,
                sub == 2 ? firmware_render_stock(where, body, HTTPD_BODY_MAX)
-                        : firmware_render_html(h->fw.version, where, state, h->fw.take != NULL, body, HTTPD_BODY_MAX),
+                        : firmware_render_settings(h->fw.version, where, state, h->fw.take != NULL, h->cfg->update_check, body, HTTPD_BODY_MAX),
                head_only, now);
         return;
     }
@@ -1076,6 +1077,7 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
                       || h->cfg->service == CFG_SERVICE_SATURN || h->cfg->port2.service == CFG_SERVICE_SATURN;
     settings_set_two_ports(h->status2 != NULL);    /* one port (HT801): no port-2 pages */
     status_side(h->status, h->status2);            /* the left side of every page */
+    page_auto_reports = h->cfg->diag_auto;
     page_theme = theme_of(c->rx, n);               /* and its look */
     if (plen >= 9 && memcmp(uri, "/firmware", 9) == 0) {
         int sub = plen == 9 ? 0 : plen == 16 && memcmp(uri + 9, "/upload", 7) == 0 ? 1

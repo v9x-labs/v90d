@@ -7,11 +7,14 @@
  * THE FORM
  *
  * Plain HTML: a few tables of text inputs, selects and checkboxes, a Save
- * button in the last card (and one out of sight first, for Enter), the Add
+ * button below the settings (and one out of sight first, for Enter), the Add
  * buttons of the Users and Numbers tables (/ui.js adds a row at once; without
  * it Add posts), nothing from elsewhere. It posts application/x-www-form-urlencoded with these
  * fields:
  *
+ *   diag_form         1: apply diag_auto (1 when checked, absent for off)
+ *   startup_recording, startup_recording2   on | off, per line
+ *   daily_form        1: apply daily (1 when checked, absent for off)
  *   number            phone number; empty or `any` = every number connects
  *   tones             us | eu
  *   rings             1..10
@@ -122,7 +125,7 @@ enum { SETTINGS_ALL, SETTINGS_LINE, SETTINGS_MODEM, SETTINGS_USERS, SETTINGS_NET
        SETTINGS_DIALOUT,
        /* the RADIUS page (/radius, under Users): the server the PPP logins
         * go to first. Not on the page of all settings either. */
-       SETTINGS_RADIUS, SETTINGS_PAGES };
+       SETTINGS_RADIUS, SETTINGS_DIAG, SETTINGS_WEBTV, SETTINGS_PAGES };
 int settings_render_page(const cfg_t *c, int page, int saved, const char *error, char *buf, size_t cap);
 /* The same with add: one more empty row on the Users and Numbers pages (the
  * Add button: the page saved, then shown again with a row to fill in). Those

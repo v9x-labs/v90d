@@ -168,7 +168,7 @@ static void test_idle(void)
     CHECK_EQ_I((int)strlen(html), n);
     CHECK(strncmp(html, "<!DOCTYPE html>", 15) == 0);
     CHECK(has(html, "</html>\n"));
-    CHECK(has(html, "<td>idle</td>"));
+    CHECK(has(html, "<i class=led></i>On hook"));
     /* self-contained: the box's one script, nothing inline, nothing fetched from anywhere else */
     CHECK(has(html, "<script src=\"/ui.js?v=" V90D_VERSION "\" defer></script>") && !has(html, "<script>"));
     CHECK(strstr(strstr(html, "src=") + 4, "src=") == NULL &&
@@ -178,26 +178,31 @@ static void test_idle(void)
         const char *a = strstr(html, "href=");
         int n_links = 0;
         CHECK(a != NULL && strncmp(a, "href=\"/ui.css?v=", 16) == 0);    /* first the style sheet */
-        for (; a; a = strstr(a + 5, "href=")) { CHECK(a[6] == '/' && a[7] != '/'); n_links++; }
-        /* the style sheet, Logout, the two looks not in use, the six tabs,
-         * Call Log, System Log and Refresh down the side, Full log, the two buttons */
-        CHECK_EQ_I(n_links, 16);
+        for (; a; a = strstr(a + 5, "href=")) {
+            const char *url = a + 5;
+            if (*url == '"') url++;
+            CHECK((*url == '/' && url[1] != '/') || *url == '#' || *url == '"');
+            n_links++;
+        }
+        /* The header, navigation, help and port links all stay local. */
+
+        CHECK_EQ_I(n_links, 25);
     }
     CHECK(has(html, "<meta http-equiv=\"refresh\" content=\"5\">"));
     /* the look: the router's frame, the line in a box with its state in
      * the title bar, the last calls, the buttons at the foot */
     CHECK(has(html, "<link rel=\"stylesheet\" href=\"/ui.css?v=" V90D_VERSION "\">"));
-    CHECK(has(html, "<nav class=\"tb\"><a class=\"on\" href=\"/\">Status</a><a href=\"/line\">Phone Lines</a>"
-                    "<a href=\"/modem\">Modem</a><a href=\"/users\">Users</a><a href=\"/bbs\">Services</a>"
+    CHECK(has(html, "<nav class=\"tb\"><a class=\"sel\" href=\"/\">Status</a><a href=\"/line\">Phone Lines</a>"
+                    "<a href=\"/modem\">Modem</a><a href=\"/users\">Users</a><a href=\"/services\">Services</a>"
                     "<a href=\"/network\">Administration</a></nav>"));
-    CHECK(has(html, "<aside><p>Status</p><nav><b>Lines</b><a href=\"/calls\">Call Log</a><a href=\"/syslog\">System Log</a></nav>"
-                    "<a class=\"rf\" href=\"/\">Refresh</a></aside><main>"));
+    CHECK(has(html, "href=\"/\">Lines</a><a href=\"/calls\">Call Log</a><a href=\"/syslog\">System Log</a>"));
+
     CHECK(has(html, "<title>V.9x-OS status</title>"));
-    CHECK(has(html, "<h1>" PAGE_LOGO "V.9x-OS<small>Dial-up Access Server &middot; v90d</small></h1>"));
-    CHECK(has(html, "<h2 class=\"id\">Line<span class=\"b s0\">On hook</span></h2>"));
-    CHECK(has(html, "<tr><th>Last Connection</th><td>none yet</td></tr>"));
+    CHECK(has(html, "<div class=name>" PAGE_LOGO "<div><strong>V.9x-OS</strong><small>Dial-up Access Server &middot; v90d</small></div>"));
+    CHECK(has(html, "<h2>Telephone Lines</h2>"));
+    CHECK(has(html, "<th>Last connection</th><td>None</td>"));
     CHECK(has(html, "<tr><td colspan=\"6\">none yet</td></tr>"));          /* no recent calls */
-    CHECK(has(html, "<div class=\"bb\"><a href=\"/calls\">Call Log</a><a href=\"/line\">Line Settings</a></div>"));
+    CHECK(has(html, "Help for this page") && !has(html, "Modem settings"));
     CHECK(!has(html, "Last calls"));                       /* the calls have their own page */
     CHECK(!has(html, "\xe2\x80\x94"));
 }
@@ -214,18 +219,18 @@ static void test_values(void)
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"service\":\"dreamcast\""));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<th>Service</th><td>Dreamcast</td>"));
+    CHECK(has(html, "<td>Dreamcast</td>"));
     s.service = 1;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(json_ok(json));
     CHECK(has(json, "\"service\":\"archive\""));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<th>Service</th><td>Archive (Protoweb)</td>"));
+    CHECK(has(html, "<td>Archive (Protoweb)</td>"));
     s.service = 4;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"service\":\"webtv\""));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<th>Service</th><td>WebTV</td>"));
+    CHECK(has(html, "<td>WebTV</td>"));
     s.service = 0;
     /* V.92 allowed on this port: the setting, next to archive */
     CHECK(has(html, "<tr><th>V.92</th><td>off</td></tr>"));
@@ -237,7 +242,7 @@ static void test_values(void)
     CHECK(has(json, "\"service\":\"internet\",\"v92\":true,"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>V.92</th><td>on</td></tr>"));
-    CHECK(has(html, "<th>Service</th><td>Internet</td>"));
+    CHECK(has(html, "<td>Internet</td>"));
     s.v92 = 0;
     /* PPP compression: the setting, and what this call makes of it */
     CHECK(has(json, "\"v92\":true,\"ppp_compression\":false,"));
@@ -276,7 +281,7 @@ static void test_values(void)
     CHECK(has(json, "\"ppp_encryption\":true,"));
     CHECK(has(json, "\"comp_tx\":\"mppe\",\"comp_rx\":\"mppe\","));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<tr><th>PPP encryption</th><td>when the caller asks (MPPE)</td></tr>"));
+    CHECK(has(html, "<tr><th>PPP encryption</th><td>MPPE on request</td></tr>"));
     CHECK(has(html, "<tr><th>Compressed to caller</th><td>MPPE (encrypted)</td></tr>"));
     s.ppp_encryption = 0;
     s.ppp_compression = 0; s.ppp_comp_tx = s.ppp_comp_rx = 0; s.comp_rx_in = s.comp_rx_out = 0;
@@ -302,14 +307,14 @@ static void test_values(void)
     CHECK(has(json, "\"tx_errors\":4"));
 
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<td>connected</td>"));
+    CHECK(has(html, "<i class=led></i>Connected"));
     /* the line's box: its state in the title bar, then the call on it */
-    CHECK(has(html, "<h2>Line<span class=\"b s3\">Connected</span></h2>"));
-    CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>52000 / 31200 bit/s</td></tr>"));
-    CHECK(has(html, "<tr><th>Error Control</th><td>LAPM"));
-    CHECK(has(html, "<tr><th>User Name</th><td>alice</td></tr>"));
-    CHECK(has(html, "<tr><th>IP Address</th><td>10.64.64.2</td></tr>"));
-    CHECK(has(html, "<tr><th>Up Time</th><td>2 days, 03:04:05</td></tr>"));
+    CHECK(has(html, "<th>State</th><td><i class=led></i>Connected"));
+    CHECK(has(html, "Downstream</th><td>52000 bit/s"));
+    CHECK(has(html, "<th>V.42</th><td>LAPM"));
+    CHECK(has(html, "Peer name</th><td>alice"));
+    CHECK(has(html, "Peer address</th><td>10.64.64.2"));
+    CHECK(has(html, "<tr><th>Up time</th><td>2 days, 03:04:05</td></tr>"));
     CHECK(has(html, "<td>V.90</td>"));
     CHECK(has(html, "<td>52000 bit/s</td>"));
     CHECK(has(html, "<td>31200 bit/s</td>"));
@@ -354,7 +359,10 @@ static void test_enums(void)
         snprintf(want, sizeof want, "\"line\":\"%s\"", lines[i]);
         CHECK(has(json, want));
         CHECK(status_render_html(&s, html, sizeof html) > 0);
-        snprintf(want, sizeof want, "<td>%s</td>", lines[i]);
+        {
+            static const char *const states[] = { "On hook", "Ringing", "Training", "Connected", "Hanging up" };
+            snprintf(want, sizeof want, ">%s</td>", states[i]);
+        }
         CHECK(has(html, want));
     }
     CHECK_EQ_I(ST_MOD_V21, 6); CHECK_EQ_I(ST_MOD_V92, 7); CHECK_EQ_I(ST_MOD_BELL103, 8); CHECK_EQ_I(ST_MOD_BELL212A, 9);      /* appended: the old values stay */
@@ -379,14 +387,14 @@ static void test_enums(void)
         snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":14400,\"up_bps\":12000,", mods[i]);
         CHECK(has(json, want));
         CHECK(calls_html(&s) > 0);
-        snprintf(want, sizeof want, "<td>answered</td><td>%s</td><td>14400</td><td>12000</td>", modh[i]);
+        snprintf(want, sizeof want, "answered, 14400 / 12000 bit/s\">%s</td>", modh[i]);
         CHECK(has(html, want));
     }
     /* a V.92 call as the page shows it */
     status_init(&s); s.line = ST_LINE_CONNECTED; s.modulation = ST_MOD_V92; s.down_bps = 52000; s.up_bps = 44000;
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Modulation</th><td>V.92</td></tr>"));
-    CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>52000 / 44000 bit/s</td></tr>"));
+    CHECK(has(html, "Upstream</th><td>44000 bit/s"));
     s.modulation = (st_mod_t)ST_MOD_COUNT;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"modulation\":\"unknown\""));
@@ -419,7 +427,7 @@ static void test_enums(void)
     CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
     CHECK(has(json, ",\"step\":\"v21\",\"step_ms\":13020,\"retraining\":false,\"retrains\":0,\"v42\":"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<tr><th>Start-up Step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
+    CHECK(has(html, "State</th><td>Training"));
     CHECK(has(html, "<tr><th>Start-up step</th><td>V.21, 13.0 s after our answer tone</td></tr>"));
     s.step = ST_MOD_V22BIS; s.step_ms = 0;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
@@ -488,7 +496,7 @@ static void test_escaping(void)
         for (i = 0; i < STATUS_NAME_MAX && base + i < 256; i++) s.peer_name[i] = (char)(base + i);
         CHECK(status_render_html(&s, html, sizeof html) > 0);
         CHECK(ascii_only(html));
-        CHECK(!has(html, "<td><") && strstr(strstr(html, "Peer name"), "</td></tr>") != NULL);
+        CHECK(!has(html, "Peer name</th><td><") && strstr(strstr(html, "Peer name"), "</td></tr>") != NULL);
         CHECK(status_render_json(&s, json, sizeof json) > 0);
         CHECK(ascii_only(json));
         CHECK(json_ok(json));
@@ -558,16 +566,16 @@ static void test_calls(void)
                     "\"dialed\":\"5551234\",\"tel_result\":\"answered\","
                     "\"modulation\":\"v90\",\"down_bps\":40024,\"up_bps\":30024,\"end\":\"caller_hangup\",\"retrains\":null}"));
     CHECK(calls_html(&s) > 0);
-    CHECK(has(html, "<th>Start (UTC)</th><th>Duration</th><th>Dialed</th><th>Result</th>"
-                    "<th>Modulation</th><th>Down bit/s</th><th>Up bit/s</th><th>Ended</th>"));
-    CHECK(has(html, "<td>2023-11-15 04:53:20</td><td>1:57:04</td><td>5551234</td><td>answered</td>"
-                    "<td>V.90</td><td>40024</td><td>30024</td><td>caller hung up</td>"));
+    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Mode</th><th>Length</th><th>Ended</th>"));
+
+    CHECK(has(html, "<td>2023-11-15 04:53:20</td><td>1</td><td title=\"Dialed: 5551234, answered, 40024 / 30024 bit/s\">V.90</td><td>1:57:04</td><td>caller hung up</td>"));
+
     CHECK(!has(html, "<td>30004</td>"));
 
     /* the dashboard has no table of calls any more: they are on /calls */
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(!has(html, "Last calls") && !has(html, "Start (UTC)") && !has(html, "<td>40024</td>"));
-    CHECK(has(html, "<tr><th>Calls</th><td>24</td></tr>"));    /* the count stays */
+    CHECK(has(html, "<td>24</td>"));
 
     /* dates and end reasons */
     {
@@ -637,7 +645,7 @@ static void test_calls(void)
             snprintf(want, sizeof want, "\"dialed\":\"*67#0800\",\"tel_result\":\"%s\",", tel[i].j);
             CHECK(has(json, want));
             CHECK(calls_html(&s) > 0);
-            snprintf(want, sizeof want, "<td>*67#0800</td><td>%s</td>", tel[i].h);
+            snprintf(want, sizeof want, "Dialed: *67#0800, %s,", tel[i].h);
             CHECK(has(html, want));
         }
         /* nothing dialed (the daemon did not see digits) */
@@ -647,7 +655,7 @@ static void test_calls(void)
         CHECK(status_render_json(&s, json, sizeof json) > 0);
         CHECK(has(json, "\"dialed\":\"\","));
         CHECK(calls_html(&s) > 0);
-        CHECK(has(html, "<td>0:00:00</td><td>-</td><td>answered</td>"));
+    CHECK(has(html, "Dialed: -, answered, 0 / 0 bit/s"));
         /* the digits come from the caller: escaped like the peer name, and
          * a field without its NUL is read to its end and no further */
         strcpy(s.calls[0].dialed, "<b>\"&'\x01\xff");
@@ -655,7 +663,7 @@ static void test_calls(void)
         CHECK(json_ok(json));
         CHECK(has(json, "\"dialed\":\"\\u003cb\\u003e\\\"\\u0026'\\u0001\\u00ff\","));
         CHECK(calls_html(&s) > 0);
-        CHECK(has(html, "<td>&lt;b&gt;&quot;&amp;&#39;\\x01\\xff</td>"));
+    CHECK(has(html, "Dialed: &lt;b&gt;&quot;&amp;&#39;\\x01\\xff,"));
         CHECK(ascii_only(html));
         memset(s.calls[0].dialed, '7', sizeof s.calls[0].dialed);
         s.calls[0].tel_result = ST_TEL_BUSY;
@@ -663,7 +671,7 @@ static void test_calls(void)
         CHECK(json_ok(json));
         CHECK(has(json, "\"dialed\":\"777777777777777777777\",\"tel_result\":\"busy\""));
         CHECK(calls_html(&s) > 0);
-        CHECK(has(html, "<td>777777777777777777777</td><td>busy</td>"));
+    CHECK(has(html, "Dialed: 777777777777777777777, busy,"));
     }
 
     /* a corrupt ring header cannot make the renderers read outside it */
@@ -768,21 +776,21 @@ static void test_ports(void)
     CHECK(n > 0 && (size_t)n == strlen(html));
     CHECK(has(html, "<meta http-equiv=\"refresh\" content=\"5\">"));
     /* both ports at a glance, whichever is selected */
-    CHECK(has(html, "<section><h2 class=\"id\">Line 1<span class=\"b s0\">On hook</span></h2>"));
-    CHECK(has(html, "<section><h2>Line 2<span class=\"b s3\">Connected</span></h2>"));
-    CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>28800 / 26400 bit/s</td></tr>"));
-    CHECK(has(html, "<tr><th>User Name</th><td>bob</td></tr>"));
-    CHECK(has(html, "<p class=\"sw\"><b>Port 1</b> <a href=\"/port2\">Port 2</a></p>"));
+    CHECK(has(html, ">Line 1</a></td><td><i class=led></i>On hook"));
+    CHECK(has(html, ">Line 2</a></td><td><i class=led></i>Connected"));
+    CHECK(has(html, "<th>Line</th><th>State</th><th>Service</th><th>Calls</th>"));
+    CHECK(!has(html, "bob"));
+    CHECK(has(html, "<a class=sel>Line 1</a><a href=/port2#statusDetails>Line 2</a>"));
     /* the details are port 1's */
     CHECK(has(html, "<tr><th>Modulation</th><td>none</td></tr>"));
-    CHECK(has(html, "<tr><th>Calls</th><td>0</td></tr>"));
+    CHECK(has(html, "<td>0</td><td>&mdash;"));
 
     n = status_render_ports(both, 1, html, sizeof html);
     CHECK(n > 0);
-    CHECK(has(html, "<h2 class=\"id\">Line 1<span class=\"b s0\">On hook</span></h2>"));
-    CHECK(has(html, "<p class=\"sw\"><a href=\"/\">Port 1</a> <b>Port 2</b></p>"));
+    CHECK(has(html, ">Line 1</a></td><td><i class=led></i>On hook"));
+    CHECK(has(html, "<a href=/#statusDetails>Line 1</a><a class=sel>Line 2</a>"));
     CHECK(has(html, "<tr><th>Modulation</th><td>V.34</td></tr>"));
-    CHECK(has(html, "<tr><th>Calls</th><td>7</td></tr>"));
+    CHECK(has(html, "Downstream</th><td>28800 bit/s"));
     CHECK(has(html, "<tr><th>Peer name</th><td>bob</td></tr>"));
 
     /* the largest page still fits */
@@ -824,11 +832,11 @@ static void test_history(void)
     status_init(&p1); status_init(&p2);
     n = status_render_calls(both, html, sizeof html);
     CHECK(n > 0 && (size_t)n == strlen(html));
-    CHECK(has(html, "<h2>Call history</h2>"));
-    CHECK(has(html, "<tr><th>Port</th><th>Start (UTC)</th><th>Duration</th><th>Dialed</th><th>Result</th>"
-                    "<th>Modulation</th><th>Down bit/s</th><th>Up bit/s</th><th>Ended</th><th>Negotiation</th></tr>"));
-    CHECK(has(html, "<tr><td colspan=\"10\">none yet</td></tr>"));
-    CHECK(has(html, "<b>Call Log</b>"));                   /* its page is the one marked down the side */
+    CHECK(has(html, "<h2>Call History<small>Newest first</small>"));
+    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Mode</th><th>Length</th><th>Ended</th><th>Start-up picture</th><th>Details</th>"));
+
+    CHECK(has(html, "<tr><td colspan=7>none yet</td></tr>"));
+    CHECK(has(html, "aria-current=page href=\"/calls\">Call Log</a>"));
 
     /* port 1: 15 calls at even seconds, port 2: 12 at the odd ones between */
     for (i = 1; i <= 15; i++) {
@@ -847,31 +855,31 @@ static void test_history(void)
     /* the newest STATUS_HISTORY of the 27, whichever port they came in on */
     CHECK_EQ_I(STATUS_HISTORY, 20);
     CHECK_EQ_I(count_of(html, "<tr><td>"), 20);
-    CHECK_EQ_I(count_of(html, "<tr><td>1</td><td>"), 11);
-    CHECK_EQ_I(count_of(html, "<tr><td>2</td><td>"), 9);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 11);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 9);
     /* newest first across the two ports */
-    a = strstr(html, "<td>40015</td>"); b = strstr(html, "<td>40014</td>"); d = strstr(html, "<td>40013</td>");
-    e = strstr(html, "<td>50012</td>"); f = strstr(html, "<td>40012</td>");
+    a = strstr(html, ", 40015 / "); b = strstr(html, ", 40014 / "); d = strstr(html, ", 40013 / ");
+    e = strstr(html, ", 50012 / "); f = strstr(html, ", 40012 / ");
     CHECK(a && b && d && e && f && a < b && b < d && d < e && e < f);
     /* the seven oldest are gone: port 1's first four, port 2's first three */
-    CHECK(!has(html, "<td>40004</td>") && has(html, "<td>40005</td>"));
-    CHECK(!has(html, "<td>50003</td>") && has(html, "<td>50004</td>"));
-    /* a row says its port first, then what the dashboard's table says */
-    CHECK(has(html, "<tr><td>2</td><td>2023-11-14 22:47:05</td>"));
-    CHECK(has(html, "<td>6387825442</td><td>answered</td><td>V.34</td><td>50012</td><td>30000</td>"));
+    CHECK(!has(html, ", 40004 / ") && has(html, ", 40005 / "));
+    CHECK(!has(html, ", 50003 / ") && has(html, ", 50004 / "));
+    /* Start time and line identify the call. Mode carries the dialed number and rates. */
+    CHECK(has(html, "<td>2023-11-14 22:47:05</td><td>2</td>"));
+    CHECK(has(html, "Dialed: 6387825442, answered, 50012 / 30000 bit/s\">V.34</td>"));
 
     /* a box with one port */
     n = status_render_calls(one, html, sizeof html);
     CHECK(n > 0);
-    CHECK_EQ_I(count_of(html, "<tr><td>1</td><td>"), 15);
-    CHECK_EQ_I(count_of(html, "<tr><td>2</td><td>"), 0);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 15);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 0);
 
     /* a port keeps STATUS_HISTORY calls itself, so one busy port fills the page */
     CHECK(STATUS_MAX_CALLS >= STATUS_HISTORY);
     for (i = 16; i <= 32; i++) { c.start_time = 1700002000u + 2 * i; c.down_bps = 40000u + i; status_add_call(&p1, &c); }
     n = status_render_calls(both, html, sizeof html);
-    CHECK_EQ_I(count_of(html, "<tr><td>1</td><td>"), 20);
-    CHECK_EQ_I(count_of(html, "<tr><td>2</td><td>"), 0);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 20);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 0);
 
     /* the largest page fits, a buffer too small is refused */
     for (i = 0; i < 2; i++) {
@@ -950,15 +958,16 @@ static void test_call_log(void)
     CHECK_EQ_I(status_call(&p1, 0)->number, 2);
 
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, "<td>negotiation failed</td><td><a href=\"/calls/log?port=1&amp;call=2\" data-pop>Log</a></td></tr>"));
+    CHECK(has(html, "<span class=fail>Negotiation failed</span></td><td></td><td><a href=\"/calls/log?port=1&amp;call=2\" data-pop>Log</a></td></tr>"));
     /* the pop-up's style; the page is read again by the script, which waits
      * while a log is open, and by the browser itself only without script */
     CHECK(has(html, "<noscript><meta http-equiv=\"refresh\" content=\"15\"></noscript>"));
-    CHECK(has(html, "<section id=\"calls\">") && has(html, ".pop{") && !has(html, "<script>"));
+    CHECK(has(html, "<section id=\"calls\">") && has(PAGE_STYLE, ".pop{") && !has(html, "<script>"));
     /* its tabs in the switches' look; the picture as tall as the text */
-    CHECK(has(html, ".pop .sw a[aria-selected=true]{background:var(--bt);border-color:var(--bt);color:#fff}"));
-    CHECK(has(html, ".pop .pic{height:60vh;") && has(html, ".pop textarea{display:block;width:100%;height:60vh;"));
-    CHECK(has(html, ".pop .pic canvas{display:block;max-width:100%;max-height:100%;"));
+    CHECK(has(PAGE_STYLE, ".pop .tabs a[aria-selected=true]"));
+    CHECK(has(PAGE_STYLE, ".pop canvas{") && has(PAGE_STYLE, ".pop textarea{"));
+    CHECK(has(PAGE_JS, "counts[port]>4") && has(PAGE_JS, "pick(picture?1:0)"));
+
     CHECK(has(html, "<td>-</td></tr>"));
     CHECK(!has(html, "call=1\""));
     CHECK(status_render_json(&p1, json, sizeof json) > 0);
@@ -1092,11 +1101,10 @@ static void test_call_log(void)
         status_add_call(&fx, &o);
         CHECK(status_render_calls(all, html, sizeof html) > 0);
         /* newest first: the FXO call began after port 1's */
-        CHECK(has(html, "<tr><td>FXO</td><td>2023-11-14 22:15:00</td><td>0:00:40</td><td>5000</td><td>dialed</td>"
-                        "<td>V.34</td><td>26400</td><td>28800</td><td>far end hung up</td>"
-                        "<td><a href=\"/calls/log?port=3&amp;call=1\" data-pop>Log</a></td></tr>\n<tr><td>1</td>"));
-        CHECK(has(html, "calls of the ports and of the dial-out modem (FXO), newest first. They are kept in memory"));
-        CHECK(has(html, "empties the list.</p></section>\n") && has(html, "</body></html>\n"));
+    CHECK(has(html, "<td>2023-11-14 22:15:00</td><td>FXO</td><td title=\"Dialed: 5000, dialed, 26400 / 28800 bit/s\">V.34</td><td>00:40</td><td>far end hung up</td>"));
+
+    CHECK(has(html, "/calls/log?port=3&amp;call=1\" data-pop>Log</a>"));
+    CHECK(has(html, "</body></html>\n"));
         CHECK(status_render_call_log(all, STATUS_PORT_FXO, 1, 0, html, sizeof html) > 0);
         CHECK(has(html, "Dial-out modem (FXO), call 1, 2023-11-14 22:15:00 UTC\nDialed: 5000\nResult: dialed\n"
                         "Ended: far end hung up after 0:00:40\n"));
@@ -1390,11 +1398,11 @@ static void test_call_log(void)
         {
             const status_t *two[2] = { &pl, &pl };
             CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
-            CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>28800 / 28800 bit/s</td></tr>\n"
-                            "<tr><th>Retraining</th><td>yes: data stopped</td></tr>\n<tr><th>Error Control</th>"));
+    CHECK(has(html, "<th>Retraining</th><td>yes: data stopped</td>"));
+
             pl.retraining = 0;
             CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
-            CHECK(has(html, "<tr><th>Rx / Tx Rate</th><td>28800 / 28800 bit/s</td></tr>\n<tr><th>Error Control</th>"));
+    CHECK(has(html, "<th>Retraining</th><td>no</td>"));
         }
         CHECK(status_render_json(&pl, json, sizeof json) > 0);
         CHECK(has(json, ",\"retraining\":false,\"retrains\":2,"));
@@ -1437,13 +1445,13 @@ static void test_call_log(void)
             snprintf(want, sizeof want, "\"stage\":\"data\",\"modulation\":\"%s\",\"trying\":\"%s\",", t[k].lib, t[k].lib);
             CHECK(has(json, want));
             CHECK(status_render_calls(only, html, sizeof html) > 0);
-            snprintf(want, sizeof want, "<td>answered</td><td>%s</td><td>%u</td>", t[k].html, (unsigned)t[k].bps);
+            snprintf(want, sizeof want, "answered, %u / %u bit/s\">%s</td>", (unsigned)t[k].bps, (unsigned)t[k].bps, t[k].html);
             CHECK(has(html, want));
             CHECK(status_render_json(&pt, json, sizeof json) > 0 && json_ok(json));
             snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":%u,", t[k].json, (unsigned)t[k].bps);
             CHECK(has(json, want));
             CHECK(status_render_html(&pt, html, sizeof html) > 0);
-            snprintf(want, sizeof want, "<tr><th>Last Connection</th><td>%s, %u / %u bit/s</td></tr>", t[k].html,
+            snprintf(want, sizeof want, "<tr><th>Last connection</th><td>%s, %u / %u bit/s</td></tr>", t[k].html,
                      (unsigned)t[k].bps, (unsigned)t[k].bps);
             CHECK(has(html, want));
         }
@@ -1491,15 +1499,15 @@ static void test_terbo_name(void)
     c.modulation = ST_MOD_V32BIS; c.down_bps = c.up_bps = 19200;
     status_add_call(&p, &c);
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, "<td>V.32terbo</td><td>19200</td>"));
+    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo</td>"));
     CHECK(!has(html, "V.32bis</td>"));
     CHECK(status_render_html(&p, html, sizeof html) > 0);
     CHECK(has(html, "V.32terbo"));                          /* the recent calls on the status page */
     c.start_time++; c.down_bps = c.up_bps = 14400;
     status_add_call(&p, &c);
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, "<td>V.32bis</td><td>14400</td>"));
-    CHECK(has(html, "<td>V.32terbo</td><td>19200</td>"));
+    CHECK(has(html, ", 14400 / ") && has(html, "bit/s\">V.32bis</td>"));
+    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo</td>"));
     CHECK(status_render_json(&p, html, sizeof html) > 0);
     CHECK(!has(html, "terbo"));
     CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V32BIS, 16800), "V.32terbo"), 0);
@@ -1521,7 +1529,7 @@ static void test_terbo_name(void)
     CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0);
     CHECK(has(json, "\"offered\":[\"v34\",\"vfc\",\"v32terbo\",\"v32bis\"]"));
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, "<td>V.FC</td><td>28800</td>"));
+    CHECK(has(html, ", 28800 / ") && has(html, "bit/s\">V.FC</td>"));
 }
 
 /* the start-up recorder on the status page: the line says it records, the
@@ -1539,17 +1547,17 @@ static void test_startup_rec(void)
     CHECK(has(json, "\"startup_recording\":false,"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(!has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
-    CHECK(has(html, "<tr><th>Start-up Recording</th><td>off</td></tr>"));
-    CHECK(!has(html, "Last Upload"));
+    CHECK(has(html, "Start-up recording</th><td>Off"));
+    CHECK(has(html, "Last upload</th><td>None"));
     s.startup_rec = 1;
     status_diag("line 1", "try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 <x>");
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(json_ok(json));
     CHECK(has(json, "\"startup_recording\":true,"));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
-    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on (for diagnosis)</td></tr>"));
-    CHECK(has(html, "<tr><th>Start-up Recording</th><td>on, line 1: start-up and latest retrain kept in RAM. Use Send recording in the Call Log after a failure</td></tr>"));
-    CHECK(has(html, "<tr><th>Last Upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 &lt;x&gt;</td></tr>"));
+    CHECK(has(html, "Automatic reports</th><td>Off"));
+    CHECK(has(html, "Start-up recording</th><td>line 1 &middot; In memory"));
+    CHECK(has(html, "<tr><th>Last upload</th><td>try 1 of 3 failed at 12:34 UTC, again in 60 s: the server answered 500 &lt;x&gt;</td></tr>"));
     status_diag(NULL, NULL);
 
     memset(&c, 0, sizeof c);

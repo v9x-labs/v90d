@@ -1476,8 +1476,14 @@ static void test_diag(void)
     CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK(CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
     CHECK(strstr(text, "\nstartup_recording = on\n") != NULL);
+    CHECK(!c.diag_auto);
+    CHECK_EQ_I(parse(&d, "[diag]\nautomatic = on\n"), CFG_OK);
+    CHECK(d.diag_auto && cfg_write(&d, 1, text, sizeof text) > 0);
+    CHECK_EQ_I(parse(&d, text), CFG_OK);
+    CHECK(d.diag_auto);
+    CHECK_EQ_I(parse(&d, "[diag]\nautomatic = yesplease\n"), CFG_ERR);
 
     CHECK_EQ_I(parse(&c, "[modem]\nstartup_recording = off\n[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://netstalgia.online/debug/capture\n"
                          "upload_token = tok-9f8e7d6c.A_b~\n"), CFG_OK);
@@ -1487,13 +1493,13 @@ static void test_diag(void)
     CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK_EQ_S(c.diag_token, "tok-9f8e7d6c.A_b~");
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
                        "upload_token = \"tok-9f8e7d6c.A_b~\"\n") != NULL);
     CHECK_EQ_I(parse(&d, text), CFG_OK);
     CHECK(memcmp(&c, &d, sizeof c) == 0);
     /* redacted: the token is not in the dump, the address is */
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
                        "upload_token = <redacted>\n") != NULL);
     CHECK(strstr(text, "tok-9f8e7d6c") == NULL);
     CHECK_EQ_I(parse(&d, text), CFG_ERR);
