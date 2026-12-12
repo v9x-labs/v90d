@@ -216,7 +216,7 @@
     ".pop .bottom span{flex-basis:100%}" \
     "h2{flex-wrap:wrap}" \
     "}" \
-    ".directory{margin-top:20px}.directory td{overflow-wrap:anywhere}.directory tbody tr:nth-child(odd),.routes tbody tr:nth-child(even){background:var(--pale)}" \
+    ".directory,form+section[data-pane=dreamcast]{margin-top:20px}.directory td{overflow-wrap:anywhere}.directory tbody tr:nth-child(odd),.routes tbody tr:nth-child(even){background:var(--pale)}" \
     ".routes input[type=text],.routes select,.profiles input[type=text],.profiles select{width:100%;min-width:0}" \
     ".routes td,.routes th,.profiles td,.profiles th{padding:8px 6px;overflow-wrap:anywhere}" \
     ".routes.ready{table-layout:fixed}.routes.ready th:last-child{width:60px}.routes.ready th:nth-child(3){width:26%}" \
