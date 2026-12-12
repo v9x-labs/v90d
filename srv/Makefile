@@ -30,7 +30,7 @@ HDRS := $(wildcard *.h ../tel/*.h ../dce/*.h ../dce/test/*.h ../cfg/*.h ../ppp/*
 # the terminal menu (shared with Netstalgia's nsdiald)
 TERM_SRC := $(addprefix ../term/,tscr.c tart.c guide.c tdir.c tmenu.c)
 
-DAEMON_SRC := main.c diagjson.c diagsvc.c radius.c radsvc.c webtv.c satlink.c bbslink.c termsvc.c dialsvc.c acts.c actsvc.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c $(CORE_SRC) $(TERM_SRC)
+DAEMON_SRC := main.c diagjson.c diagsvc.c radius.c radsvc.c webtv.c satlink.c bbslink.c termsvc.c dialsvc.c acts.c actsvc.c l2tp.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c $(CORE_SRC) $(TERM_SRC)
 # the firmware's version, shown on the pages: one place, fw/VERSION
 VERSION := $(shell cat ../fw/VERSION 2>/dev/null || echo dev)
 DAEMON_DEF := -DV90D_VERSION='"$(VERSION)"'
@@ -170,7 +170,9 @@ test-ns: $(BUILD)/v90d-nstest $(BUILD)/ns_call test-ns-nat test-ns-upnp
 	@rm -f $(BUILD)/ns_flash.bin
 	@$(MAKE) -s test-ns-pppd
 
-test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc $(BUILD)/test_diagsvc
+test: $(BUILD)/test_l2tp $(BUILD)/test_reports $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_radius $(BUILD)/test_radsvc $(BUILD)/test_diagsvc
+	./$(BUILD)/test_l2tp
+	./$(BUILD)/test_reports
 	./$(BUILD)/test_srv
 	./$(BUILD)/test_xlat
 	./$(BUILD)/test_acts
@@ -185,7 +187,8 @@ test: $(BUILD)/test_srv $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_dialo
 	./$(BUILD)/test_dialout
 	./$(BUILD)/test_radius
 	./$(BUILD)/test_radsvc
-test-arm: $(BUILD)/arm_test_srv $(BUILD)/arm_test_rig $(BUILD)/arm_test_orig $(BUILD)/arm_test_dialout $(BUILD)/arm_test_rfc2217 $(BUILD)/arm_test_update $(BUILD)/arm_test_acts $(BUILD)/arm_test_dnsrelay $(BUILD)/arm_test_ra6 $(BUILD)/arm_test_xlat $(BUILD)/arm_test_webtv $(BUILD)/arm_test_radius $(BUILD)/arm_test_radsvc
+test-arm: $(BUILD)/arm_test_l2tp $(BUILD)/arm_test_srv $(BUILD)/arm_test_rig $(BUILD)/arm_test_orig $(BUILD)/arm_test_dialout $(BUILD)/arm_test_rfc2217 $(BUILD)/arm_test_update $(BUILD)/arm_test_acts $(BUILD)/arm_test_dnsrelay $(BUILD)/arm_test_ra6 $(BUILD)/arm_test_xlat $(BUILD)/arm_test_webtv $(BUILD)/arm_test_radius $(BUILD)/arm_test_radsvc
+	$(QEMU) ./$(BUILD)/arm_test_l2tp
 	$(QEMU) ./$(BUILD)/arm_test_srv
 	$(QEMU) ./$(BUILD)/arm_test_xlat
 	$(QEMU) ./$(BUILD)/arm_test_acts
@@ -250,6 +253,12 @@ $(BUILD)/test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD
 $(BUILD)/arm_test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
 
+# A synthetic credential, even when the developer has provisioned a real one.
+$(BUILD)/test_reports: test/test_reports.c main.c diagjson.c diagsvc.c $(CORE_SRC) $(HDRS) $(LIBV90M_A) $(BUILD)/build_epoch.h
+	@mkdir -p $(BUILD)/synthetic
+	@echo '#define FIRMWARE_TOKEN "synthetic"' >$(BUILD)/synthetic/diagtoken.h
+	$(CC) $(CFLAGS) $(DAEMON_INC) -I$(BUILD)/synthetic -I$(BUILD) $(DAEMON_DEF) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ test/test_reports.c srv.c diagjson.c diagcap.c diagsvc.c $(CFG_SRC) ../dce/dce.c $(LIBV90M_A) $(LDLIBS)
+
 $(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h ../cfg/config.c $(HDRS) $(BUILD)/v90capup $(BUILD)/v90capup-late $(BUILD)/capup_roots.h $(MB_HOST)/.built $(wildcard test/tls/*.pem)
 	$(CC) $(CFLAGS) $(INC) $(TLS_HOST) $(TEST_FLOOR) -o $@ test/test_diagsvc.c diagsvc.c ../cfg/config.c $(TLS_HOST_LD) $(LDLIBS)
 $(BUILD)/test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)
@@ -270,3 +279,9 @@ $(BUILD)/diagtoken.h: check-diag-token mkdiagtoken.py
 	@mkdir -p $(BUILD)
 	@python3 mkdiagtoken.py
 $(BUILD)/v90d $(BUILD)/v90d-arm $(BUILD)/v90d-obi $(BUILD)/v90d-nstest: $(BUILD)/diagtoken.h
+
+L2TP_TEST := test/test_l2tp.c ../ppp/ppp_hdlc.c ../ppp/ppp_md5.c
+$(BUILD)/test_l2tp: $(L2TP_TEST) l2tp.c $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -o $@ $(L2TP_TEST)
+$(BUILD)/arm_test_l2tp: $(L2TP_TEST) l2tp.c $(HDRS) | $(BUILD)
+	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ $(L2TP_TEST)

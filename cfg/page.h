@@ -29,127 +29,330 @@
     "<circle cx=\"22\" cy=\"21\" r=\"2\" fill=\"#f2b33d\"/>" \
     "<path d=\"M12 14 L9 5 M28 14 L31 5\" stroke=\"#3d7590\" stroke-width=\"2.5\" stroke-linecap=\"round\"/></svg>"
 
-/* the dark look's colours: when the browser asks for it, or the switch in
- * the header does (page_theme) */
-#define PAGE_DARK \
-    "--bg:#0b1115;--pn:#131c22;--fg:#e3e9ed;--mu:#9fb0bb;--lb:#b9c7d0;--ln:#26343d;--sf:#1a252c;" \
-    "--hd:#08293a;--tb:#0f3a50;--lk:#7cc4e8;--ok:#2f9e4f;--er:#ff7b6b;--id:#56636c;--bt:#1f6a8f"
-
-/* The style sheet, served at /ui.css (httpd.c): one copy in the browser's
- * cache for all the pages, which stay small */
 #define PAGE_STYLE \
-    ":root{color-scheme:light dark;--bg:#e9ecef;--pn:#fff;--fg:#141d23;--mu:#4a5760;--lb:#33414b;" \
-    "--ln:#c8cfd5;--sf:#e3e7ea;--hd:#0b3a52;--tb:#154d6a;--sd:#d8e6ee;--ac:#f2b33d;--lk:#0b5c84;" \
-    "--ok:#1e7b34;--er:#b3261e;--id:#6b7780;--bt:#0b5c84}" \
-    "@media(prefers-color-scheme:dark){:root:not([data-theme=light]){" PAGE_DARK "}}" \
-    ":root[data-theme=dark]{color-scheme:dark;" PAGE_DARK "}:root[data-theme=light]{color-scheme:light}" \
     "*{box-sizing:border-box}" \
-    "body{margin:0;padding:16px 2vw 24px;background:var(--bg);color:var(--fg);font:13px/1.5 Arial,Helvetica,sans-serif}" \
-    "a{color:var(--lk)}" \
-    ".fr{max-width:1600px;margin:0 auto;background:var(--pn);border:1px solid var(--ln)}" \
-    "header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;" \
-    "padding:10px 18px;border-bottom:1px solid var(--ln)}" \
-    "h1{margin:0;display:grid;grid-template-columns:auto auto;column-gap:12px;align-items:center;" \
-    "font-size:22px;line-height:1.1;color:var(--fg);letter-spacing:.02em}h1 svg{grid-row:span 2}" \
-    "h1 small{font-size:11px;font-weight:400;letter-spacing:0;color:var(--mu)}" \
-    "header p{margin:0;font-size:11px;color:var(--lb);text-align:right}" \
-    "nav.tb{display:flex;flex-wrap:wrap;background:var(--tb);border-bottom:3px solid var(--hd)}" \
-    "nav.tb a,nav.tb b{display:inline-flex;align-items:center;justify-content:center;min-height:44px;" \
-    "min-width:96px;padding:0 16px;font-size:12px;font-weight:700;letter-spacing:.04em;" \
-    "text-transform:uppercase;color:#fff;text-decoration:none;border-right:1px solid #3d7590}" \
-    "nav.tb a:hover{background:#1f6a8f}" \
-    "nav.tb .on,nav.tb b{background:var(--pn);color:var(--fg)}" \
-    ".cols{display:flex;flex-wrap:wrap}" \
-    "aside{flex:0 0 240px;background:var(--hd);padding:14px 0 18px}" \
-    "aside p{margin:0;padding:4px 14px 8px;font-size:10px;font-weight:700;letter-spacing:.12em;" \
-    "text-transform:uppercase;color:#8fb3c6}" \
-    "aside a,aside b{display:flex;align-items:center;min-height:40px;padding:0 14px;font-size:12px;" \
-    "font-weight:700;color:var(--sd);text-decoration:none;border-left:4px solid transparent}" \
-    "aside a:hover{background:var(--tb);color:#fff}" \
-    "aside b{background:var(--pn);color:var(--fg);border-left-color:var(--ac)}" \
-    "aside .pn{margin:0 12px 12px;background:#0f4561;border:1px solid #2a6584;border-radius:3px;" \
-    "color:#fff;font-size:12px}" \
-    "aside .pn small{margin:0;padding:10px 10px 8px;font-size:10px;font-weight:700;letter-spacing:.12em;color:#8fb3c6}" \
-    ".fp{display:flex;justify-content:space-between;margin:0 10px 10px;padding:8px 10px;background:#08293a;border-radius:3px}" \
-    ".led{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;font-weight:700;color:#a9c6d6}" \
-    ".led i{width:10px;height:10px;border-radius:50%;background:#2c3e48;border:1px solid #47606e}" \
-    ".led i.gr{background:#5ee07a;border-color:#5ee07a;box-shadow:0 0 6px #5ee07a}" \
-    ".led i.la{background:#f2b33d;border-color:#f2b33d;box-shadow:0 0 6px #f2b33d}" \
-    ".sl{display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-top:1px solid #2a6584}" \
-    ".sl:first-child{border-top:0}.sl span:first-child{color:#a9c6d6}.sl strong{color:#5ee07a}" \
-    "aside a.rf{justify-content:center;margin:14px 12px 0;border:1px solid var(--hd);border-radius:3px;" \
-    "background:var(--bt);color:#fff}aside a.rf:hover{background:#0a4f72}" \
-    "main{flex:999 1 560px;min-width:0;padding:16px 18px 20px}" \
-    "template{display:none}" \
-    "input.def{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}" \
-    "section,.k{background:var(--pn);border:1px solid var(--ln);overflow:hidden}" \
-    "section{margin-bottom:16px}" \
-    "h2{margin:0;display:flex;justify-content:space-between;align-items:center;gap:8px;" \
-    "padding:6px 12px;font-size:13px;color:#fff;background:var(--hd)}" \
-    "h2.id{background:#4f5e68}h2 a{color:#fff;font-size:12px;font-weight:400}" \
-    ".hp{background:var(--sf)}.hp h2{background:var(--ln);color:var(--fg)}" \
-    ".bb{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin:0 -18px -20px;padding:14px 18px;" \
-    "background:var(--sf);border-top:1px solid var(--ln)}" \
-    ".bb a{display:inline-flex;align-items:center;min-height:40px;padding:0 18px;font-weight:700;font-size:12px;" \
-    "color:var(--fg);background:var(--sf);border:1px solid #7d8a94;border-radius:3px;text-decoration:none}" \
-    "table{border-collapse:collapse;width:100%}" \
-    "th,td{padding:5px 14px;text-align:left;vertical-align:top;border-top:1px solid var(--sf)}" \
-    "tr:first-child>*{border-top:0}" \
-    "th{width:36%;width:min(36%,260px);text-align:right;color:var(--lb)}" \
-    "th:after{content:':'}" \
-    "td{font-variant-numeric:tabular-nums}" \
-    ".x{overflow-x:auto}.x th{width:auto;text-align:left;white-space:nowrap;background:var(--sf);" \
-    "border:1px solid var(--ln)}.x th:after{content:none}.x td{border:1px solid var(--sf);white-space:nowrap}" \
-    ".g{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:0 16px}" \
-    ".sw{margin:0 0 12px}.sw a,.sw b{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;" \
-    "border:1px solid #7d8a94;border-radius:3px;background:var(--sf);color:var(--fg);font-weight:700;" \
-    "font-size:12px;text-decoration:none}" \
-    ".sw b{background:var(--bt);border-color:var(--bt);color:#fff}" \
-    ".pg{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 14px 14px;margin:0}" \
-    ".pg a,.pg b{min-width:36px;justify-content:center}.pg span{color:var(--mu)}" \
-    ".t{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}" \
-    ".k{padding:10px 12px;color:var(--mu);border-top:3px solid var(--hd)}" \
-    ".k small{margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}" \
-    ".k b{font-size:22px;color:var(--fg);font-variant-numeric:tabular-nums}" \
-    ".m{height:6px;margin-top:8px;background:var(--sf);overflow:hidden}" \
-    ".m i{display:block;height:100%;background:var(--lk)}" \
-    "main>p.sw{padding:0;background:none;border:0}" \
-    "section>form>p{margin:10px 14px}" \
-    ".b{display:inline-block;padding:1px 8px;border-radius:2px;font-size:11px;font-weight:700;" \
-    "letter-spacing:.06em;text-transform:uppercase;background:var(--id);color:#fff}" \
-    ".s1,.s2,.s4{background:var(--ac);color:#141d23}" \
-    ".s3{background:var(--ok)}" \
-    ".sum{margin:8px 0 0;font-size:18px;font-weight:700;color:var(--fg)}" \
-    "input,select{font:inherit;color:var(--fg);background:var(--pn);border:1px solid #7d8a94;" \
-    "border-radius:2px;padding:5px 8px;max-width:100%}" \
-    "input[type=submit]{min-height:40px;padding:0 24px;font-weight:700;background:var(--bt);" \
-    "border-color:var(--hd);color:#fff;cursor:pointer}" \
-    "small{display:block;margin-top:2px;color:var(--mu)}" \
-    "label{margin-right:14px;white-space:nowrap}" \
-    "p{margin:0 0 16px}section>p{margin:10px 14px;color:var(--mu)}" \
-    "main>p{padding:10px 14px;background:var(--sf);border:1px solid var(--ln);border-left:4px solid var(--ac)}" \
-    ".lg{max-width:440px;margin:6vh auto}.lg section{border:0;background:none}" \
-    ".lg h2{padding:0 0 10px;font-size:20px;color:var(--fg);background:none}.lg section>p{margin:0 0 14px}" \
-    ".lg table th{width:120px}.lg section>p.act{margin:14px 0 0;padding:0;background:none;border:0;text-align:right}" \
-    "section>p.err{color:var(--er);font-weight:700}" \
-    "pre.log{margin:0;padding:10px 14px;max-height:70vh;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;" \
-    "white-space:pre;background:var(--sf);border-top:1px solid var(--ln)}" \
-    "section>p.act,section>form>p.act{margin:0;padding:12px 14px 14px;background:var(--sf);" \
-    "border-top:1px solid var(--ln);text-align:center}" \
-    "footer{padding:10px 18px;font-size:11px;color:var(--mu);background:var(--sf);" \
-    "border-top:1px solid var(--ln);text-align:center}" \
-    "@media(max-width:900px){aside{flex-basis:200px}.g{grid-template-columns:minmax(0,1fr)}}" \
-    "@media(max-width:640px){body{padding:0}.fr{border:0}header{padding:8px 12px}" \
-    "header p{width:100%;text-align:left}h1{font-size:19px}" \
-    "nav.tb{flex-wrap:nowrap;overflow-x:auto}nav.tb a,nav.tb b{flex:0 0 auto;min-width:0;padding:0 14px;white-space:nowrap}" \
-    ".cols{display:block}aside{max-width:none;padding:10px 0 8px}aside [role=img],aside>p,aside a.rf{display:none}" \
-    "aside .pn{display:flex;flex-wrap:wrap;margin:0 12px 8px}.sl{flex:1 1 auto;border-top:0;border-left:1px solid #2a6584}" \
-    ".sl:first-child{border-left:0}aside nav{display:flex;gap:6px;overflow-x:auto;padding:0 12px}" \
-    "aside a,aside b{flex:0 0 auto;min-height:36px;white-space:nowrap;border:1px solid #2a6584;border-radius:3px}" \
-    "aside b{border-color:var(--ac)}main{padding:12px}.bb{margin:0 -12px -12px}" \
-    "section>table th,section>table td{display:block;width:auto;text-align:left}" \
-    "section>table th{padding-bottom:0}section>table td{border-top:0;padding-top:2px}" \
-    "input[type=text],input[type=password],input[type=number],select{width:100%}.lg{margin:16px auto}aside .pn[role=img]{display:none}}"
+    "body{margin:0;font:13px/1.45 Arial,\"Liberation Sans\",sans-serif;color:#192a36;background:#e7ecf1;--blue:#154e69;--navy:#0b374e;--edge:#c0ced8;--pale:#eef3f7;--link:#065d8b;--gold:#ffb43a}" \
+    "a,button{color:var(--link);cursor:pointer;text-decoration:underline}" \
+    "button,input,select{font:inherit}" \
+    "button{padding:0;border:0;background:none}" \
+    "button:hover,a:hover{color:#b04e00}" \
+    "button:focus-visible,a:focus-visible{outline:2px solid orange}" \
+    "input,select{accent-color:#0067a1;border:1px solid #8297a7;padding:5px;background:white;max-width:100%;color:#112432}" \
+    "input[type=text]{width:170px}" \
+    "input[type=checkbox]{vertical-align:middle;margin:0 6px 2px 0}" \
+    ".frame{max-width:1152px;margin:auto;border:1px solid var(--edge);background:white}" \
+    "header,.spread,.head,.bottom,.actions,footer{display:flex;align-items:center;justify-content:space-between;gap:10px}" \
+    "header{padding:12px 19px;background:#fff}" \
+    "header strong{font-size:23px;letter-spacing:-.5px;line-height:1.2}" \
+    "header small{font-size:11px;color:#465766;display:block}" \
+    "header .device{text-align:right;font-size:11.5px}" \
+    ".name{display:flex;gap:12px;align-items:center}" \
+    ".name svg{width:42px;height:42px}" \
+    ".online{color:#176235;font-weight:bold}" \
+    "nav{display:flex;background:var(--blue);border-bottom:3px solid var(--navy)}" \
+    "nav a{color:white;border-right:1px solid #ffffff35;padding:14px 20px;font-size:12px;text-transform:uppercase;text-decoration:none;font-weight:bold;letter-spacing:.35px}" \
+    "nav a:hover,aside a:hover{color:white;background:#206583}" \
+    "nav .sel,nav .sel:hover{background:white;color:#172d3c;box-shadow:inset 0 3px var(--gold)}" \
+    ".shell{display:grid;grid-template-columns:215px minmax(0,1fr)}" \
+    "aside{background:var(--navy);color:white;padding:14px 0;min-height:610px}" \
+    ".lampbox,.meter{margin:0 12px 16px;padding:10px;background:#104760;border:1px solid #286382}" \
+    ".label{font-size:10.5px;letter-spacing:1.1px;text-transform:uppercase;color:#a6c7d7;font-weight:bold;padding:0 14px 7px}" \
+    ".lampbox .label{padding:0 0 8px}" \
+    ".lights{background:#072939;padding:9px 5px;display:flex;justify-content:space-around;font:bold 10px Arial;color:#b8d2dc;text-align:center}" \
+    ".lights i,.led{display:block;width:10px;height:10px;background:#28434f;border:1px solid #52717d;border-radius:50%;margin:0 auto 6px}" \
+    ".lights .on,.led{background:#65ec7e;border-color:#4ed36c;box-shadow:0 0 7px #52d87999}" \
+    ".led{display:inline-block;vertical-align:middle;margin:0 7px 1px 0;width:8px;height:8px;background:#35af5a;border-color:#238a41;box-shadow:none}" \
+    ".meter{padding:0;font-size:12px}" \
+    ".meter div{display:flex;justify-content:space-between;padding:7px 9px;border-bottom:1px solid #31667d}" \
+    ".meter div:last-child{border:none}" \
+    ".meter span{color:#bcdae5}" \
+    ".menu{margin-bottom:19px}" \
+    ".menu a{display:block;width:100%;text-align:left;padding:10px 16px;font-weight:bold;font-size:12px;color:white;border-top:1px solid #275269;text-decoration:none}" \
+    ".menu .sel,.menu .sel:hover{background:white;color:#1a3342;box-shadow:inset 4px 0 var(--gold)}" \
+    ".menu a:before{content:\"\\203a \";margin-right:9px;color:#82b2c7}" \
+    ".menu .sel:before{color:#c17000}" \
+    "main{padding:16px 18px;min-width:0}" \
+    ".head{margin-bottom:14px;flex-wrap:wrap}" \
+    "h1{font-size:18px;line-height:1.2;margin:0;color:#133a50}" \
+    ".muted,small,.hint{font-size:11.5px;color:#536675}" \
+    ".spread{gap:5px;flex-wrap:wrap}" \
+    ".two{display:grid;grid-template-columns:1fr 1fr;gap:14px}" \
+    "section{border:1px solid var(--edge);margin-bottom:14px;min-width:0}" \
+    "h2{margin:-1px;background:var(--navy);color:white;padding:7px 11px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:6px;min-height:33px}" \
+    "h2 button,h2 button:hover{color:white;font-size:12px}" \
+    "h2 .state{text-transform:uppercase;font-size:10px;letter-spacing:.7px;background:#ffffff27;padding:2px 6px}" \
+    "h2 .led{background:#83eb91;border:0;width:7px;height:7px}" \
+    ".scroll{overflow:auto}" \
+    "table{border-collapse:collapse;width:100%;font-size:12.5px}" \
+    "th,td{padding:7px 11px;text-align:left;border-bottom:1px solid #dae2e9}" \
+    "th{background:#e3eaf0;color:#2b4354;font-weight:bold;white-space:nowrap;font-size:12px}" \
+    "tr:last-child td{border-bottom:none}" \
+    "td+td,th+th{border-left:1px solid #dbe3e9}" \
+    ".kv td:first-child,.matrix td:first-child{background:var(--pale);font-weight:bold;width:40%;text-align:right;color:#364e5e}" \
+    ".matrix td:first-child{width:24%}" \
+    ".matrix td:not(:first-child){width:38%}" \
+    ".matrix th:not(:first-child){background:#406377;color:white}" \
+    ".matrix .led{background:#69e585;border:0}" \
+    ".fail{color:#a63317;font-weight:bold}" \
+    ".fail:before{content:\"!\";display:inline-block;text-align:center;width:14px;line-height:14px;background:#b54321;color:white;margin-right:6px;font-size:11px}" \
+    ".list{white-space:nowrap}" \
+    ".list td{padding-block:10px}" \
+    ".bottom{background:#f4f7f9;padding:8px 11px;border-top:1px solid #d1dde4;font-size:12px}" \
+    ".action,.secondary,.tabs a{background:#075c84;color:white;font-size:12px;font-weight:bold;letter-spacing:.25px;padding:8px 16px;border:1px solid #064466;text-decoration:none;border-radius:2px}" \
+    ".secondary,.tabs a{background:linear-gradient(white,#e1e7eb);color:#263c4a;border-color:#97a9b6}" \
+    ".action:hover,.secondary:hover,.tabs a:hover,.tabs a.sel{color:white;background:#144964}" \
+    ".tabs{display:flex;gap:4px;flex-wrap:wrap}" \
+    ".tabs a{padding:7px 13px}" \
+    ".actions{justify-content:flex-start;flex-wrap:wrap}" \
+    ".actions .hint{margin-left:auto}" \
+    ".help{padding:11px 13px;font-size:12.5px;line-height:1.55}" \
+    ".help p{margin:0 0 10px}" \
+    ".help p:last-child{margin:0}" \
+    ".note{border-left:3px solid #e5a02b;background:#fff7e4;padding:9px 12px;font-size:12px;margin-bottom:14px;color:#533f1f}" \
+    ".checkgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px 12px}" \
+    ".checkgrid label{white-space:nowrap}" \
+    ".form td:first-child{width:24%;vertical-align:top;padding-top:10px}" \
+    ".form small{display:block;margin-top:4px}" \
+    ".minor{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:13px;font-size:12px}" \
+    ".minor .sel{font-weight:bold;color:var(--navy);text-decoration:none}" \
+    "footer{border-top:1px solid var(--edge);background:#f1f5f7;color:#536577;font-size:11px;padding:8px 14px}" \
+    "pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 13px;font:12px/1.8 monospace}" \
+    ".c{--navy:#103748;--blue:#194d62;--pale:#f2f4f4;--link:#005977}" \
+    ".c nav .sel{background:#ffc355;color:#192f39}" \
+    ".c nav{border-color:#edaa32}" \
+    ".c .shell{grid-template-columns:190px minmax(0,1fr)}" \
+    ".c h2{background:#405b68}" \
+    ".c main{padding:15px}" \
+    ".c .tabs a.sel{background:#0c4c66}" \
+    ".c .help{background:#fffbe9}" \
+    ".c .help p{margin-bottom:15px}" \
+    ".rail{display:grid;grid-template-columns:minmax(0,1fr) 215px;gap:14px}" \
+    ".rail>section{align-self:start}" \
+    ".rail>section h2{background:#ffcf73;color:#302816}" \
+    ".c .checkgrid{grid-template-columns:repeat(4,1fr)}" \
+    ".c .form td:first-child{width:29%}" \
+    ".c .actions .hint{width:100%}" \
+    "@media(max-width:960px){.rail{grid-template-columns:1fr}" \
+    ".two{grid-template-columns:1fr;gap:0}" \
+    ".checkgrid{grid-template-columns:repeat(3,1fr)}" \
+    "nav{flex-wrap:wrap}" \
+    "nav a{padding:10px}" \
+    ".frame{border:0}" \
+    "}" \
+    "@media(max-width:700px){body .frame .shell{display:block}" \
+    "aside{min-height:0;padding:0}" \
+    ".lampbox,.meter,.label{display:none}" \
+    ".menu{display:flex;flex-wrap:wrap;margin:0}" \
+    ".menu a{width:auto;padding:8px 10px}" \
+    ".menu a:before{display:none}" \
+    ".menu+.menu{display:none}" \
+    "nav a{width:33.33%;font-size:10px;padding:10px 2px}main,.c main{padding:12px 9px}" \
+    ".name svg{width:28px;height:28px}" \
+    ".name{gap:5px}" \
+    "header{padding:10px}" \
+    "header strong{font-size:19px}" \
+    "header .device,header small{font-size:10px}" \
+    ".checkgrid,.c .checkgrid{grid-template-columns:1fr 1fr;gap:6px}" \
+    ".form td:first-child{width:25%}" \
+    "td,th{padding:6px;font-size:12px}" \
+    ".form td input[type=text]{width:130px}" \
+    ".head{gap:7px}" \
+    ".bottom{flex-wrap:wrap}" \
+    ".tabs a{padding:6px 9px}" \
+    ".matrix td{white-space:nowrap}" \
+    ".actions .hint{width:100%}" \
+    ".minor{gap:10px}" \
+    "footer{font-size:10px}" \
+    ".rail{gap:0}" \
+    ".head h1{font-size:16px}" \
+    "}" \
+    "body{--paper:#fff;--ink:#192a36;--subtle:#f4f7f9;--mut:#536675;--border:#dae2e9;--head:#e3eaf0;--help:#fffbe9;--warning:#a63317}" \
+    "body,header,.frame,th,h1,.kv td:first-child,.minor .sel{color:var(--ink)}" \
+    "header,.frame,.menu .sel,.menu .sel:hover,.pop{background:var(--paper);color:var(--ink)}" \
+    "td,th,td+td,th+th,.bottom{border-color:var(--border)}" \
+    "th{background:var(--head)}" \
+    "footer,.bottom{background:var(--subtle)}" \
+    "footer,.muted,.hint,small,header small{color:var(--mut)}" \
+    ".c .help{background:var(--help)}" \
+    ".c h2{background:#345364}" \
+    ".fail{color:var(--warning)}" \
+    "#themes button[aria-pressed=true]{font-weight:bold;text-decoration:none;color:inherit}" \
+    ".menu .nested{padding:8px 12px 8px 31px;font-weight:normal;background:#082b3e}" \
+    ".menu .nested.sel{color:#ffc765;background:#082637;font-weight:bold}" \
+    ".menu .nested:before{content:\"\\2013 \";margin-right:7px}" \
+    ".pop{width:min(930px,96vw);padding:0;border:1px solid var(--edge);max-height:95vh;overflow:auto}" \
+    ".pop::backdrop{background:#001422a8}" \
+    ".pop h2{background:var(--navy);padding:10px 15px}" \
+    ".pop .tabs{margin:12px 14px}" \
+    ".pop .pic{margin:12px 14px}" \
+    ".pop canvas{width:100%;height:auto;display:block}" \
+    ".pop pre{max-height:49vh;overflow:auto;background:var(--pale);padding:12px;margin:12px 14px;border:1px solid var(--border)}" \
+    ".thumb{display:block;border:1px solid #49606c;background:#10161b;line-height:0}" \
+    ".thumb:hover{outline:2px solid var(--gold)}" \
+    ".thumb canvas{display:block;width:112px;height:42px}" \
+    ".history td{padding:8px}" \
+    ".history tr:nth-child(even){background:var(--pale)}" \
+    ".permission{padding:15px 14px;border-top:1px solid var(--edge);background:var(--pale);font-weight:bold}" \
+    ".permission input{accent-color:#16744a}" \
+    ".report{padding:10px 12px;background:var(--subtle);border-top:1px solid var(--edge)}" \
+    ".report b{display:block;margin-bottom:3px}" \
+    "@media(max-width:700px){.menu .nested{padding:8px}" \
+    ".menu .nested:before{display:none}" \
+    ".menu{display:flex}" \
+    ".history th:nth-child(3),.history td:nth-child(3),.history th:nth-child(4),.history td:nth-child(4){display:none}" \
+    ".history td,.history th{padding:6px 4px;font-size:11px}" \
+    ".history .fail{white-space:normal}" \
+    ".thumb canvas{width:72px;height:35px}" \
+    ".history td:nth-child(5){white-space:normal}" \
+    ".history .fail:before{display:none}" \
+    ".name small{max-width:105px}" \
+    ".c .rail>section{margin-top:10px}" \
+    "}" \
+    ".pop canvas{max-height:calc(95vh - 209px);object-fit:contain;background:#10161b}" \
+    ".pop .pic small{display:block;padding-top:6px}" \
+    ".pop .bottom{gap:8px}" \
+    ".pop .bottom span{flex:1}" \
+    "@media(max-width:700px){.pop canvas{max-height:50vh}" \
+    ".pop .bottom span{flex-basis:100%}" \
+    "h2{flex-wrap:wrap}" \
+    "}" \
+    ".directory,form+section[data-pane=dreamcast]{margin-top:20px}.directory td{overflow-wrap:anywhere}.directory tbody tr:nth-child(odd),.routes tbody tr:nth-child(even){background:var(--pale)}" \
+    ".routes input[type=text],.routes select,.profiles input[type=text],.profiles select{width:100%;min-width:0}" \
+    ".routes td,.routes th,.profiles td,.profiles th{padding:8px 6px;overflow-wrap:anywhere}" \
+    ".routes.ready{table-layout:fixed}.routes.ready th:last-child{width:60px}.routes.ready th:nth-child(3){width:26%}" \
+    ".routes .remove{color:var(--warning)}.routes tr:focus-within{background:var(--help)}" \
+    ".routegrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end;padding:5px}" \
+    ".routegrid label{display:block;font-weight:bold}.routegrid label:nth-child(5){grid-column:span 2}" \
+    ".routegrid input,.routegrid select{display:block;margin-top:4px}.routeactions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" \
+    ".routes:not(.ready){min-width:720px}.profiles th:first-child{width:34px}" \
+    "@media(max-width:700px){" \
+    ".routegrid{grid-template-columns:repeat(2,minmax(0,1fr))}.routeactions{grid-column:1/-1}" \
+    ".routes.ready,.routes.ready tbody,.routes.ready tr,.routes.ready td{display:block}" \
+    ".routes.ready thead{display:none}.routes.ready td{padding:5px 10px;border:none}" \
+    ".routes.ready td[data-label]:before{display:inline-block;width:42%;content:attr(data-label);font-weight:bold}" \
+    ".routes.ready tr{padding:5px 0;border-top:1px solid var(--border)}" \
+    ".profiles td,.profiles th{padding:5px 2px}.profiles th:first-child{width:19px}" \
+    "}" \
+    ".accounts input{width:100%!important;min-width:0;background:var(--paper);color:var(--ink)}" \
+    ".accounts td,.accounts th{padding:8px}" \
+    ".accounts th:first-child{width:34px}" \
+    ".accounts th:last-child{width:78px}" \
+    ".accounts{table-layout:fixed}" \
+    ".accounts .remove{color:var(--warning)}" \
+    ".accounts tr:nth-child(even){background:var(--pale)}" \
+    ".accounts input::placeholder{color:var(--mut)}" \
+    "#adduser:disabled{opacity:.55;cursor:default}" \
+    "#accountNote{font-size:12px;text-align:right}" \
+    "#serviceNote{margin-top:10px}" \
+    "@media(max-width:700px){.accounts td,.accounts th{padding:5px 3px}" \
+    ".accounts th:first-child{width:23px}" \
+    ".accounts th:last-child{width:57px}" \
+    ".accounts input{font-size:12px;padding:6px 3px}" \
+    "}" \
+    "#statusDetails{scroll-margin-top:10px}" \
+    ".statusgrid td{padding:6px 9px}" \
+    ".statusgrid .kv td:first-child{width:47%}" \
+    ".rates th,.rates td{white-space:nowrap;padding:7px 8px}" \
+    ".rates th{font-size:11.5px}" \
+    ".rates td{font-size:12px}" \
+    ".statusgrid .secondary{display:inline-block;margin-bottom:12px}" \
+    "button:disabled{opacity:.65;cursor:default}" \
+    "input[type=file]{width:200px}" \
+    "@media(max-width:700px){.statusgrid .kv td{overflow-wrap:anywhere}" \
+    ".rates td,.rates th{padding:6px}" \
+    ".statusgrid .kv td:first-child{width:43%}" \
+    "#updateMessage{display:block;max-width:245px}" \
+    "}" \
+    ".rail>div,.statusgrid>div{min-width:0}" \
+    ".frame{margin:16px auto}" \
+    "h2{line-height:1.45;margin:-1px -1px 0}" \
+    "h2 a,h2 a:hover,h2 small{color:white;font-size:12px}" \
+    "aside{display:flex;flex-direction:column}" \
+    ".lampbox{order:-2}" \
+    ".submenu{order:-1}" \
+    ".rf{align-self:center}" \
+    "body.c .shell .menu a.nested.sel,body.c .shell .menu a.nested.sel:hover{background:#082637;color:#ffc765}" \
+    ".c nav a.sel:hover{background:#ffc355;color:#192f39}" \
+    ".x{overflow:auto}textarea{max-width:100%;background:var(--paper);color:var(--ink)}" \
+    "form{margin:0}" \
+    "section>p,section>form>p,.lg p{padding:9px 12px;margin:0}" \
+    "td small{display:block}[data-pane=basic] td small{display:inline;margin-left:4px;color:inherit;font-size:inherit}" \
+    "tr>th:first-child:not(:last-child){white-space:normal}" \
+    "section>table tr>th:only-of-type,form>table tr>th:only-of-type{background:var(--pale);width:40%;text-align:right;font-size:12.5px;color:var(--ink);white-space:normal}" \
+    "main .rail form section>table tr>th:only-of-type{width:29%;vertical-align:top;padding-top:10px}" \
+    "main .rail form .wide>table tr>th:only-of-type{width:40%;vertical-align:middle;padding-top:7px}" \
+    ".statusgrid section>table tr>th:only-of-type{width:47%;padding:6px 9px}" \
+    "input[type=submit],input[type=button],input[type=reset]{cursor:pointer;font-size:12px;padding:8px 16px;font-weight:bold;letter-spacing:.25px;border-radius:2px}" \
+    "input[type=submit]:not(.secondary),input[type=button]:not(.no){background:#075c84;color:white;border-color:#064466}" \
+    ".pop h2 button{color:white}.pop .bottom{flex-wrap:wrap}.pop .bottom .sendnote{padding:0;flex:1}.pop .tabs .copy{margin-left:auto}" \
+    ".pop .bottom span:empty{display:none}.pop .bottom .sendnote:empty{display:block}" \
+    "tr>th+td{border-left:1px solid var(--border)}.actions+section{margin-top:14px}.meter .sl span:last-child{color:white}" \
+    "@media(max-width:700px){.pop .bottom .sendnote{flex-basis:100%}.history{table-layout:fixed}.history th{white-space:normal}.history th:nth-child(2){width:36px}.history th:last-child{width:48px}.history th:nth-child(6){width:83px}}" \
+    "input.def,.off{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}" \
+    "main .rail form section>table{table-layout:fixed}main .rail form section>table.list{table-layout:auto}main .rail form section>table th{overflow-wrap:anywhere}" \
+    ".lg{max-width:440px;margin:45px auto}" \
+    ".single{display:block}" \
+    ".lg input{max-width:100%}" \
+    ".ov{position:fixed;inset:0;background:#001422a8;display:flex;z-index:5}" \
+    ".pop{margin:auto}" \
+    ".pop textarea{margin:0 14px;width:calc(100% - 28px);height:48vh;background:var(--pale);color:var(--ink);border:1px solid var(--edge);font:12px/1.8 monospace;padding:12px}" \
+    ".pop .bottom{margin:0}" \
+    ".pop .tabs a[aria-selected=true]{background:#0c4c66;color:white}" \
+    ".sendnote{padding:9px 14px;overflow-wrap:anywhere}" \
+    ".thumb{width:fit-content}" \
+    ".thumb canvas{pointer-events:none}" \
+    ".pop .pic{overflow:auto}" \
+    ".log{max-height:70vh;overflow:auto}" \
+    "summary{cursor:pointer;color:var(--link)}" \
+    "details{margin-top:14px}" \
+    "[hidden]{display:none!important}" \
+    ".rail>section{grid-column:2;grid-row:1}" \
+    ".rail>div{grid-column:1;grid-row:1}" \
+    "@media(max-width:960px){.rail>section{grid-column:1;grid-row:2}" \
+    "}" \
+    "@media(max-width:700px){.frame{margin:0}" \
+    ".rf{display:none}" \
+    ".submenu{width:100%}" \
+    ".checkgrid label{white-space:normal}" \
+    ".tabs a{padding:6px 9px}" \
+    "section>table{table-layout:fixed}" \
+    "td,th{overflow-wrap:anywhere}" \
+    ".name svg{flex-shrink:0}" \
+    "nav a{text-align:center}" \
+    ".pop .bottom{flex-wrap:wrap}" \
+    ".menu a{white-space:nowrap}" \
+    "}" \
+    ":root[data-theme=light]{color-scheme:light}" \
+    "[data-theme=dark] body{color-scheme:dark;--paper:#131c22;--ink:#e3e9ed;--subtle:#17252d;--mut:#afc1cb;--border:#2c3d47;--head:#213541;--help:#29281f;--warning:#ff9b88;--pale:#192a34;--edge:#354954;--link:#83cbf1;--navy:#08293a;--blue:#0f3a50;background:#0b1115}" \
+    "[data-theme=dark] body header svg rect{fill:#2a637a}" \
+    "[data-theme=dark] body header svg path{stroke:#79b3ca}" \
+    "[data-theme=dark] body .menu .sel{background:#254c5e}" \
+    "[data-theme=dark] .meter,[data-theme=dark] .lampbox{background:#10384a}" \
+    "[data-theme=dark] h2{background:#264657}" \
+    "[data-theme=dark] input,[data-theme=dark] select{background:#0d181f;color:var(--ink);border-color:#59717d}" \
+    "[data-theme=dark] .secondary,[data-theme=dark] .tabs a:not(.sel){color:var(--ink);background:#243641;border-color:#506773}" \
+    "[data-theme=dark] .action,[data-theme=dark] .tabs a.sel{background:#185b7c;border-color:#427993}" \
+    "[data-theme=dark] a:hover,[data-theme=dark] a:where(:not(.sel)):hover{color:#ffc465}" \
+    "[data-theme=dark] .menu a:where(:not(.sel)):hover{background:#214d62}" \
+    "[data-theme=dark] .online{color:#86e597}" \
+    "[data-theme=dark] .note{background:#302c1f;color:#f0d799}" \
+    "@media(prefers-color-scheme:dark){:root:not([data-theme]) body{color-scheme:dark;--paper:#131c22;--ink:#e3e9ed;--subtle:#17252d;--mut:#afc1cb;--border:#2c3d47;--head:#213541;--help:#29281f;--warning:#ff9b88;--pale:#192a34;--edge:#354954;--link:#83cbf1;--navy:#08293a;--blue:#0f3a50;background:#0b1115}" \
+    ":root:not([data-theme]) body header svg rect{fill:#2a637a}" \
+    ":root:not([data-theme]) body header svg path{stroke:#79b3ca}" \
+    ":root:not([data-theme]) body .menu .sel{background:#254c5e}" \
+    ":root:not([data-theme]) .meter,:root:not([data-theme]) .lampbox{background:#10384a}" \
+    ":root:not([data-theme]) h2{background:#264657}" \
+    ":root:not([data-theme]) input,:root:not([data-theme]) select{background:#0d181f;color:var(--ink);border-color:#59717d}" \
+    ":root:not([data-theme]) .secondary,:root:not([data-theme]) .tabs a:not(.sel){color:var(--ink);background:#243641;border-color:#506773}" \
+    ":root:not([data-theme]) .action,:root:not([data-theme]) .tabs a.sel{background:#185b7c;border-color:#427993}" \
+    ":root:not([data-theme]) a:hover,:root:not([data-theme]) a:where(:not(.sel)):hover{color:#ffc465}" \
+    ":root:not([data-theme]) .menu a:where(:not(.sel)):hover{background:#214d62}" \
+    ":root:not([data-theme]) .online{color:#86e597}" \
+    ":root:not([data-theme]) .note{background:#302c1f;color:#f0d799}" \
+    "}" \
+    "body.c .shell .menu a.sel:hover:not(.nested){color:var(--ink)}" \
+    ".c h2 a:hover{color:white}" \
+    ".c .rail>section h2{background:#ffcf73;color:#302816}"
 
 /* The head and the frame down to the open <main>. title: after the name in
  * <title>; head: more lines for <head>; active: the tab of this page (the
@@ -163,6 +366,11 @@
 #define PAGE_TAB_FXO 11
 #define PAGE_TAB_RADIUS 12
 #define PAGE_TAB_SYSLOG 13
+#define PAGE_TAB_DIAG 14
+#define PAGE_TAB_WEBTV 15
+#define PAGE_TAB_PROFILES 16
+#define PAGE_TAB_PPP 17
+#define PAGE_TAB_L2TP 18
 /* The Dreamcast tab is shown only while a port has that service. Whoever
  * knows the settings says so before a page is made (the settings pages by
  * themselves, the server for the others); defined in status.c. */
@@ -179,6 +387,7 @@ extern void (*page_side)(sbuf_t *b);
 extern const char *page_model;
 /* the look the viewer chose with the switch in the header (its cookie,
  * httpd.c): 0 the browser's, 1 light, 2 dark; set before each page */
+extern int page_auto_reports;
 extern int page_theme;
 /* a mark of the style sheet's text for its address (/ui.css?v=), so a
  * browser that keeps it fetches a changed one at once; set by httpd_init,
@@ -194,18 +403,19 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     static const struct { const char *href, *label; } tabs[] = {
         { "/", "Lines" }, { "/line", "Line Settings" }, { "/modem", "Modem Settings" }, { "/users", "Users" },
         { "/network", "Network" }, { "/system", "System" }, { "/firmware", "Firmware" },
-        { "/calls", "Call Log" }, { "/dreamcast", "Consoles" }, { "/bbs", "BBS" },
+        { "/calls", "Call Log" }, { "/dreamcast", "Consoles" }, { "/bbs", "BBS Directory" },
         { "/services", "Numbers" }, { "/dialout", "Modem (FXO)" }, { "/radius", "RADIUS" },
-        { "/syslog", "System Log" },
+        { "/syslog", "System Log" }, { "/diagnostics", "Diagnostics" }, { "/webtv", "WebTV" },
+        { "/profiles", "Modem Profiles" }, { "/ppp", "Internet / PPP" }, { "/l2tp", "L2TP" },
     };
     /* the sections and their pages, in the order they are shown; -1 ends a section */
-    static const struct { const char *label; signed char tab[4]; } sections[] = {
+    static const struct { const char *label; signed char tab[9]; } sections[] = {
         { "Status",         { 0, 7, PAGE_TAB_SYSLOG, -1 } },
         { "Phone Lines",    { 1, PAGE_TAB_FXO, -1 } },
         { "Modem",          { 2, -1 } },
-        { "Users",          { 3, PAGE_TAB_RADIUS, -1 } },
-        { "Services",       { PAGE_TAB_BBS, PAGE_TAB_SERVICES, PAGE_TAB_CONSOLES, -1 } },
-        { "Administration", { 4, 5, PAGE_TAB_FIRMWARE, -1 } },
+        { "Users",          { 3, -1 } },
+        { "Services",       { PAGE_TAB_SERVICES, PAGE_TAB_PROFILES, PAGE_TAB_PPP, PAGE_TAB_L2TP, PAGE_TAB_WEBTV, PAGE_TAB_BBS, PAGE_TAB_CONSOLES, PAGE_TAB_RADIUS, -1 } },
+        { "Administration", { 4, 5, PAGE_TAB_DIAG, PAGE_TAB_FIRMWARE, -1 } },
     };
     int s, k, here = -1;
 
@@ -217,18 +427,18 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
                "<title>" PAGE_NAME " "); sb_puts(b, title);
     sb_puts(b, "</title>\n<link rel=\"stylesheet\" href=\"/ui.css?v="); sb_puts(b, page_mark[0] ? page_mark : V90D_VERSION);
     sb_puts(b, "\">\n<script src=\"/ui.js?v="); sb_puts(b, page_mark[0] ? page_mark : V90D_VERSION);
-    sb_puts(b, "\" defer></script>\n</head><body>\n");
+    sb_puts(b, "\" defer></script>\n</head><body class=c>\n");
     sb_puts(b,
-               "<div class=\"fr\"><header><h1>" PAGE_LOGO PAGE_NAME "<small>Dial-up Access Server &middot; v90d</small></h1>"
-               "<p>Firmware Version: <b>" V90D_VERSION "</b>");
+               "<div class=frame><header><div class=name>" PAGE_LOGO "<div><strong>" PAGE_NAME "</strong>" "<small>Dial-up Access Server &middot; v90d</small></div></div>"
+               "<div class=device>Firmware Version: <b>" V90D_VERSION "</b>");
     if (!alone) {
         sb_puts(b, "<br>");
         if (page_model) { sb_puts(b, "Model: <b>"); sb_puts(b, page_model); sb_puts(b, "</b> &middot; "); }
-        sb_puts(b, "<a href=\"/logout\">Logout</a>");
+        sb_puts(b, "<a href=\"/firmware\">Firmware</a>");
     }
     {   /* the look: the browser's, or the one the switch below chose */
         static const char *const names[3] = { "Auto", "Light", "Dark" }, *const vals[3] = { "auto", "light", "dark" };
-        const char *back = alone ? "/login" : tabs[active].href;
+        const char *back = alone ? "/login" : active < 0 ? "/settings" : tabs[active].href;
         int t;
         sb_puts(b, "<br>Theme: ");
         for (t = 0; t < 3; t++) {
@@ -240,43 +450,61 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
             }
         }
     }
-    sb_puts(b, "</p></header>\n<nav class=\"tb\">");
+    sb_puts(b, "</div></header>\n<nav class=\"tb\">");
     if (alone) {
-        sb_puts(b, "<b>"); sb_puts(b, alone); sb_puts(b, "</b></nav>\n<div class=\"cols\"><main>\n");
+        sb_puts(b, "<b>"); sb_puts(b, alone); sb_puts(b, "</b></nav>\n<div class=single><main>\n");
         return;
     }
     for (s = 0; s < (int)(sizeof sections / sizeof sections[0]); s++) {
         int first = -1;
-        for (k = 0; k < 4 && sections[s].tab[k] >= 0; k++) {
+        for (k = 0; k < 9 && sections[s].tab[k] >= 0; k++) {
             int i = sections[s].tab[k];
-            if (i == PAGE_TAB_CONSOLES && !page_consoles_tab && i != active) continue;
+
             if (i == PAGE_TAB_FXO && !page_fxo_tab) continue;
             if (first < 0) first = i;
             if (i == active) here = s;
         }
-        sb_puts(b, "<a"); if (here == s) sb_puts(b, " class=\"on\"");
+        sb_puts(b, "<a"); if (here == s) sb_puts(b, " class=\"sel\"");
         sb_puts(b, " href=\""); sb_puts(b, tabs[first].href); sb_puts(b, "\">");
         sb_puts(b, sections[s].label); sb_puts(b, "</a>");
     }
-    sb_puts(b, "</nav>\n<div class=\"cols\"><aside>");
+    sb_puts(b, "</nav>\n<div class=shell><aside>");
     if (page_side) page_side(b);
     if (here >= 0) {
-        sb_puts(b, "<p>"); sb_puts(b, sections[here].label); sb_puts(b, "</p><nav>");
-        for (k = 0; k < 4 && sections[here].tab[k] >= 0; k++) {
+        sb_puts(b, "<div class=submenu><div class=label>"); sb_puts(b, sections[here].label); sb_puts(b, "</div><div class=menu>");
+        for (k = 0; k < 9 && sections[here].tab[k] >= 0; k++) {
             int i = sections[here].tab[k];
             const char *label = i == 2 && page_fxo_tab ? "Modem (FXS)" : tabs[i].label;
-            if (i == PAGE_TAB_CONSOLES && !page_consoles_tab && i != active) continue;
+
             if (i == PAGE_TAB_FXO && !page_fxo_tab) continue;
-            if (i == active) { sb_puts(b, "<b>"); sb_puts(b, label); sb_puts(b, "</b>"); }
-            else {
-                sb_puts(b, "<a href=\""); sb_puts(b, tabs[i].href); sb_puts(b, "\">");
-                sb_puts(b, label); sb_puts(b, "</a>");
+            sb_puts(b, i == active ? "<a class=\"sel\" aria-current=page href=\"" : "<a href=\"");
+            sb_puts(b, tabs[i].href); sb_puts(b, "\">"); sb_puts(b, label); sb_puts(b, "</a>");
+            if (i == active) {
+                if (i == 2) sb_puts(b, "<a class=nested href=#basic>Basic</a><a class=nested href=#repair>Line repair</a>"
+                                      "<a class=nested href=#advanced>Advanced</a>");
+                if (i == 1) sb_puts(b, "<a class=nested href=#telephone>Telephone line</a><a class=nested href=#limits>Call limits</a>");
+                if (i == 5) sb_puts(b, "<a class=nested href=#general>General</a><a class=nested href=#maintenance>Maintenance</a>");
+                if (i == PAGE_TAB_CONSOLES) sb_puts(b, "<a class=nested href=#dreamcast>Dreamcast</a><a class=nested href=#saturn>Saturn</a>");
             }
         }
-        sb_puts(b, "</nav><a class=\"rf\" href=\""); sb_puts(b, tabs[active].href); sb_puts(b, "\">Refresh</a>");
+        sb_puts(b, "</div></div><a class=\"rf action\" href=\""); sb_puts(b, tabs[active].href); sb_puts(b, "\">Refresh</a>");
     }
     sb_puts(b, "</aside><main>\n");
 }
+
+static inline void page_help(sbuf_t *b, const char *help)
+{
+    sb_puts(b, "<div class=rail><section><h2>Help for this page</h2><div class=help>");
+    sb_puts(b, help);
+}
+#define PAGE_HELP_END "</div></section><div>"
+static inline void page_rail(sbuf_t *b, const char *help)
+{
+    page_help(b, help);
+    sb_puts(b, PAGE_HELP_END);
+}
+
+#define PAGE_RAIL_END "</div></div>"
 
 /* The pages' one script, served at /ui.js (the policy allows script from
  * the box only, none inline). It does three things, and without it every
@@ -312,11 +540,13 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " if(!t||!r||!t.innerHTML||!r.insertAdjacentHTML)return;\n" \
     " if(e.preventDefault)e.preventDefault();\n" \
     " var n=r.getElementsByTagName('tr').length,m=+b.getAttribute('data-max');\n" \
+    " var empty=r.querySelector('tr[hidden]');if(empty){empty.hidden=false;b.disabled=n>=m&&!r.querySelector('tr[hidden]');empty.querySelector('input').focus();return false;}\n" \
     " if(n<m){\n" \
     "  r.insertAdjacentHTML('beforeend',t.innerHTML.replace(/IDX/g,String(n)));\n" \
     "  var f=r.getElementsByTagName('tr')[n].getElementsByTagName('input')[0];if(f&&f.focus)f.focus();\n" \
     " }\n" \
     " if(n+1>=m)b.disabled=true;\n" \
+    " if(r.id==='urows')accounts();else routes();\n" \
     " return false;\n" \
     "}\n" \
     "function make(tag,cls,text,to){\n" \
@@ -332,16 +562,16 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " d.body.removeChild(pop);pop=null;\n" \
     " if(from&&from.focus)from.focus();\n" \
     "}\n" \
-    "function show(text,q){\n" \
+    "function show(text,q,picture){\n" \
     " close();\n" \
     " pop=make('div','ov','',d.body);\n" \
     " var w=make('div','pop','',pop);w.setAttribute('role','dialog');w.setAttribute('aria-modal','true');\n" \
     " w.setAttribute('aria-label','Call log');\n" \
-    " make('h2','','Call log',w);\n" \
-    " var l=make('div','sw','',w),tb=[make('a','','Log',l),make('a','','Start-up picture',l)],\n" \
+    " var title=make('h2','',text.split('\\n')[0].replace(/^Port /,'Line '),w),x=make('button','','Close',title);\n" \
+    " var l=make('div','tabs','',w),tb=[make('a','','Log',l),make('a','','Start-up picture',l)],\n" \
     "  pn=[make('div','','',w),make('div','pic','',w)],i,\n" \
     "  t=make('textarea','','',pn[0]);t.readOnly=true;t.setAttribute('wrap','off');t.value=text;\n" \
-    " var p=make('p','','',w),s=make('span','','',p),c=button('Copy',p),x=button('Close',p);x.className='no';\n" \
+    " var p=make('p','bottom','',w),s=make('span','','',p),c=make('button','copy','Copy log',l),settings;\n" \
     " l.setAttribute('role','tablist');l.setAttribute('aria-label','Call log');\n" \
     " for(i=0;i<2;i++){\n" \
     "  tb[i].id='ct'+i;tb[i].tabIndex=0;tb[i].setAttribute('role','tab');tb[i].setAttribute('aria-controls','cp'+i);\n" \
@@ -354,7 +584,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  for(i=0;i<2;i++)tb[i].setAttribute('aria-selected',i===k?'true':'false');\n" \
     "  pn[0].className=k?'off':'';pn[0].setAttribute('aria-hidden',k?'true':'false');\n" \
     "  if(k)pn[1].removeAttribute('hidden');else pn[1].setAttribute('hidden','');\n" \
-    "  pop.at=k;pop.stops=[tb[0],tb[1],k?pn[1]:t,c];if(send&&!send.disabled)pop.stops.push(send);pop.stops.push(x);\n" \
+    "  pop.at=k;c.hidden=!!k;pop.stops=[x,tb[0],tb[1]];if(!k)pop.stops.push(c);pop.stops.push(k?pn[1]:t);if(settings)pop.stops.push(settings);if(send&&!send.disabled)pop.stops.push(send);\n" \
     " }\n" \
     " l.onkeydown=function(e){\n" \
     "  e=e||window.event;var k=e.keyCode,j=e.target===tb[1]?1:0;\n" \
@@ -380,12 +610,12 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "   if(dialog!==pop)return;\n" \
     "   var msg=r.responseText||'',ok=r.status===200&&/^text\\/plain/.test(r.getResponseHeader('Content-Type')||'');\n" \
     "   if(!ok&&!note)return;\n" \
-    "   if(!note){note=make('div','sendnote','',w);note.setAttribute('role','status');}\n" \
+    "   if(!note){note=make('span','sendnote','',p);settings=make('a','','Diagnostics settings',p);settings.href='/diagnostics';note.setAttribute('role','status');}\n" \
     "   if(!ok)msg=r.status===404?'Recording no longer available.':'Could not check upload. Reopen the call log.';\n" \
     "   if(ok&&msg.indexOf('https://')===0){\n" \
-    "    if(!send){send=button('Send recording',p);p.insertBefore(send,x);}\n" \
+    "    if(!send){send=button('Send once',p);send.title='Send recording';}\n" \
     "    send.disabled=false;send.onclick=function(){recording(msg);};\n" \
-    "    note.textContent=(waiting?'Upload failed. Try again. ':'')+'Send start-up and any retrain audio, modem diagnostics and device ID to '+msg;\n" \
+    "    note.textContent=(waiting?'Upload failed. Try again. ':'')+'Send start-up and retrain audio, redacted call and system logs, modem diagnostics and device ID to '+msg;\n" \
     "   }else{\n" \
     "    if(send)send.disabled=true;\n" \
     "    note.textContent=msg;\n" \
@@ -397,7 +627,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " }\n" \
     " if(q)recording();\n" \
     " x.onclick=close;\n" \
-    " pick(0);\n" \
+    " pick(picture?1:0);\n" \
     " pop.onclick=function(e){if((e||window.event).target===pop)close();};\n" \
     " x.focus();\n" \
     " if(q&&window.DataView)pic(pn[1],q,ask);\n" \
@@ -437,11 +667,8 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  g.fillStyle='#e3e9ed';g.fillText(ev[i].t,0,0);g.restore();\n" \
     " }\n" \
     "}\n" \
-    "function pic(s,q,me){\n" \
-    " var f=new XMLHttpRequest(),j=new XMLHttpRequest(),n=0;\n" \
-    " function done(){\n" \
-    "  if(++n<2||me!==ask)return;\n" \
-    "  var u=null,p=[],o=0,i,e,ev=[],out=false;\n" \
+    "function decode(f,parts){\n" \
+    "  var u=null,p=parts,o=0,i;\n" \
     "  if(f.status===200&&f.response){\n" \
     "   u=new DataView(f.response);\n" \
     "   for(i=0;i<2;i++){\n" \
@@ -450,11 +677,43 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "    o+=14+p[i].n*p[i].b;if(u.byteLength<o||!p[i].b||!p[i].r){u=null;break;}\n" \
     "   }\n" \
     "  }\n" \
+    "  return u;\n" \
+    "}\n" \
+    "function thumbs(){\n" \
+    " var links=d.querySelectorAll('#calls a[data-pop]'),counts={},at=0;\n" \
+    " function next(){\n" \
+    "  if(at>=links.length)return;\n" \
+    "  var link=links[at++],q=link.href.split('?')[1],port=q.split('&')[0],f=new XMLHttpRequest();\n" \
+    "  counts[port]=(counts[port]||0)+1;\n" \
+    "  if(counts[port]>4)return next();\n" \
+    "  f.onloadend=function(){\n" \
+    "   var p=[],u=decode(f,p),box=d.createElement('div'),src,a,c,g,i;\n" \
+    "   if(u&&p[0].n+p[1].n){\n" \
+    "    draw(box,u,p,[],false);\n" \
+    "    src=box.firstChild;\n" \
+    "    if(src&&src.width){\n" \
+    "     a=make('a','thumb','',link.parentNode.previousElementSibling);\n" \
+    "     a.href=link.href;a.setAttribute('data-pop','');a.setAttribute('aria-label','Enlarge start-up picture');\n" \
+    "     c=make('canvas','','',a);c.width=300;c.height=108;g=c.getContext('2d');\n" \
+    "     for(i=0;i<2;i++)g.drawImage(src,40,110+i*154,src.width-52,128,0,i*55,300,53);\n" \
+    "    }\n" \
+    "   }\n" \
+    "   next();\n" \
+    "  };\n" \
+    "  f.open('GET','/calls/spec?'+q,true);f.responseType='arraybuffer';f.send();\n" \
+    " }\n" \
+    " next();\n" \
+    "}\n" \
+    "function pic(s,q,me){\n" \
+    " var f=new XMLHttpRequest(),j=new XMLHttpRequest(),n=0;\n" \
+    " function done(){\n" \
+    "  if(++n<2||me!==ask)return;\n" \
+    "  var p=[],u=decode(f,p),i,e,ev=[],out=false;\n" \
     "  if(j.status===200)try{\n" \
     "   e=JSON.parse(j.responseText);out=e.outgoing===true;e=e.events||[];\n" \
     "   for(i=0;i<e.length;i++)ev.push({at_ms:+e[i].at_ms,t:e[i].stage+(e[i].modulation!=='none'?' '+e[i].modulation:e[i].trying!=='none'?' '+e[i].trying:'')});\n" \
     "  }catch(x){ev=[];}\n" \
-    "  if(u&&p[0].n+p[1].n)draw(s,u,p,ev,out);\n" \
+    "  if(u&&p[0].n+p[1].n){draw(s,u,p,ev,out);make('small','','Frequency in Hz. Time in seconds. Brighter colors indicate a stronger signal.',s);}\n" \
     "  else s.appendChild(d.createTextNode(f.status===404||u?'No start-up picture kept for this call':'The start-up picture could not be read'));\n" \
     " }\n" \
     " f.onloadend=j.onloadend=done;\n" \
@@ -474,7 +733,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     " var r=new XMLHttpRequest(),mine=++ask;\n" \
     " r.onreadystatechange=function(){\n" \
     "  if(r.readyState!==4||mine!==ask)return;\n" \
-    "  if(r.status===200&&/^text\\/plain/.test(r.getResponseHeader('Content-Type')||''))show(r.responseText,a.href.split('?')[1]);\n" \
+    "  if(r.status===200&&/^text\\/plain/.test(r.getResponseHeader('Content-Type')||''))show(r.responseText,a.href.split('?')[1],a.className==='thumb');\n" \
     "  else window.location.href=a.href;\n" \
     " };\n" \
     " r.open('GET',a.href,true);r.send();\n" \
@@ -488,16 +747,112 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     "  if(e.keyCode===27)close();else if(e.keyCode===9&&pop)tab(e);\n" \
     " },false);\n" \
     "}\n" \
+    "function panes(){\n" \
+    " var links=d.querySelectorAll('.nested'),panels=d.querySelectorAll('[data-pane]'),i,k;\n" \
+    " if(!links.length)return;\n" \
+    " k=links[0].hash;\n" \
+    " for(i=0;i<links.length;i++)if(location.hash===links[i].hash)k=location.hash;\n" \
+    " for(i=0;i<links.length;i++)links[i].className='nested'+(links[i].hash===k?' sel':'');\n" \
+    " var other=d.querySelector('.head .tabs a[href]');if(other)other.hash=k;\n" \
+    " for(i=0;i<panels.length;i++)panels[i].hidden='#'+panels[i].getAttribute('data-pane')!==k;\n" \
+    "}\n" \
+    "function routes(){\n" \
+    " var rows=d.getElementById('srows');if(!rows)return;\n" \
+    " var table=rows.parentNode,heads=table.tHead.rows[0].cells,total=0,i,r,add=d.querySelector('[data-rows=srows]');\n" \
+    " table.className='routes ready';\n" \
+    " heads[0].hidden=heads[5].hidden=heads[6].hidden=true;heads[7].hidden=false;\n" \
+    " function prepare(row){\n" \
+    "  var fields=[],action=row.insertCell(-1),panel=row.insertCell(-1),grid=make('div','routegrid','',panel);\n" \
+    "  var edit=make('button','','Edit',action),done=make('button','secondary','Done',grid),remove=make('button','remove','Remove',grid);\n" \
+    "  edit.type=done.type=remove.type='button';panel.colSpan=5;\n" \
+    "  for(var k=1;k<=6;k++){\n" \
+    "   var td=row.cells[k],label=make('label','',heads[k].textContent,grid);\n" \
+    "   td.setAttribute('data-label',heads[k].textContent);\n" \
+    "   fields[k]=td.firstChild;label.appendChild(fields[k]);\n" \
+    "  }\n" \
+    "  var actions=make('div','routeactions','',grid);actions.appendChild(done);actions.appendChild(remove);\n" \
+    "  function service(){\n" \
+    "   var direct=fields[4].value==='raw'||fields[4].value==='telnet';\n" \
+    "   fields[5].parentNode.hidden=fields[6].parentNode.hidden=!direct;\n" \
+    "  }\n" \
+    "  function open(on){\n" \
+    "   for(var k=0;k<8;k++)row.cells[k].hidden=on||!k||k===5||k===6;\n" \
+    "   panel.hidden=!on;service();\n" \
+    "   for(k=1;k<=4;k++)row.cells[k].textContent=k<3?fields[k].value:fields[k].options[fields[k].selectedIndex].text;\n" \
+    "   if(!on&&fields[5].value&&!fields[5].parentNode.hidden)make('small','',fields[5].value+':'+fields[6].value,row.cells[4]);\n" \
+    "  }\n" \
+    "  fields[4].onchange=service;\n" \
+    "  edit.onclick=function(){open(true);fields[1].focus();};\n" \
+    "  done.onclick=function(){\n" \
+    "   if(!fields[1].value){fields[1].focus();return;}\n" \
+    "   if(!fields[2].value){fields[2].focus();return;}\n" \
+    "   open(false);edit.focus();routes();\n" \
+    "  };\n" \
+    "  remove.onclick=function(){\n" \
+    "   for(var k=1;k<=6;k++)if(fields[k].options)fields[k].selectedIndex=0;else fields[k].value='';\n" \
+    "   open(true);row.hidden=true;add.disabled=false;routes();add.focus();\n" \
+    "  };\n" \
+    "  open(!fields[1].value||!!d.querySelector('.error'));\n" \
+    " }\n" \
+    " for(i=0;i<rows.rows.length;i++){\n" \
+    "  r=rows.rows[i];\n" \
+    "  if(r.cells.length===7)prepare(r);\n" \
+    "  if(r.querySelector('input').value)total++;\n" \
+    " }\n" \
+    " d.getElementById('svcCount').textContent=total+' of '+add.getAttribute('data-max');\n" \
+    "}\n" \
+    "function accounts(){\n" \
+    " var rows=d.querySelectorAll('#urows tr'),i,total=0;\n" \
+    " for(i=0;i<rows.length;i++){\n" \
+    "  var row=rows[i],remove=row.querySelector('.remove'),user=row.querySelector('input[type=text]'),pass=row.querySelector('input[type=password]');\n" \
+    "  if(!user||user.value)total++;\n" \
+    "  if(remove){\n" \
+    "   remove.hidden=false;pass.placeholder=user.defaultValue?'Unchanged':'Required';\n" \
+    "   remove.onclick=function(){\n" \
+    "    var r=this.parentNode.parentNode;\n" \
+    "    r.querySelector('input[type=text]').value=r.querySelector('input[type=password]').value='';\n" \
+    "    r.hidden=true;var add=d.querySelector('[data-rows=urows]');if(add)add.disabled=false;accounts();\n" \
+    "   };\n" \
+    "  }\n" \
+    " }\n" \
+    " var count=d.getElementById('count');\n" \
+    " if(count)count.textContent=total+' of 16';\n" \
+    "}\n" \
+    "function controls(){\n" \
+    " var service=d.querySelector('[name=service]'),note=d.getElementById('serviceNote'),server=d.querySelector('[name=webtv_server]'),addr=d.querySelector('[name=webtv_addr]'),agree=d.querySelector('[name=diag_auto]');\n" \
+    " if(service&&note)note.hidden=service.value!=='webtv';\n" \
+    " if(server&&addr)addr.parentNode.parentNode.hidden=server.value!=='other';\n" \
+    " if(agree)d.getElementById('summary').textContent=agree.checked===agree.defaultChecked?(agree.checked?'Enabled for future failed calls.':'Automatic reporting is off.'):agree.checked?'Save to enable reports for future failed calls.':'Save to stop future reports and cancel queued uploads.';\n" \
+    " accounts();routes();\n" \
+    "}\n" \
+    "if(d.querySelector&&d.addEventListener){\n" \
+    " var here=location.pathname;\n" \
+    " if(/^\\/(port2|modem2|line2|dreamcast2)$/.test(here)){\n" \
+    "  var back=d.querySelectorAll('header a[href^=\"/theme\"]');\n" \
+    "  for(var j=0;j<back.length;j++)back[j].href=back[j].href.split('&r=')[0]+'&r='+here;\n" \
+    "  d.querySelector('.rf').href=here;\n" \
+    " }\n" \
+    " panes();controls();\n" \
+    " window.addEventListener('hashchange',panes);\n" \
+    " d.addEventListener('change',controls);\n" \
+    " d.addEventListener('reset',function(e){\n" \
+    "  if(e.target.querySelector('#urows,#srows')){e.preventDefault();location.reload();}\n" \
+    "  else setTimeout(controls,0);\n" \
+    " });\n" \
+    " if(window.DataView&&window.XMLHttpRequest)thumbs();\n" \
+    "}\n" \
     "function again(){\n" \
     " setTimeout(function(){\n" \
-    "  if(!d.getElementById('calls'))return;\n" \
+    "  if(!d.getElementById('calls')&&!d.getElementById('statusDetails'))return;\n" \
     "  if(pop)again();else window.location.reload();\n" \
-    " },15000);\n" \
+    " },d.getElementById('statusDetails')?5000:15000);\n" \
     "}\n" \
     "again();\n" \
     "})();\n"
 
+#define PAGE_ALONE_END "</main></div><footer>" PAGE_NAME " &middot; v90d " V90D_VERSION "</footer></div></body></html>\n"
+
 #define PAGE_END \
-    "</main></div>\n<footer>" PAGE_NAME " &middot; v90d firmware " V90D_VERSION "</footer></div>\n</body></html>\n"
+    "</main></div>\n<footer><span>" PAGE_NAME " &middot; v90d " V90D_VERSION "</span><a href=\"/logout\">Logout</a></footer></div>\n</body></html>\n"
 
 #endif

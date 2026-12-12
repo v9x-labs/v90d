@@ -210,6 +210,7 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
     attr(&w, A_MESSAGE_AUTH, zero, 16);
     attr(&w, A_USER_NAME, l->user, l->ulen);
     switch (l->method) {
+    case RADIUS_CALL_CHECK:
     case PPP_AUTH_PAP:
         if (l->vlen > RADIUS_PW_MAX) return 0;
         n = radius_hide(l->value, l->vlen, secret, sl, ra, v);
@@ -250,7 +251,7 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
     attr(&w, A_NAS_IDENTIFIER, (const uint8_t *)NAS_ID, sizeof NAS_ID - 1);
     attr32(&w, A_NAS_PORT, q->nas_port);
     attr32(&w, A_NAS_PORT_TYPE, 0);         /* Async */
-    attr32(&w, A_SERVICE_TYPE, 2);          /* Framed-User */
+    attr32(&w, A_SERVICE_TYPE, l->method == RADIUS_CALL_CHECK ? 10 : 2);
     attr32(&w, A_FRAMED_PROTOCOL, 1);       /* PPP */
     if (q->called && q->called[0] && strlen(q->called) <= 253)
         attr(&w, A_CALLED_STATION, (const uint8_t *)q->called, strlen(q->called));
@@ -269,6 +270,42 @@ static int hex40(const uint8_t *s)
         if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'A' && s[i] <= 'F') || (s[i] >= 'a' && s[i] <= 'f')))
             return 0;
     return 1;
+}
+
+/* RFC 2868: accept a single, consistent set. Never fall back to a local
+ * login for an ambiguous or unsupported tunnel instruction. */
+static int tunnel_attributes(radius_result_t *r, const uint8_t *pkt, size_t len,
+                             const uint8_t *secret, size_t sl, const uint8_t *ra)
+{
+    size_t at;
+    int tag = -1, seen = 0;
+    for (at = 20; at < len; at += pkt[at+1]) {
+        const uint8_t *a = pkt+at;
+        size_t n = a[1];
+        int bit = a[0] == 64 ? 1 : a[0] == 65 ? 2 : a[0] == 67 ? 4 : a[0] == 69 ? 8 : 0;
+        int t;
+        if (!bit) continue;
+        if (n < 3 || (seen & bit)) return -1;
+        seen |= bit;
+        t = a[2] > 31 && bit == 4 ? 0 : a[2];
+        if (t > 31 || (tag != -1 && tag != t)) return -1;
+        tag = t;
+        if (bit <= 2) {
+            if (n != 6 || a[3] || a[4] || a[5] != (bit == 1 ? 3 : 1)) return -1;
+        } else if (bit == 4) {
+            char ip[16]; struct in_addr addr;
+            size_t off = a[2] > 31 ? 2 : 3;
+            if (n-off >= sizeof ip || memchr(a+off, 0, n-off)) return -1;
+            memcpy(ip, a+off, n-off); ip[n-off] = 0;
+            if (inet_pton(AF_INET, ip, &addr) != 1) return -1;
+            r->lns = ntohl(addr.s_addr);
+            if (r->lns < 0x01000000u || r->lns >= 0xe0000000u || r->lns >> 24 == 127) return -1;
+        } else {
+            int k = radius_salt_unhide(a+3, n-3, secret, sl, ra, (uint8_t *)r->password, RADIUS_SECRET_MAX);
+            if (k < 1 || memchr(r->password, 0, (size_t)k)) return -1;
+        }
+    }
+    return !seen || (seen & 7) == 7 ? 0 : -1;
 }
 
 int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
@@ -326,6 +363,9 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
     r->verdict = RADIUS_REJECT;
     if (code != RADIUS_ACCESS_ACCEPT) return 0;
 
+    if (tunnel_attributes(r, pkt, len, secret, sl, req+4) || (r->lns && !ma)) {
+        r->bad_tunnel = 1; r->lns = 0;
+    }
     /* what MS-CHAP's logins need from an accept */
     for (at = 20; at < len; at += pkt[at + 1]) {
         const uint8_t *a = pkt + at;

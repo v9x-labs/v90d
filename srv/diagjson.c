@@ -379,7 +379,7 @@ static void modem(jw_t *w, const srv_t *s)
      * its trellis, nonlinear coding and precoding, and V.34's own Phase 2
      * (carriers, pre-emphasis) outside the V.90 / V.92 one above */
     j_str(w, "not_exposed", "V.34 MP received and sent (trellis, nonlinear coding, precoding), V.34 Phase 2 "
-                            "INFO0 and INFO1 (carriers, pre-emphasis) of a pure V.34 call: libv90modem 0.8.16 has "
+                            "INFO0 and INFO1 (carriers, pre-emphasis) of a pure V.34 call: libv90modem 0.8.17 has "
                             "no getter for them");
     close_(w, '}');
 }
@@ -433,6 +433,27 @@ int diagjson_build(const srv_t *s, int port, const diagcap_t *r, char *buf, size
     modem(&w, s);
     error_control(&w, s);
     decisions(&w, r);
+    j_str(&w, "submission_mode", r->automatic ? "automatic" : "manual");
+    /* Reserve room for closing delimiters and the truncation flag. Drop
+     * oldest events first so the reason for failure survives a full log. */
+    {
+        unsigned first = r->log_count > DIAGCAP_LOG_LINES ? r->log_count - DIAGCAP_LOG_LINES : 0;
+        size_t start = b.len;
+        for (;;) {
+            unsigned i;
+            b.len = start;
+            open_(&w, "system_log", '[');
+            for (i = first; i < r->log_count; i++) {
+                sep(&w);
+                str(&b, r->system_log[i % DIAGCAP_LOG_LINES]);
+            }
+            close_(&w, ']');
+            j_bool(&w, "system_log_truncated", first != 0);
+            if ((!b.ovf && b.len + 2 <= cap) || first == r->log_count) break;
+            b.ovf = 0;
+            first++;
+        }
+    }
     close_(&w, '}');
     return sb_end(&b);
 }

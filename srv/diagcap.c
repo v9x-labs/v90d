@@ -20,6 +20,8 @@ int diagcap_begin(diagcap_t *r, const void *owner, uint8_t silence)
     r->seq++;
     r->owner = owner;
     r->silence = silence;
+    r->automatic = 0;
+    r->log_count = 0;
     r->n_dec = 0;
     r->dec_more = 0;
     memcpy(r->buf, "V90DLIN1", DIAGCAP_HDR);

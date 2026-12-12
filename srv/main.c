@@ -75,6 +75,7 @@
 #include "termsvc.h"
 #include "dialsvc.h"
 #include "actsvc.h"
+#include "l2tp.h"
 #include "dnsrelay.h"
 #include "ra6.h"
 #include "clat.h"
@@ -254,12 +255,12 @@ static int all_onhook(void)
  * One recording for the box, the newest call's: DIAGCAP_BYTES of memory
  * (40 s startup and 15 s retrain, both ways), taken only while some port has the switch on and
  * given back when none has. In memory only: nothing of it is written to
- * flash. Sent on request by diagsvc, the lines free. */
+ * flash. Sent by diagsvc with all lines free, manually or with opt-in. */
 #include "diagtoken.h"
 #define DIAG_ISP "https://netstalgia.online/debug/capture"
 static diagcap_t rec;
 static struct {
-    int port, offered;
+    int port, offered, automatic;
     uint32_t number, seq, ended;
 } saved;
 static char rec_json[DIAGJSON_MAX];
@@ -301,8 +302,10 @@ static void rec_apply(void)
     }
 }
 
+static const char *rec_submit(int port, uint32_t number, const char *dest, size_t len, uint32_t now, int automatic);
+
 /* Only a failed call can become available. The capture and JSON share
- * the recorder generation. No network work until the operator clicks. */
+ * the recorder generation. Automatic reports require continuous consent. */
 static void rec_save(int port, uint32_t now_ms)
 {
     const st_call_t *c = status_call(&S[port].status, 0);
@@ -315,37 +318,65 @@ static void rec_save(int port, uint32_t now_ms)
     case ST_END_AUTH_FAILED: case ST_END_ECHO_TIMEOUT: case ST_END_ERROR: break;
     default: return;
     }
+    rec.automatic = rec.automatic && live.diag_auto;
     if (diagjson_build(&S[port], port + 1, &rec, rec_json, sizeof rec_json) < 0) return;
     saved.port = port + 1;
     saved.number = c->number;
     saved.seq = rec.seq;
     saved.ended = now_ms;
     saved.offered = 0;
+    saved.automatic = rec.automatic;
+    if (saved.automatic)
+        rec_submit(saved.port, saved.number, DIAG_ISP, strlen(DIAG_ISP), now_ms, 1);
 }
 
-static const char *rec_request(int port, uint32_t number, const char *dest, size_t len, uint32_t now)
+static const char *rec_submit(int port, uint32_t number, const char *dest, size_t len, uint32_t now, int automatic)
 {
-    const char *url = live.diag_url[0] ? live.diag_url : DIAG_ISP;
-    const char *token = live.diag_url[0] ? live.diag_token : "";
+    const char *url = !automatic && live.diag_url[0] ? live.diag_url : DIAG_ISP;
+    const char *token = !automatic && live.diag_url[0] ? live.diag_token : "";
+    const char *header = automatic ? CFG_DIAG_HEADER_DEFAULT : live.diag_header;
     uint8_t mac[6];
     char serial[24] = "unknown", call[24];
     if (port != saved.port || !saved.port || number != saved.number || saved.seq != rec.seq ||
         rec.state != DIAGCAP_DONE || !CFG_ON(&S[port - 1].cfg, CFG_OPT_STARTUP_REC)) return NULL;
     if (saved.offered && diagsvc_pending()) return "Queued. Waiting for upload.";
     if (saved.offered && diagsvc_delivered()) return "Recording sent.";
-    if (!*token && !strcmp(url, DIAG_ISP) && !strcmp(live.diag_header, CFG_DIAG_HEADER_DEFAULT))
+    if (!*token && !strcmp(url, DIAG_ISP) && !strcmp(header, CFG_DIAG_HEADER_DEFAULT))
         token = FIRMWARE_TOKEN;
-    if (!*token) return "Configure diagnostics upload in System settings.";
+    if (!*token) return "Configure upload in Administration / Diagnostics.";
     if (!dest) return url;
     if (strlen(url) != len || memcmp(url, dest, len)) return NULL;
     if (if_mac(lan_if, mac) == 0)
         snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     diagsvc_set_box(serial, V90D_VERSION);
-    diagsvc_config(url, live.diag_header, token);
+    diagsvc_config(url, header, token);
+    if (saved.automatic && !automatic) {
+        /* A separate manual retry after cancellation or a terminal error.
+         * Keep the original snapshot, including its exact event window. */
+        char *mode = strstr(rec_json, "\"submission_mode\":\"automatic\"");
+        if (!mode) return NULL;
+        memcpy(mode + strlen("\"submission_mode\":"), "\"manual\"   ", 11);
+        saved.automatic = 0;
+    }
     snprintf(call, sizeof call, "%d-%lu", port, (unsigned long)number);
     diagsvc_offer(rec.buf, diagcap_size(&rec), rec_json, strlen(rec_json), rec.seq, call, saved.ended, now);
     saved.offered = 1;
     return "Queued. Waiting for upload.";
+}
+
+static const char *rec_request(int port, uint32_t number, const char *dest, size_t len, uint32_t now)
+{
+    return rec_submit(port, number, dest, len, now, 0);
+}
+
+static void rec_consent(int enabled)
+{
+    if (enabled) return;
+    rec.automatic = 0;
+    if (saved.automatic && saved.offered && diagsvc_pending()) {
+        diagsvc_cancel();
+        saved.offered = 0;
+    }
 }
 
 static int fw_text(void *ctx, int which, char *buf, size_t cap)
@@ -445,6 +476,7 @@ static void adopt(const cfg_t *n)
 {
     static cfg_t view;
     int i;
+    rec_consent(n->diag_auto);
     if (!force_debug) log_level = n->log_level;
     for (i = 0; i < n_ports; i++) {
         cfg_for_port(n, i, &view);
@@ -544,9 +576,25 @@ static void log_ppp_comp(const char *who, const ppp_t *ppp)
           (unsigned long)k->ccp_opens, key);
 }
 
+/* Only use with fixed modem vocabulary and numeric fields. Never copy
+ * the general log ring, which also contains peer names and addresses. */
+static void modem_event(int port, int level, const char *fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    logf_(level, "%s", line);
+    if (S[port].rec_call && rec.owner == &S[port]) {
+        char *row = rec.system_log[rec.log_count++ % DIAGCAP_LOG_LINES];
+        snprintf(row, sizeof rec.system_log[0], "%lums %.235s", (unsigned long)S[port].dce.call_ms, line);
+    }
+}
+
 /* How PPP ended, when it was not an ordinary hang-up; with encryption
  * required and MPPE never agreed, what the caller asked for (option 18) */
-static void log_ppp_end(const char *who, const dce_t *d)
+static void log_ppp_end(int port, const char *who, const dce_t *d)
 {
     static const char *const why[] = {
         "", "closed here", "the caller hung up", "the line went", "LCP did not converge",
@@ -569,6 +617,7 @@ static void log_ppp_end(const char *who, const dce_t *d)
     if (d->ppp_end == PPP_END_NONE || d->ppp_end == PPP_END_PEER_TERMINATED ||
         d->ppp_end == PPP_END_LOWER_DOWN || d->ppp_end == PPP_END_LOCAL_CLOSE ||
         (unsigned)d->ppp_end >= sizeof why / sizeof why[0]) return;
+    modem_event(port, CFG_LOG_INFO, "PPP ended: %s", why[d->ppp_end]);
     if (d->ppp_end == PPP_END_ENCRYPT_REQUIRED) {
         int n = 0;
         if (k->mppe_seen & PPP_MPPE_SEEN_REQ)
@@ -612,7 +661,7 @@ static void log_stops(int port)
     srv_stop_mods(ds.modulation, ds.conn, &k, &m_before, &m_after);
     if (m_before != ST_MOD_NONE) { snprintf(nb, sizeof nb, "%s ", mod_name[m_before]); mb = nb; }
     if (m_after != ST_MOD_NONE) { snprintf(na, sizeof na, "%s ", mod_name[m_after]); ma = na; }
-    logf_(CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %s%d/%d -> %s%d/%d bit/s",
+    modem_event(port, CFG_LOG_INFO, "%s  data stopped %lu.%02lu s%s: %s%s, %s%d/%d -> %s%d/%d bit/s",
           who, (unsigned long)k.dur_ms / 1000, (unsigned long)k.dur_ms % 1000 / 10, since,
           k.retrain ? "a retrain" : "a rate renegotiation", whose,
           mb, k.tx_before, k.rx_before, ma, k.tx_after, k.rx_after);
@@ -636,7 +685,7 @@ static void log_decisions(int port)
     dce_t *d = &S[port].dce;
     if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
     if (d->dec_lost) {
-        logf_(CFG_LOG_INFO, "%s  decisions: %u not logged (more than %d at once)", who, d->dec_lost, DCE_DEC_RING);
+        modem_event(port, CFG_LOG_INFO, "%s  decisions: %u not logged (more than %d at once)", who, d->dec_lost, DCE_DEC_RING);
         d->dec_lost = 0;
     }
     while (dce_take_decision(d, &r)) {
@@ -645,7 +694,7 @@ static void log_decisions(int port)
         v90m_conn m = r.size >= offsetof(v90m_decision, conn) + sizeof r.conn ? r.conn : r.modulation;
         if (S[port].rec_now) diagcap_note_decision(&rec, &r);      /* the start-up recording's, while it runs */
         if (r.rx_bps_to) snprintf(to, sizeof to, ", rx to %d", r.rx_bps_to);
-        logf_(r.shadow ? CFG_LOG_DEBUG : CFG_LOG_INFO,
+        modem_event(port, r.shadow ? CFG_LOG_DEBUG : CFG_LOG_INFO,
               "%s  decision %lu%s at %lu.%03lu s: %s -> %s, %s %d/%d bit/s%s, "
               "snr %s avg %s margin %s step %s level %s dB, evid 0x%04x, echo_move %d",
               who, (unsigned long)r.seq, r.shadow ? " (shadow)" : "",
@@ -669,11 +718,12 @@ static void log_last_call(int port)
           h->modulation == ST_MOD_V32BIS && h->down_bps > 14400 ? status_mod_name(h->modulation, h->down_bps)
           : (unsigned)h->modulation < sizeof mod_name / sizeof mod_name[0] ? mod_name[h->modulation] : "?",
           (unsigned)h->down_bps, (unsigned)h->up_bps, (unsigned)h->duration_s);
+    modem_event(port, CFG_LOG_INFO, "call ended: %s, %u/%u bit/s, duration %u s",
+                dce_end_name(S[port].ds.end_reason), (unsigned)h->down_bps, (unsigned)h->up_bps, (unsigned)h->duration_s);
     if (h->neg.valid)
-        logf_(CFG_LOG_INFO, "%s  negotiation: V.8 %s, reached %s, chose %s, last on %s%s, error %s (log: /calls/log?port=%d&call=%lu)",
+        modem_event(port, CFG_LOG_INFO, "%s  negotiation: V.8 %s, reached %s, chose %s, last on %s%s, error %s",
               who, h->neg.used_v8 ? "yes" : "no", h->neg.stage, h->neg.modulation, h->neg.trying,
-              h->neg.basis == ST_BASIS_TRYING ? " (fallback)" : "", h->neg.error,
-              port + 1, (unsigned long)h->number);
+              h->neg.basis == ST_BASIS_TRYING ? " (fallback)" : "", h->neg.error);
     if (h->modulation) {
         /* the call object is left as it ended: what the link layer did */
         v90m_ec_status v;
@@ -687,7 +737,7 @@ static void log_last_call(int port)
         else
             snprintf(comp, sizeof comp, "V.42bis %s/%s %d codewords, string %d",
                      v.comp_tx ? "on" : "off", v.comp_rx ? "on" : "off", v.comp_n2, v.comp_n7);
-        logf_(CFG_LOG_INFO, "%s  link: k %d/%d, N401 %d/%d, %s; I frames %lu sent (%lu again), %lu received (%lu dropped), REJ %lu sent %lu received, T401 ran out %lu times; compressor %lu -> %lu octets, expander %lu -> %lu",
+        modem_event(port, CFG_LOG_INFO, "%s  link: k %d/%d, N401 %d/%d, %s; I frames %lu sent (%lu again), %lu received (%lu dropped), REJ %lu sent %lu received, T401 ran out %lu times; compressor %lu -> %lu octets, expander %lu -> %lu",
               who, v.k_tx, v.k_rx, v.n401_tx, v.n401_rx, comp,
               v.tx_i, v.tx_i_retx, v.rx_i, v.rx_i_dropped, v.tx_rej, v.rx_rej, v.t401_expiries, v.comp_in, v.comp_out, v.decomp_in, v.decomp_out);
         log_ppp_win98(who, &S[port].dce.ppp);
@@ -697,7 +747,7 @@ static void log_last_call(int port)
             ppp_get_status(&S[port].dce.ppp, &ps);
             if (srv_vj_text(&ps.counters, t, sizeof t)) logf_(CFG_LOG_INFO, "%s  %s", who, t);
         }
-        log_ppp_end(who, &S[port].dce);
+        log_ppp_end(port, who, &S[port].dce);
     }
     if (S[port].dce.modem) {
         /* an answered V.34 call: what the caller projected for our transmit
@@ -755,6 +805,7 @@ static void raw_from_modem(void *ctx, const uint8_t *oct, size_t n)
     else if (kind == SRV_LINK_BBS || kind == SRV_LINK_SVC) bbslink_from_modem(ctx, oct, n);
     else if (kind == SRV_LINK_MENU) termsvc_from_modem(ctx, oct, n);
     else if (kind == SRV_LINK_ACTS) actsvc_from_modem(ctx, oct, n);
+    else if (kind == SRV_LINK_L2TP) l2tp_from_modem(ctx, oct, n);
     else satlink_from_modem(ctx, oct, n);
 }
 
@@ -1057,6 +1108,7 @@ int main(int argc, char **argv)
             termsvc_poll(now_ms);
             dialsvc_poll(now_ms);
             actsvc_poll();
+            l2tp_poll(now_ms);
             dnsrelay_poll(now_ms);
             radsvc_poll(now_ms);
             ra6_poll(now_ms);
@@ -1123,6 +1175,7 @@ int main(int argc, char **argv)
     httpd_close(&H);
     dialsvc_stop();
     radsvc_stop();
+    l2tp_stop();
     diagsvc_stop();
     netsvc_stop();
     bbslink_stop();

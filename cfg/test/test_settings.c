@@ -136,13 +136,13 @@ static void test_page(void)
     CHECK(strncmp(html, "<!DOCTYPE html>", 15) == 0);
     CHECK(has(html, "</html>\n"));
     CHECK(has(html, "<title>V.9x-OS settings</title>"));
-    CHECK(has(html, "<h1>" PAGE_LOGO "V.9x-OS<small>Dial-up Access Server &middot; v90d</small></h1>"));
+    CHECK(has(html, "<div class=name>" PAGE_LOGO "<div><strong>V.9x-OS</strong><small>Dial-up Access Server &middot; v90d</small></div>"));
     CHECK(has(html, "<a href=\"/\">Status</a>"));
     CHECK(has(html, "<link rel=\"stylesheet\" href=\"/ui.css?v=" V90D_VERSION "\">"));
     CHECK(has(html, "<a href=\"/line\">Phone Lines</a>") && !has(html, "href=\"/config\""));
     CHECK(has(html, "<small>1 to 10</small>"));
     CHECK(has(html, "<form method=\"post\" action=\"/settings\">"));
-    CHECK(has(html, "<input type=\"submit\" value=\"Save\">"));
+    CHECK(has(html, "<input type=\"submit\" class=action value=\"Save Settings\">"));
     /* self-contained, and it must not reload itself under the user's hands:
      * one script, the box's own file, nothing inline */
     CHECK(has(html, "<script src=\"/ui.js?v=" V90D_VERSION "\" defer></script>") && !has(html, "<script>"));
@@ -172,15 +172,15 @@ static void test_page(void)
     CHECK(has(html, "name=\"max_downstream\" size=\"6\" maxlength=\"5\" value=\"56000\">"));
     CHECK(has(html, "name=\"max_upstream\" size=\"6\" maxlength=\"5\" value=\"33600\">"));
     CHECK(has(html, "name=\"tx_level\" size=\"6\" maxlength=\"5\" value=\"-12\">"));
-    CHECK(has(html, "<small>dBm0, -30 to -6</small>"));
-    CHECK(has(html, "<small>bit/s, 300 to 48000</small>")); CHECK(!has(html, "300 to 33600"));
+    CHECK(has(html, "<small>dBm0</small>"));
+    CHECK(has(html, "<small>bit/s</small>"));
     /* V.92: a switch, on unless switched off */
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_v92\" value=\"1\" checked> V.92</label>"));
-    CHECK(has(html, "AT+PIG=0")); CHECK(!has(html, "simulation"));
+    CHECK(has(html, "<div class=checkgrid>"));
     CHECK(has(html, "<input type=\"text\" name=\"user0\" size=\"24\" maxlength=\"63\" value=\"\">"));
     /* no user yet: the one new row, with its Add button */
     CHECK(!has(html, "name=\"user1\"") && !has(html, "name=\"user16\""));
-    CHECK(has(html, "<tr class=\"new\"><td>New</td>") && has(html, "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl="));
+    CHECK(has(html, "<tr class=\"new\"><td>New</td>") && has(html, "<p class=bottom><input class=secondary type=\"submit\" name=\"add\" value=\"Add User\" data-tpl="));
     CHECK(has(html, "<input type=\"password\" name=\"pass0\" size=\"24\" maxlength=\"64\""
                     " autocomplete=\"new-password\">"));
     CHECK(!has(html, "name=\"pass1\""));
@@ -416,7 +416,7 @@ static void test_ethernet(void)
     c.n_users = 1; strcpy(c.users[0].name, "u"); strcpy(c.users[0].secret, "p");
     n = settings_render_html(&c, 0, NULL, html, sizeof html);
     CHECK(!has(html, "name=\"encryption\""));
-    CHECK(has(html, "PPP encryption needs no setting"));
+    CHECK(has(html, "name=\"compression\""));
     CHECK(apply(&c, "encryption=on", &out) != SETTINGS_OK);
     c.service = CFG_SERVICE_ARCHIVE;
     CHECK_EQ_I(apply(&c, "service=internet", &out), SETTINGS_OK);
@@ -458,11 +458,11 @@ static void test_ethernet(void)
     /* PPP compression: the same kind of switch, on unless switched off */
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<select name=\"compression\">"));
-    CHECK(has(html, "<option value=\"on\" selected>On: Deflate or MPPC"));
+    CHECK(has(html, "<option value=\"on\" selected>Deflate or MPPC"));
     CHECK_EQ_I(apply(&c, "compression=off", &out), SETTINGS_OK);
     CHECK_EQ_I(out.compression, 0); CHECK_EQ_I(out.v92, 0);
     CHECK(settings_render_html(&out, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<option value=\"off\" selected>Off: no PPP compression"));
+    CHECK(has(html, "<option value=\"off\" selected>Off</option>"));
     c.compression = 0;
     CHECK_EQ_I(apply(&c, "compression=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.compression, 1);
@@ -542,7 +542,7 @@ static void test_consoles_page(void)
     /* the page itself: both sections, the Dreamcast switches and the Saturn one */
     CHECK(settings_render_page(&c, SETTINGS_CONSOLES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<b>Consoles</b>")); CHECK(!has(html, "<a href=\"/dreamcast\">Consoles</a>"));
-    CHECK(has(html, "<p class=\"sw\"><b>Port 1</b> <a href=\"/dreamcast2\">Port 2</a></p>"));
+    CHECK(has(html, "<div class=tabs><a class=sel aria-current=page>Line 1</a> <a href=\"/dreamcast2\">Line 2</a></div>"));
     CHECK(has(html, "<form method=\"post\" action=\"/dreamcast\">"));
     CHECK(has(html, "<h2>Dreamcast</h2>")); CHECK(has(html, "<h2>Saturn</h2>"));
     CHECK(has(html, "<select name=\"dreamcast_now\">")); CHECK(has(html, "<select name=\"dreamcast_lan\">"));
@@ -553,7 +553,7 @@ static void test_consoles_page(void)
     CHECK(has(html, "The service of this port is not Saturn"));
     CHECK(!has(html, "name=\"service\"")); CHECK(!has(html, "name=\"number\""));
     CHECK(settings_render_page(&c, SETTINGS_CONSOLES2, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p class=\"sw\"><a href=\"/dreamcast\">Port 1</a> <b>Port 2</b></p>"));
+    CHECK(has(html, "<div class=tabs><a href=\"/dreamcast\">Line 1</a> <a class=sel aria-current=page>Line 2</a></div>"));
     CHECK(has(html, "<input type=\"hidden\" name=\"port\" value=\"2\">"));
     CHECK(has(html, "The service of this port is Saturn"));
     CHECK(has(html, "The service of this port is not Dreamcast"));
@@ -610,11 +610,11 @@ static void test_dialout_page(void)
     CHECK(strcmp(settings_page_path(SETTINGS_DIALOUT), "/dialout") == 0);
     CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<h2>Modem (FXS)</h2>"));
-    CHECK(has(html, ">Modem (FXS)</b>"));         /* the dial-out page sits with the phone lines */
+    CHECK(has(html, ">Modem (FXS)</a>"));         /* the dial-out page sits with the phone lines */
     CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0 && has(html, "<a href=\"/dialout\">Modem (FXO)</a>"));
     CHECK(!has(html, "fxo_raw_port"));
     CHECK(settings_render_page(&c, SETTINGS_DIALOUT, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<h2>Modem (FXO)</h2>")); CHECK(has(html, ">Modem (FXO)</b>"));
+    CHECK(has(html, "<h2>Modem (FXO)</h2>")); CHECK(has(html, ">Modem (FXO)</a>"));
     CHECK(has(html, "action=\"/dialout\""));
     CHECK(has(html, "name=\"fxo_raw_port\" size=\"6\" maxlength=\"5\" value=\"0\">"));
     CHECK(has(html, "name=\"fxo_rfc2217_port\" size=\"6\" maxlength=\"5\" value=\"0\">"));
@@ -665,11 +665,11 @@ static void test_modem_switches(void)
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_x2\" value=\"1\"> x2</label>"));
     CHECK(!has(html, "<select name=\"v92\"")); CHECK(!has(html, "<select name=\"hst\""));
     /* error control stays switches */
-    CHECK(has(html, "<select name=\"v42\"><option value=\"off\">Off: no error control, characters as they come</option><option value=\"on\" selected>"));
+    CHECK(has(html, "<select name=\"v42\"><option value=\"off\">Off</option><option value=\"on\" selected>"));
     CHECK(has(html, "<select name=\"v42bis\">"));
     CHECK(has(html, "<select name=\"mnp\"><option value=\"off\" selected>"));
-    CHECK(has(html, "<select name=\"v8\"><option value=\"off\">Off: plain answer tone"));
-    CHECK(has(html, "<option value=\"on\" selected>On: V.8 picks the best modulation"));
+    CHECK(has(html, "<select name=\"v8\"><option value=\"off\">Off</option>"));
+    CHECK(has(html, "<option value=\"on\" selected>Automatic negotiation"));
     /* the whole row posted: what is not checked is off */
     CHECK_EQ_I(settings_apply(&c, "mods=1&mod_v34=1&mod_v23=1&mod_hst=1&mnp=on", 43, &out, err, sizeof err), SETTINGS_OK);
     CHECK_EQ_I(out.modulations, CFG_MOD_V34);
@@ -713,7 +713,7 @@ static void test_modem_switches(void)
         int i, n = 0;
         for (i = 0; i < CFG_OPT_COUNT; i++) {
             char sel[64];
-            if (i == CFG_OPT_VFC || i == CFG_OPT_TERBO) {
+            if (i == CFG_OPT_VFC || i == CFG_OPT_TERBO || i == CFG_OPT_STARTUP_REC) {
                 snprintf(sel, sizeof sel, "<select name=\"%s\"", cfg_opt_key(i));
                 CHECK(!has(html, sel));
                 continue;
@@ -724,12 +724,12 @@ static void test_modem_switches(void)
             CHECK(has(html, sel));
             n++;
         }
-        CHECK_EQ_I(n, CFG_OPT_COUNT - 2);
+        CHECK_EQ_I(n, CFG_OPT_COUNT - 3);
     }
     CHECK(has(html, "<section><h2>Line repair</h2>"));
-    CHECK(has(html, "<section><h2>V.92, V.34, x2 and K56flex</h2>"));
+    CHECK(has(html, "<section><h2>Advanced</h2>"));
     CHECK(has(html, "<section><h2>HST and V.23</h2>"));
-    CHECK(has(html, "<section><h2>V.FC</h2>"));
+    CHECK(has(html, "<section><h2>WebTV adaptations</h2>"));
     CHECK(has(html, "V.FC: WebTV adaptations") && has(html, "name=\"vfc_webtv\"") && !has(html, "WebTV training layout"));
     CHECK(has(html, "V.92: old upload limit (42666)") && has(html, "name=\"v92_up_lc\""));
     CHECK_EQ_I(apply(&c, "echo_search=off&quick_connect=off&v34_3429=off&up_slip=on&v32_slip=on&v90_slip=on"
@@ -749,9 +749,9 @@ static void test_modem_switches(void)
     CHECK(!(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_V23_EARLY)));
     CHECK(has(html, "<th>V.23: try early (8 s into the V.22bis wait)</th>") && has(html, "name=\"v23_early\""));
     CHECK(strstr(html, "name=\"v23_caller_fwd\"") < strstr(html, "name=\"v23_early\"")
-          && strstr(html, "name=\"v23_early\"") < strstr(html, "<section><h2>V.FC</h2>"));
+          && strstr(html, "name=\"v23_early\"") < strstr(html, "<section><h2>WebTV adaptations</h2>"));
     CHECK(has(html, "Off: V.23 last, some 33 s after our answer tone"));
-    CHECK(has(html, "trying it early connects it at about 14 s"));
+    CHECK(has(html, "<a class=nested href=#advanced>Advanced</a>"));
     CHECK_EQ_I(apply(&c, "v23_early=on", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, CFG_OPT_DEFAULTS | CFG_OPT(CFG_OPT_V23_EARLY));
     CHECK_EQ_I(apply(&c, "v23_early=off", &out), SETTINGS_OK);
@@ -797,8 +797,8 @@ static void test_radius_page(void)
     CHECK(has(html, "<h2>RADIUS</h2>"));
     CHECK(has(html, "<form method=\"post\" action=\"/radius\">"));
     /* in the Users section: its tab is on, its menu has both pages */
-    CHECK(has(html, "<a class=\"on\" href=\"/users\">Users</a>"));
-    CHECK(has(html, "<nav><a href=\"/users\">Users</a><b>RADIUS</b></nav>"));
+    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>"));
+    CHECK(has(html, "<a href=\"/dreamcast\">Consoles</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>"));
     CHECK(has(html, "<select name=\"radius\"><option value=\"off\" selected>"));
     CHECK(has(html, "name=\"radius_server\" size=\"16\" maxlength=\"15\" value=\"\">"));
     CHECK(has(html, "name=\"radius_port\" size=\"6\" maxlength=\"5\" value=\"1812\">"));
@@ -812,7 +812,7 @@ static void test_radius_page(void)
     CHECK(has(html, "goes to the RADIUS server first"));
     CHECK(has(html, "the user list on the Users page decides"));
     CHECK(!has(html, "name=\"user0\"") && !has(html, "name=\"admin_password\""));
-    CHECK(has(html, "<input type=\"submit\" value=\"Save\">"));
+    CHECK(has(html, "<input type=\"submit\" class=action value=\"Save Settings\">"));
     /* the untouched page posts back to the same config */
     CHECK(submit(html, body, sizeof body) == 7);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
@@ -885,11 +885,11 @@ static void test_radius_page(void)
     /* the Users page says whether RADIUS is on, and leads there */
     base(&c);
     CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p>RADIUS: off. Only this list decides. <a href=\"/radius\">RADIUS settings</a></p>"));
-    CHECK(has(html, "<nav><b>Users</b><a href=\"/radius\">RADIUS</a></nav>"));
+    CHECK(has(html, "<th>RADIUS</th><td>Disabled</td>"));
+    CHECK(has(html, "aria-current=page href=\"/users\">Users</a>"));
     c.radius_on = 1; c.radius_addr = 0x0A000005u; strcpy(c.radius_secret, "k");
     CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p>RADIUS: on, server 10.0.0.5. Each login is put to it first;"));
+    CHECK(has(html, "Enabled &middot; 10.0.0.5"));
     CHECK(!has(html, "name=\"radius_secret\""));
     /* the Users page's post leaves RADIUS alone */
     CHECK(submit(html, body, sizeof body) > 0);
@@ -930,10 +930,8 @@ static void test_radius_page(void)
     }
 }
 
-/* the start-up recorder: its switch on the Modem page of each port (off
- * unless turned on, what it records and where it goes said in plain
- * words), and where recordings go on the System page (the token a secret:
- * never shown back) */
+    /* Consent is independent of the recorder and cannot expose a token. */
+
 static void test_diag_settings(void)
 {
     static char ref[SETTINGS_HTML_MAX];
@@ -943,16 +941,27 @@ static void test_diag_settings(void)
     base(&c);
     n = settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html);
     CHECK(n > 0);
-    CHECK(has(html, "<section><h2>Start-up recording for diagnosis</h2>"));
-    CHECK(has(html, "<select name=\"startup_recording\"><option value=\"off\">Off: nothing is recorded</option>"));
-    CHECK(has(html, "from our answer onwards, both ways"));
-    CHECK(has(html, "to the moment error control comes up (with the short V.42 detection exchange after"));
-    CHECK(has(html, "for a call without error control, to the connect itself; 40 seconds at"));
-    CHECK(has(html, "Nothing dialed before the answer and nothing of the call's data"));
-    CHECK(has(html, "Send recording in a failed call log to send it over HTTPS to the upload address"));
-    CHECK(has(html, "without user names, passwords or phone numbers"));
-    CHECK(has(html, "kept in memory only, never written to the box's flash"));
-    CHECK(has(html, "(Netstalgia if provisioned)"));
+    CHECK(!c.diag_auto && !has(html, "startup_recording"));
+    CHECK(settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(!has(html, "diag_upload_url") && !has(html, "GitHub") && !has(html, "daily_form"));
+    CHECK_EQ_I(apply(&c, "daily_form=1&daily=1", &out), SETTINGS_OK);
+    CHECK(out.update_check && !out.diag_auto);
+    CHECK(settings_render_page(&c, SETTINGS_DIAG, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"startup_recording\"") && has(html, "name=\"startup_recording2\""));
+    CHECK(has(html, "Automatic reporting is off.") && has(html, "System logs") && has(html, "Call log"));
+    CHECK(has(html, "40 seconds") && has(html, "15 seconds") && has(html, "30 days"));
+    CHECK(has(html, "Logs exclude dialed numbers, credentials and other calls."));
+    CHECK_EQ_I(apply(&c, "diag_auto=1", &out), SETTINGS_OK);
+    CHECK(!out.diag_auto);
+    CHECK_EQ_I(apply(&c, "diag_form=1&diag_auto=1&startup_recording2=off", &out), SETTINGS_OK);
+    CHECK(out.diag_auto && !CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
+    c = out;
+    CHECK_EQ_I(apply(&c, "daily_form=1", &out), SETTINGS_OK);
+    CHECK(out.diag_auto && !out.update_check);
+    CHECK_EQ_I(apply(&c, "diag_form=1", &out), SETTINGS_OK);
+    CHECK(!out.diag_auto);
+    base(&c);
+
     /* exercise opt-in for previously disabled ports */
     c.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
     c.port2.opts &= ~CFG_OPT(CFG_OPT_STARTUP_REC);
@@ -960,21 +969,20 @@ static void test_diag_settings(void)
     CHECK(CFG_ON(&out, CFG_OPT_STARTUP_REC) && !CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
     CHECK_EQ_I(apply(&c, "port=2&startup_recording=on", &out), SETTINGS_OK);
     CHECK(!CFG_ON(&out, CFG_OPT_STARTUP_REC) && CFG_ON(&out.port2, CFG_OPT_STARTUP_REC));
-    n = settings_render_page(&out, SETTINGS_MODEM2, 0, NULL, html, sizeof html);
-    CHECK(n > 0 && has(html, "<select name=\"startup_recording\"><option value=\"off\">Off: nothing is recorded</option><option value=\"on\" selected>"));
+    n = settings_render_page(&out, SETTINGS_DIAG, 0, NULL, html, sizeof html);
+    CHECK(has(html, "<select name=\"startup_recording2\"><option value=\"off\">Off</option><option value=\"on\" selected>"));
 
     /* the System page: the address and the token */
     base(&c);
-    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    n = settings_render_page(&c, SETTINGS_DIAG, 0, NULL, html, sizeof html);
     CHECK(n > 0);
-    CHECK(has(html, "<section><h2>Diagnostics upload</h2>"));
+    CHECK(has(html, "<section><h2>Manual uploads</h2>"));
     CHECK(has(html, "<input type=\"text\" name=\"diag_upload_url\" size=\"50\" maxlength=\"160\" placeholder=\"https://example.net/debug/capture\" value=\"\">"));
     CHECK(has(html, "<input type=\"text\" name=\"diag_token_header\" size=\"24\" maxlength=\"40\" value=\"X-Capture-Token\">"));
     CHECK(has(html, "<input type=\"password\" name=\"diag_upload_token\" size=\"24\" maxlength=\"64\" autocomplete=\"new-password\">"));
     CHECK(has(html, "The built-in token, if present, works only for Netstalgia."));
-    CHECK(has(html, "with the token in the header named above"));
-    CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
-    CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the firmware's build time for the date (a certificate that expired before the build, a wrong root or a wrong name are still refused) and says so."));
+    CHECK(has(html, "Custom destinations apply only to Send once in the Call Log."));
+
     CHECK(!has(html, "does not check the server's certificate"));
     /* the untouched page posts back to the same config */
     CHECK(submit(html, body, sizeof body) > 0);
@@ -988,18 +996,18 @@ static void test_diag_settings(void)
     CHECK(strcmp(out.diag_header, "X-Box-Token") == 0);
     c = out;
     /* the token never shown back; the address is, and the Modem page names it */
-    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    n = settings_render_page(&c, SETTINGS_DIAG, 0, NULL, html, sizeof html);
     CHECK(n > 0 && !has(html, "tok-9f8e7d6c"));
     CHECK(has(html, "A token is set. Empty: keep it."));
     CHECK(has(html, "value=\"https://diag.example.net/up?box=7\">"));
     n = settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html);
-    CHECK(n > 0 && has(html, " (https://diag.example.net/up?box=7), for the people") && !has(html, "tok-9f8e7d6c"));
+    CHECK(n > 0 && !has(html, "diag.example.net") && !has(html, "tok-9f8e7d6c"));
     for (i = SETTINGS_ALL; i < SETTINGS_PAGES; i++) {
         CHECK(settings_render_page(&c, i, 0, NULL, html, sizeof html) > 0);
         CHECK(!has(html, "tok-9f8e7d6c"));
     }
     /* posted back untouched (an empty token field): kept */
-    n = settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html);
+    n = settings_render_page(&c, SETTINGS_DIAG, 0, NULL, html, sizeof html);
     CHECK(submit(html, body, sizeof body) > 0);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
@@ -1120,29 +1128,29 @@ static void test_port2(void)
 
     /* port 1's pages point at port 2's and the other way round */
     CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p class=\"sw\"><b>Port 1</b> <a href=\"/line2\">Port 2</a></p>"));
+    CHECK(has(html, "<div class=tabs><a class=sel aria-current=page>Line 1</a> <a href=\"/line2\">Line 2</a></div>"));
     CHECK(has(html, "value=\"5551111\"")); CHECK(!has(html, "5559999"));
     CHECK(!has(html, "name=\"port\""));
     CHECK(settings_render_page(&c, SETTINGS_LINE2, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p class=\"sw\"><a href=\"/line\">Port 1</a> <b>Port 2</b></p>"));
+    CHECK(has(html, "<div class=tabs><a href=\"/line\">Line 1</a> <a class=sel aria-current=page>Line 2</a></div>"));
     CHECK(has(html, "<form method=\"post\" action=\"/line2\">"));
     CHECK(has(html, "<input type=\"hidden\" name=\"port\" value=\"2\">"));
     CHECK(has(html, "value=\"5559999\"")); CHECK(!has(html, "5551111"));
     CHECK(has(html, "name=\"rings\" size=\"6\" maxlength=\"5\" value=\"3\""));
     CHECK(has(html, "<option value=\"eu\" selected>"));
-    CHECK(has(html, "<b>Line Settings</b>"));
+    CHECK(has(html, "aria-current=page href=\"/line\">Line Settings</a>"));
     CHECK(!has(html, "name=\"mod_v90\"")); CHECK(!has(html, "name=\"user0\""));
     CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p class=\"sw\"><b>Port 1</b> <a href=\"/modem2\">Port 2</a></p>"));
+    CHECK(has(html, "<div class=tabs><a class=sel aria-current=page>Line 1</a> <a href=\"/modem2\">Line 2</a></div>"));
     CHECK(has(html, "name=\"mod_v90\" value=\"1\" checked>"));
     CHECK(settings_render_page(&c, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<p class=\"sw\"><a href=\"/modem\">Port 1</a> <b>Port 2</b></p>"));
+    CHECK(has(html, "<div class=tabs><a href=\"/modem\">Line 1</a> <a class=sel aria-current=page>Line 2</a></div>"));
     CHECK(has(html, "<input type=\"hidden\" name=\"port\" value=\"2\">"));
     CHECK(has(html, "name=\"mod_v90\" value=\"1\">"));
     CHECK(has(html, "name=\"mod_v34\" value=\"1\" checked>"));
     CHECK(has(html, "name=\"max_downstream\" size=\"6\" maxlength=\"5\" value=\"28800\""));
     CHECK(has(html, "name=\"mod_v92\" value=\"1\" checked>"));
-    CHECK(has(html, "<b>Modem Settings</b>"));
+    CHECK(has(html, "aria-current=page href=\"/modem\">Modem Settings</a>"));
     /* V.92 per port: the same field name, the hidden port=2 says whose it is */
     CHECK_EQ_I(apply(&c, "port=2&mod_v92=0", &out), SETTINGS_OK);
     CHECK_EQ_I(out.port2.v92, 0); CHECK_EQ_I(out.v92, 1);
@@ -1221,7 +1229,7 @@ static void test_pages(void)
           { "name=\"mod_v90\"", "name=\"user0\"", "name=\"address\"", "name=\"admin_password\"" } },
         { SETTINGS_MODEM,   "/modem",   "Modem Settings", "name=\"mod_v90\"",
           { "name=\"number\"", "name=\"user0\"", "name=\"address\"", "name=\"admin_password\"" } },
-        { SETTINGS_USERS,   "/users",   "Users",   "name=\"add\" value=\"Add\"",
+        { SETTINGS_USERS,   "/users",   "Users",   "name=\"add\" value=\"Add User\"",
           { "name=\"number\"", "name=\"mod_v90\"", "name=\"address\"", "name=\"admin_password\"" } },
         { SETTINGS_NETWORK, "/network", "Network", "name=\"gateway\"",
           { "name=\"number\"", "name=\"mod_v90\"", "name=\"user0\"", "name=\"admin_password\"" } },
@@ -1238,13 +1246,13 @@ static void test_pages(void)
         CHECK(n > 0 && n == (int)strlen(html));
         snprintf(want, sizeof want, "<form method=\"post\" action=\"%s\">", pg[i].path);
         CHECK(has(html, want));
-        snprintf(want, sizeof want, "<b>%s</b>", pg[i].tab);
+        snprintf(want, sizeof want, "aria-current=page href=\"%s\">%s</a>", pg[i].path, pg[i].tab);
         CHECK(has(html, want));
         CHECK(has(html, pg[i].has));
         for (k = 0; k < 4; k++) CHECK(!has(html, pg[i].hasnt[k]));
         CHECK(has(html, "<a href=\"/\">Status</a>") && has(html, "href=\"/logout\">Logout</a>"));
         CHECK(!has(html, "href=\"/config\"") && !has(html, "href=\"/settings\""));
-        CHECK(has(html, "<input type=\"submit\" value=\"Save\">"));
+        CHECK(has(html, "<input type=\"submit\" class=action value=\"Save Settings\">"));
         /* the restart form is on the system page only */
         CHECK(has(html, "action=\"/restart\"") == (pg[i].page == SETTINGS_SYSTEM));
         /* an untouched page posts back to exactly the config it came from */
@@ -1456,8 +1464,8 @@ static void test_users(void)
         cfg_t c2, o2; int k;
         base(&c2);
         CHECK(settings_render_page(&c2, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
-        CHECK(!has(html, "name=\"user3\"") && has(html, "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl="));
-        CHECK(has(html, "Add gives the table an empty row for a new user; Save keeps what you fill in."));
+        CHECK(!has(html, "name=\"user3\"") && has(html, "<p class=bottom><input class=secondary type=\"submit\" name=\"add\" value=\"Add User\" data-tpl="));
+    CHECK(has(html, "<button type=button class=remove hidden>Remove</button>"));
         /* the template, outside the form, for the script */
         CHECK(has(html, "</form>\n<template id=\"utpl\"><tr class=\"new\"><td>New</td><td><input type=\"text\" name=\"userIDX\""));
         CHECK(has(html, "name=\"passIDX\"") && has(html, "data-tpl=\"utpl\" data-rows=\"urows\" data-max=\"16\""));
@@ -1481,7 +1489,7 @@ static void test_users(void)
         for (k = 0; k < CFG_MAX_USERS; k++) { snprintf(c2.users[k].name, sizeof c2.users[k].name, "u%d", k); strcpy(c2.users[k].secret, "s"); }
         CHECK(settings_render_page(&c2, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
         CHECK(has(html, "name=\"user15\" size=\"24\" maxlength=\"63\" value=\"u15\">") && !has(html, "name=\"user16\""));
-        CHECK(!has(html, "value=\"Add\"") && has(html, "as many as the box takes"));
+        CHECK(has(html, "value=\"Add User\" disabled") && has(html, "16 of 16"));
         CHECK(settings_render_page_add(&c2, SETTINGS_USERS, 0, 1, NULL, html, sizeof html) > 0);
         CHECK(!has(html, "name=\"user16\""));            /* Add cannot go past 16 */
     }
@@ -1638,7 +1646,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, update_check, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1660,7 +1668,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* the three users; + the Modem page's seven, and tx_level */     /* + update_check, x2, k56, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* the three users; + the Modem page's seven, and tx_level */     /* + x2, k56, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1777,6 +1785,50 @@ static size_t fill_rows(char *buf, size_t cap, int *shown, int *left)
     *left = (int)(rows_fill - (size_t)*shown);
     return n;
 }
+static void test_routes(void)
+{
+    cfg_t c, out, back;
+    char text[CFG_TEXT_MAX];
+    const char *why;
+    cfg_service_t e;
+    int n, progress;
+    base(&c);
+    CHECK_EQ_I(apply(&c, "pname0=Slow&pmods0=4&prings0=2&lns=192.0.2.10&tunnel_secret=private-test", &out), SETTINGS_OK);
+    c = out;
+    CHECK_EQ_I(apply(&c, "snum0=_55.&smode0=ppp&sprofile0=1&sname0=Local"
+                         "&snum1=_55N%5B1-4%5DX&smode1=l2tp&sname1=Tunnel"
+                         "&snum2=55212&smode2=webtv&sname2=TV", &out), SETTINGS_OK);
+    CHECK(cfg_route(&out, "55", &progress) == NULL && progress == 1);
+    CHECK(cfg_route(&out, "551", &progress) == out.services && progress == 3);
+    CHECK(cfg_route(&out, "55214", &progress) == out.services+1 && progress == 2);
+    CHECK(cfg_route(&out, "55212", &progress) == out.services+2 && progress == 2);
+    CHECK(cfg_route(&out, "555*", NULL) == NULL);
+    CHECK(cfg_svc_parse("_55. - ppp X", 12, &e, &why) < 0);
+    CHECK(settings_render_page(&out, SETTINGS_L2TP, 0, NULL, html, sizeof html) > 0 && !has(html, "private-test"));
+    CHECK(cfg_write(&out, 0, text, sizeof text) > 0 && !strstr(text, "private-test"));
+    n = cfg_write(&out, 1, text, sizeof text);
+    CHECK(n > 0 && strstr(text, "ppp@1") && strstr(text, "private-test"));
+    CHECK_EQ_I(cfg_parse(&back, "routes", text, strlen(text), err, sizeof err), 0);
+    CHECK(back.lns == out.lns && !strcmp(back.tunnel_secret, out.tunnel_secret));
+    CHECK(!memcmp(back.profiles, out.profiles, sizeof out.profiles));
+    CHECK(!memcmp(back.services, out.services, sizeof out.services));
+    CHECK_EQ_I(apply(&out, "tunnel_clear=1&tunnel_secret=sample", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "tunnel_clear=1", &c), SETTINGS_OK);
+    CHECK(!c.tunnel_secret[0]);
+    CHECK_EQ_I(apply(&out, "realm=example.net", &c), SETTINGS_OK);
+    CHECK(!strcmp(c.realm, "example.net"));
+    CHECK_EQ_I(apply(&out, "realm=a..b", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "smode0=radius", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "pname0=", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "lns=", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "snum0=_5%5B9-2%5D", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "snum0=_5.X", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "sprofile1=6", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "sname0=Edited", &c), SETTINGS_OK);
+    CHECK_EQ_I(c.services[0].profile, 1);
+    CHECK_EQ_I(c.services[1].mode, CFG_SVC_L2TP);
+}
+
 static void test_services_page(void)
 {
     cfg_t c, out; int i, n;
@@ -1785,9 +1837,9 @@ static void test_services_page(void)
     CHECK(strcmp(settings_page_path(SETTINGS_SERVICES), "/services") == 0);
     /* nothing of it on the page of all settings, the tab on every page */
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
-    CHECK(!has(html, "snum0") && has(html, "<a href=\"/bbs\">Services</a>"));
+    CHECK(!has(html, "snum0") && has(html, "<a href=\"/services\">Services</a>"));
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<aside><p>Services</p><nav><a href=\"/bbs\">BBS</a><b>Numbers</b></nav>"));
+    CHECK(has(html, "aria-current=page href=\"/services\">Numbers</a><a href=\"/profiles\">Modem Profiles</a>"));
     settings_set_svc_rows(NULL);
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* Add on this page too: the numbers there are and one more row */
@@ -1827,11 +1879,16 @@ static void test_services_page(void)
     }
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* none yet: one empty row, and Add for more */
-    CHECK(has(html, "<a class=\"on\" href=\"/bbs\">Services</a>") && has(html, "name=\"snum0\"") && !has(html, "snum1"));
-    CHECK(has(html, "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl="));
+    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>") && has(html, "name=\"snum0\"") && !has(html, "snum1"));
+    CHECK(has(html, "name=\"add\" value=\"Add Number\" data-tpl="));
+    CHECK(has(html, "class=routes") && has(html, "class=directory") && has(html, "Dialing options"));
+    CHECK(!has(html, "WebTV settings") && !has(html, "WebTV server:") && has(html, "href=\"/webtv\">WebTV</a>"));
     CHECK(has(html, "<select name=\"netstalgia\"><option value=\"off\">Off") && has(html, "<option value=\"on\" selected>On"));
     CHECK(has(html, "No list."));
-    CHECK(has(html, "<select name=\"menu\"><option value=\"off\" selected>Off: every call"));
+    CHECK(has(html, "<select name=\"menu\"><option value=\"off\" selected>Off - PPP only"));
+    CHECK(!has(html, "webtv_server"));
+    CHECK(settings_render_page(&c, SETTINGS_WEBTV, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "Service by Line") && has(html, "Edit line 2"));
     CHECK(has(html, "<select name=\"webtv_server\"><option value=\"redialed\" selected>WebTV Redialed"));
     CHECK(has(html, "<option value=\"hacktv\">HackTV Public Minisrv</option>"));
     CHECK(has(html, "name=\"webtv_addr\""));
@@ -1849,7 +1906,7 @@ static void test_services_page(void)
         CHECK_EQ_I(apply(&c, "webtv_server=redialed&webtv_addr=junk", &w), SETTINGS_OK);   /* not asked for */
         CHECK_EQ_I(w.webtv_server, CFG_WTV_REDIALED);
         w.webtv_server = CFG_WTV_OTHER; w.webtv_addr = 0x47F479EAu;
-        CHECK(settings_render_page(&w, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+        CHECK(settings_render_page(&w, SETTINGS_WEBTV, 0, NULL, html, sizeof html) > 0);
         CHECK(has(html, "<option value=\"other\" selected>") && has(html, "value=\"71.244.121.234\""));
     }
 
@@ -1864,7 +1921,7 @@ static void test_services_page(void)
     c = out;
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"sname1\" size=\"18\" maxlength=\"47\" value=\"My &quot;board&quot;\">"));
-    CHECK(has(html, "<option value=\"telnet\" selected>telnet</option>"));
+    CHECK(has(html, "<option value=\"telnet\" selected>Telnet</option>"));
     CHECK(has(html, "Off: the box does not answer these."));
     /* what a browser sends back is the same config */
     submit(html, body, sizeof body);
@@ -1899,6 +1956,7 @@ static void test_services_page(void)
 
     /* the largest page: every row at full length, the list as long as it goes */
     cfg_default(&c); c.n_services = CFG_MAX_SERVICES;
+    for (i = 0; i < CFG_PROFILES; i++) memset(c.profiles[i].name, 'a'+i, 20);
     for (i = 0; i < CFG_MAX_SERVICES; i++) {
         cfg_service_t *e = &c.services[i];
         snprintf(e->number, sizeof e->number, "1%02d555555555555", i);
@@ -1941,6 +1999,7 @@ int main(void)
     test_radius_page();
     test_diag_settings();
     test_consoles_page();
+    test_routes();
     test_services_page();
     test_apply();
     test_users();

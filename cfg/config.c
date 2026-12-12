@@ -24,10 +24,10 @@ enum {
     K_LISTEN, K_PORT, K_ADMINPW,
     K_LEVEL,
     K_PPP_PEER2, K_ARCHIVE, K_COMPRESSION, K_ENCRYPTION, K_ENCRYPTION2, K_UPDATE_CHECK, K_DNS_RELAY, K_IPV6,
-    K_SVC_NETSTALGIA, K_SVC_MENU, K_SVC, K_SVC_WTV,
+    K_SVC_NETSTALGIA, K_SVC_MENU, K_SVC, K_SVC_WTV, K_PROFILE, K_LNS, K_TUNNEL, K_REALM,
     K_DO_RAW, K_DO_RFC2217,         /* [dialout] */
     K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA,   /* [radius] */
-    K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN,     /* [diag] */
+    K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN, K_DIAG_AUTO,     /* [diag] */
     /* port 2: the keys of [modem] and [line] again, in the same order */
     K2_MODS, K2_MAXDOWN, K2_MAXUP, K2_TXLEVEL, K2_V42, K2_V42BIS, K2_V92, K2_X2, K2_K56, K2_BELL103, K2_BELL212A, K2_V23, K2_MNP, K2_HST, K2_V8,
     K2_OPT, K2_OPT_LAST = K2_OPT + CFG_OPT_COUNT - 1,
@@ -62,10 +62,11 @@ static const keydef_t keydefs[K_COUNT] = {
     { S_LOG, "level" },
     { S_NETWORK, "ppp_peer2" }, { S_NETWORK, "archive" }, { S_PPP, "compression" }, { S_PPP, "encryption" }, { S_PPP, "encryption2" }, { S_SYSTEM, "update_check" }, { S_NETWORK, "dns_relay" }, { S_NETWORK, "ipv6" },
     { S_SERVICES, "netstalgia" }, { S_SERVICES, "menu" }, { S_SERVICES, "service" }, { S_SERVICES, "webtv_server" },
+    { S_SERVICES, "profile" }, { S_SERVICES, "lns" }, { S_SERVICES, "tunnel_secret" }, { S_SERVICES, "realm" },
     { S_DIALOUT, "raw_port" }, { S_DIALOUT, "rfc2217_port" },
     { S_RADIUS, "enabled" }, { S_RADIUS, "server" }, { S_RADIUS, "port" }, { S_RADIUS, "secret" },
     { S_RADIUS, "timeout" }, { S_RADIUS, "tries" }, { S_RADIUS, "require_message_authenticator" },
-    { S_DIAG, "upload_url" }, { S_DIAG, "token_header" }, { S_DIAG, "upload_token" },
+    { S_DIAG, "upload_url" }, { S_DIAG, "token_header" }, { S_DIAG, "upload_token" }, { S_DIAG, "automatic" },
     { S_MODEM2, "modulations" }, { S_MODEM2, "max_downstream" }, { S_MODEM2, "max_upstream" },
     { S_MODEM2, "tx_level" }, { S_MODEM2, "v42" }, { S_MODEM2, "v42bis" }, { S_MODEM2, "v92" }, { S_MODEM2, "x2" }, { S_MODEM2, "k56" },
     { S_MODEM2, "bell103" }, { S_MODEM2, "bell212a" }, { S_MODEM2, "v23" }, { S_MODEM2, "mnp" }, { S_MODEM2, "hst" }, { S_MODEM2, "v8" },
@@ -265,7 +266,61 @@ static int all_digits(const char *z, size_t n)
     return 1;
 }
 
-int cfg_svc_parse(const char *v, size_t n, cfg_service_t *e, const char **why)
+const char *const cfg_modes[CFG_SVC_COUNT] = { "raw", "telnet", "ppp", "webtv", "l2tp", "archive", "radius" };
+
+/* Pattern result: invalid, miss, prefix, complete, or complete after a pause.
+ * A trailing dot consumes one or more digits. Never match a partial number. */
+static int pattern(const char *p, const char *d, int *specificity)
+{
+    int result = 2, score = 0;
+    if (*p++ != '_' || !*p) return -1;
+    while (*p) {
+        int lo = '0', hi = '9', ch = *p++;
+        if (ch == '.' && !*p) {
+            *specificity = score;
+            if (result == 1 || !*d) return 1;
+            return all_digits(d, strlen(d)) ? 3 : 0;
+        }
+        if (ch >= '0' && ch <= '9') { lo = hi = ch; score += 32; }
+        else if (ch == 'Z') lo++;
+        else if (ch == 'N') lo += 2;
+        else if (ch == '[' && p[0] >= '0' && p[0] <= '9' && p[1] == '-' &&
+                 p[2] >= p[0] && p[2] <= '9' && p[3] == ']') {
+            lo = p[0]; hi = p[2]; p += 4;
+        } else if (ch != 'X') return -1;
+        score++;
+        if (!*d) result = 1;
+        else if (*d < lo || *d > hi) return 0;
+        else d++;
+    }
+    *specificity = score + 1;
+    return *d ? 0 : result;
+}
+
+const cfg_service_t *cfg_route(const cfg_t *c, const char *number, int *progress)
+{
+    const cfg_service_t *best = NULL;
+    int i, rank = -1, more = 0, done = 0;
+    if (cfg_svc_number_taken(number)) {
+        if (progress) *progress = 0;
+        return NULL;
+    }
+    for (i = 0; i < c->n_services && i < CFG_MAX_SERVICES; i++) {
+        const cfg_service_t *e = &c->services[i];
+        int score = 0, m;
+        if (e->number[0] == '_') m = pattern(e->number, number, &score);
+        else {
+            m = cfg_svc_number_begins(e->number, number);
+            if (m == 2) { best = e; done = 2; more = 0; break; }
+        }
+        if (m == 1) more = 1;
+        if (m >= 2 && score > rank) { best = e; rank = score; done = m; }
+    }
+    if (progress) *progress = done && more ? 3 : done ? done : more;
+    return best;
+}
+
+static int parse_service(const char *v, size_t n, cfg_service_t *e, const char **why, int local)
 {
     static const char hostch[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
     size_t i = 0, b, colon, k;
@@ -274,28 +329,39 @@ int cfg_svc_parse(const char *v, size_t n, cfg_service_t *e, const char **why)
 #define WORD() do { while (i < n && (v[i] == ' ' || v[i] == '\t')) i++; b = i; while (i < n && v[i] != ' ' && v[i] != '\t') i++; } while (0)
     WORD();
     if (i == b) { *why = "missing number"; return -1; }
-    if (i - b < CFG_SVC_NUMBER_MIN || i - b > CFG_SVC_NUMBER_MAX || !all_digits(v + b, i - b)) {
+    if (local && v[b] == '_' && i - b <= CFG_SVC_NUMBER_MAX) {
+        int score;
+        memcpy(e->number, v + b, i - b);
+        if (pattern(e->number, "", &score) < 0) { *why = "invalid number pattern"; return -1; }
+    } else if (i - b < CFG_SVC_NUMBER_MIN || i - b > CFG_SVC_NUMBER_MAX || !all_digits(v + b, i - b)) {
         *why = "the number is not 3 to 15 digits"; return -1;
     }
     memcpy(e->number, v + b, i - b);
     WORD();
     if (i == b) { *why = "missing HOST:PORT"; return -1; }
-    for (colon = i; colon > b && v[colon - 1] != ':'; colon--) { }
-    if (colon == b) { *why = "missing :PORT after the host"; return -1; }
-    colon--;                                            /* at the ':' */
-    if (colon == b || colon - b > CFG_SVC_HOST_MAX || v[b] == '-') { *why = "the host is not 1 to 63 characters"; return -1; }
-    for (k = b; k < colon; k++) if (!memchr(hostch, v[k], sizeof hostch - 1)) { *why = "the host has a character other than letters, digits, '.' and '-'"; return -1; }
-    if (i - colon - 1 < 1 || i - colon - 1 > 5 || !all_digits(v + colon + 1, i - colon - 1) || v[colon + 1] == '0') {
-        *why = "the port is not a number from 1 to 65535"; return -1;
+    if (!(local && i - b == 1 && v[b] == '-')) {
+        for (colon = i; colon > b && v[colon - 1] != ':'; colon--) { }
+        if (colon == b) { *why = "missing :PORT after the host"; return -1; }
+        colon--;                                            /* at the ':' */
+        if (colon == b || colon - b > CFG_SVC_HOST_MAX || v[b] == '-') { *why = "the host is not 1 to 63 characters"; return -1; }
+        for (k = b; k < colon; k++) if (!memchr(hostch, v[k], sizeof hostch - 1)) { *why = "the host has a character other than letters, digits, '.' and '-'"; return -1; }
+        if (i - colon - 1 < 1 || i - colon - 1 > 5 || !all_digits(v + colon + 1, i - colon - 1) || v[colon + 1] == '0') {
+            *why = "the port is not a number from 1 to 65535"; return -1;
+        }
+        for (k = colon + 1; k < i; k++) port = port * 10 + (v[k] - '0');
+        if (port < 1 || port > 65535) { *why = "the port is not a number from 1 to 65535"; return -1; }
+        memcpy(e->host, v + b, colon - b);
+        e->port = (uint16_t)port;
     }
-    for (k = colon + 1; k < i; k++) port = port * 10 + (v[k] - '0');
-    if (port < 1 || port > 65535) { *why = "the port is not a number from 1 to 65535"; return -1; }
-    memcpy(e->host, v + b, colon - b);
-    e->port = (uint16_t)port;
     WORD();
-    if (i - b == 3 && memcmp(v + b, "raw", 3) == 0) e->mode = CFG_SVC_RAW;
-    else if (i - b == 6 && memcmp(v + b, "telnet", 6) == 0) e->mode = CFG_SVC_TELNET;
-    else { *why = i == b ? "missing mode (raw or telnet)" : "the mode is not raw or telnet"; return -1; }
+    k = i;
+    if (local && i - b >= 3 && v[i-2] == '@' && v[i-1] >= '1' && v[i-1] <= '0' + CFG_PROFILES) {
+        e->profile = v[i-1] - '0'; k -= 2;
+    }
+    for (e->mode = 0; e->mode < (local ? CFG_SVC_COUNT : 2); e->mode++)
+        if (strlen(cfg_modes[e->mode]) == k - b && !memcmp(cfg_modes[e->mode], v + b, k - b)) break;
+    if (e->mode >= (local ? CFG_SVC_COUNT : 2)) { *why = "invalid service mode"; return -1; }
+    if ((e->mode <= CFG_SVC_TELNET) != (e->port != 0)) { *why = "check host and port for this service"; return -1; }
 #undef WORD
     while (i < n && (v[i] == ' ' || v[i] == '\t')) i++;
     while (n > i && (v[n - 1] == ' ' || v[n - 1] == '\t')) n--;
@@ -305,6 +371,16 @@ int cfg_svc_parse(const char *v, size_t n, cfg_service_t *e, const char **why)
     memcpy(e->name, v + i, n - i);
     for (k = 0; e->name[k]; k++) if (e->name[k] == '\t') e->name[k] = ' ';
     return 0;
+}
+
+/* Signed directory rows are always exact TCP/Telnet destinations. */
+int cfg_svc_parse(const char *v, size_t n, cfg_service_t *e, const char **why)
+{
+    return parse_service(v, n, e, why, 0);
+}
+int cfg_route_parse(const char *v, size_t n, cfg_service_t *e, const char **why)
+{
+    return parse_service(v, n, e, why, 1);
 }
 
 int cfg_svc_number_match(const char *listed, const char *dialed)
@@ -552,6 +628,30 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
     *k1 = K_SVC_WTV; if (en(msg, K_SVC_WTV, c->webtv_server, CFG_WTV_COUNT)) return -1;
     if (c->webtv_server == CFG_WTV_OTHER && !cfg_webtv_usable(c->webtv_addr))
         return kerr(msg, K_SVC_WTV, "no address for the server");
+    *k1 = K_PROFILE;
+    for (i = 0; i < CFG_PROFILES; i++) {
+        const cfg_profile_t *p = &c->profiles[i];
+        if (!p->name[0]) continue;
+        if (!memchr(p->name, 0, sizeof p->name) || p->name[0] == ' ' ||
+            p->name[strlen(p->name)-1] == ' ' || !strcmp(p->name, "Default"))
+            return kerr(msg, K_PROFILE, "choose a distinct profile name without outer spaces");
+        if (p->name[strspn(p->name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-/")])
+            return kerr(msg, K_PROFILE, "use letters, digits, spaces, dot, slash, dash or underscore");
+        for (j = 0; j < i; j++) if (!strcmp(p->name, c->profiles[j].name))
+            return kerr(msg, K_PROFILE, "duplicate profile name");
+        if ((unsigned)p->mods > CFG_MOD_ALL || (unsigned)p->rings > 10)
+            return kerr(msg, K_PROFILE, "invalid modulation or rings");
+    }
+    *k1 = K_LNS;
+    if (!memchr(c->realm, 0, sizeof c->realm) ||
+        c->realm[strspn(c->realm, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")])
+        return kerr(msg, K_REALM, "enter a domain without the @");
+    if (c->realm[0] && (c->realm[0] == '.' || c->realm[strlen(c->realm)-1] == '.' || strstr(c->realm, "..")))
+        return kerr(msg, K_REALM, "empty domain label");
+    if (c->realm[0] && (!c->lns || c->auth == CFG_AUTH_NONE))
+        return kerr(msg, K_REALM, "username routing needs an LNS address and PPP authentication");
+    if (c->lns && host(msg, K_LNS, c->lns)) return -1;
+    if (!memchr(c->tunnel_secret, 0, sizeof c->tunnel_secret)) return kerr(msg, K_TUNNEL, "secret too long");
     *k1 = K_SVC;
     if (c->n_services < 0 || c->n_services > CFG_MAX_SERVICES)
         return kerr(msg, K_SVC, "more than %d services", CFG_MAX_SERVICES);
@@ -564,9 +664,19 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
             || !memchr(e->name, '\0', sizeof e->name))
             return kerr(msg, K_SVC, "a field is too long");
         /* the same rules as the file: the entry written out reads back */
-        tl = snprintf(t, sizeof t, "%s %s:%u %s %s", e->number, e->host, (unsigned)e->port,
-                      e->mode == CFG_SVC_TELNET ? "telnet" : e->mode == CFG_SVC_RAW ? "raw" : "?", e->name);
-        if (tl < 0 || (size_t)tl >= sizeof t || cfg_svc_parse(t, (size_t)tl, &back, &why))
+        if (e->profile > CFG_PROFILES || (e->profile && !c->profiles[e->profile-1].name[0]))
+            return kerr(msg, K_SVC, "a number uses a missing profile. Reassign it first");
+        if (e->mode >= CFG_SVC_COUNT) return kerr(msg, K_SVC, "invalid service mode");
+        if (e->mode == CFG_SVC_RADIUS && (!c->radius_on || !c->radius_require_ma))
+            return kerr(msg, K_SVC, "RADIUS routes require RADIUS and Message-Authenticator enabled");
+        if (e->mode == CFG_SVC_L2TP && !c->lns) return kerr(msg, K_SVC, "set the LNS address on the L2TP page first");
+        if (e->mode <= CFG_SVC_TELNET)
+            tl = snprintf(t, sizeof t, "%s %s:%u %s %s", e->number, e->host, (unsigned)e->port, cfg_modes[e->mode], e->name);
+        else {
+            if (e->host[0] || e->port) return kerr(msg, K_SVC, "unexpected target");
+            tl = snprintf(t, sizeof t, "%s - %s %s", e->number, cfg_modes[e->mode], e->name);
+        }
+        if (tl < 0 || (size_t)tl >= sizeof t || cfg_route_parse(t, (size_t)tl, &back, &why))
             return kerr(msg, K_SVC, "%s: %s", safe(e->number, sn), why);
         if (strcmp(back.name, e->name) != 0)
             return kerr(msg, K_SVC, "%s: the name has blanks at an end or a tab", safe(e->number, sn));
@@ -653,6 +763,9 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
     *k2 = -1;
 
     /* [diag]: https only, and words a request can carry as they are */
+    *k1 = K_DIAG_AUTO;
+    if (c->diag_auto != 0 && c->diag_auto != 1)
+        return kerr(msg, K_DIAG_AUTO, "expected on or off");
     *k1 = K_DIAG_URL;
     if (!memchr(c->diag_url, '\0', sizeof c->diag_url))
         return kerr(msg, K_DIAG_URL, "longer than %d octets", CFG_DIAG_URL_MAX);
@@ -881,7 +994,7 @@ static int set_user(cfg_t *c, pctx_t *px, int line, const char *v, char *msg)
 static int set_service(cfg_t *c, const char *v, char *msg)
 {
     cfg_service_t e; const char *why = "";
-    if (cfg_svc_parse(v, strlen(v), &e, &why)) return kerr(msg, K_SVC, "%s (service = NUMBER HOST:PORT raw|telnet NAME)", why);
+    if (cfg_route_parse(v, strlen(v), &e, &why)) return kerr(msg, K_SVC, "%s (service = NUMBER HOST:PORT|- MODE NAME)", why);
     if (c->n_services >= CFG_MAX_SERVICES) return kerr(msg, K_SVC, "more than %d services", CFG_MAX_SERVICES);
     c->services[c->n_services++] = e;
     return 0;
@@ -1062,6 +1175,29 @@ static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *
         if (r == 0 && old) c->old_encryption = 1;     /* for the daemon to say so */
         return r; }
     case K_USER:      return set_user(c, px, line, v, msg);
+    case K_REALM: return set_diag_word(c->realm, CFG_NAME_MAX, mk, "realm", v, msg);
+    case K_LNS: return set_ip(&c->lns, mk, v, 1, msg);
+    case K_TUNNEL: return set_password(c->tunnel_secret, mk, "secret", v, msg);
+    case K_PROFILE: {
+        int a[3] = {0}, j;
+        cfg_profile_t *profile;
+        for (j = 0; j < 3; j++) {
+            size_t n = strspn(v, "0123456789");
+            if (!n || n > 2 || !is_blank(v[n]))
+                return kerr(msg, mk, "expected slot, modulation mask, rings and name");
+            a[j] = v[0]-'0';
+            if (n == 2) a[j] = 10*a[j] + v[1]-'0';
+            v += n;
+            while (is_blank(*v)) v++;
+        }
+        if (a[0] < 1 || a[0] > CFG_PROFILES) return kerr(msg, mk, "invalid profile number");
+        profile = &c->profiles[a[0]-1];
+        if (profile->name[0] || !*v || strlen(v) >= sizeof profile->name)
+            return kerr(msg, mk, "expected a unique slot and a name up to 20 characters");
+        profile->mods = a[1]; profile->rings = a[2];
+        strcpy(profile->name, v);
+        return 0;
+    }
     case K_SVC:       return set_service(c, v, msg);
     case K_SVC_NETSTALGIA: return set_enum(&c->svc_netstalgia, mk, v, n_onoff, 2, l_onoff, msg);
     case K_SVC_MENU:  return set_enum(&c->svc_menu, mk, v, n_onoff, 2, l_onoff, msg);
@@ -1107,6 +1243,7 @@ static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *
     case K_RAD_TIMEOUT: return set_int(&c->radius_timeout, mk, v, msg);
     case K_RAD_TRIES: return set_int(&c->radius_tries, mk, v, msg);
     case K_RAD_REQMA: return set_enum(&c->radius_require_ma, mk, v, n_onoff, 2, l_onoff, msg);
+    case K_DIAG_AUTO: return set_enum(&c->diag_auto, mk, v, n_onoff, 2, l_onoff, msg);
     case K_DIAG_URL:  return set_diag_word(c->diag_url, CFG_DIAG_URL_MAX, mk, "URL", v, msg);
     case K_DIAG_HDR:  return set_diag_word(c->diag_header, CFG_DIAG_HEADER_MAX, mk, "header name", v, msg);
     case K_DIAG_TOKEN: return set_password(c->diag_token, mk, "token", v, msg);
@@ -1172,7 +1309,7 @@ static int do_line(cfg_t *c, pctx_t *px, int *sec, int lineno, char *line, char 
         snprintf(msg, MSG_MAX, "unknown key '%.40s' in [%s]", key, sec_names[*sec]);
         return -1;
     }
-    if (k != K_USER && k != K_SVC && px->line_of[k]) {
+    if (k != K_USER && k != K_SVC && k != K_PROFILE && px->line_of[k]) {
         snprintf(msg, MSG_MAX, "duplicate key '%s' (first set on line %d)", key, px->line_of[k]);
         return -1;
     }
@@ -1438,13 +1575,32 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
     w_str(&s, K_SVC_MENU, nm(n_onoff, 2, c->svc_menu));
     if (c->webtv_server == CFG_WTV_OTHER) w_ip(&s, K_SVC_WTV, c->webtv_addr, 0);
     else w_str(&s, K_SVC_WTV, nm(n_wtv, 3, c->webtv_server));
+    if (c->realm[0]) w_str(&s, K_REALM, c->realm);
+    if (c->lns) w_ip(&s, K_LNS, c->lns, 1);
+    if (c->tunnel_secret[0]) {
+        w_key(&s, K_TUNNEL);
+        if (with_secrets) w_quoted(&s, c->tunnel_secret, sizeof c->tunnel_secret);
+        else sb_puts(&s, "<redacted>");
+        sb_putc(&s, '\n');
+    }
+    for (i = 0; i < CFG_PROFILES; i++) if (c->profiles[i].name[0]) {
+        const cfg_profile_t *p = &c->profiles[i];
+        w_key(&s, K_PROFILE); sb_u64(&s, i+1); sb_putc(&s, ' ');
+        sb_u64(&s, p->mods); sb_putc(&s, ' '); sb_u64(&s, p->rings);
+        sb_putc(&s, ' '); sb_puts(&s, p->name); sb_putc(&s, '\n');
+    }
     n = c->n_services < 0 ? 0 : c->n_services > CFG_MAX_SERVICES ? CFG_MAX_SERVICES : c->n_services;
     for (i = 0; i < n; i++) {
         const cfg_service_t *e = &c->services[i];
         w_key(&s, K_SVC);
         sb_puts(&s, e->number);
-        sb_putc(&s, ' '); sb_puts(&s, e->host); sb_putc(&s, ':'); sb_u64(&s, e->port);
-        sb_puts(&s, e->mode == CFG_SVC_TELNET ? " telnet " : " raw ");
+        sb_putc(&s, ' ');
+        if (e->mode <= CFG_SVC_TELNET) {
+            sb_puts(&s, e->host); sb_putc(&s, ':'); sb_u64(&s, e->port);
+        } else sb_putc(&s, '-');
+        sb_putc(&s, ' '); sb_puts(&s, nm(cfg_modes, CFG_SVC_COUNT, e->mode));
+        if (e->profile) { sb_putc(&s, '@'); sb_u64(&s, e->profile); }
+        sb_putc(&s, ' ');
         sb_puts(&s, e->name); sb_putc(&s, '\n');
     }
 
@@ -1467,6 +1623,7 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
     w_str(&s, K_RAD_REQMA, nm(n_onoff, 2, c->radius_require_ma));
 
     sb_puts(&s, "\n[diag]\n");
+    w_str(&s, K_DIAG_AUTO, nm(n_onoff, 2, c->diag_auto));
     w_key(&s, K_DIAG_URL);
     w_quoted(&s, c->diag_url, sizeof c->diag_url);
     sb_putc(&s, '\n');

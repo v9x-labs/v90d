@@ -876,6 +876,16 @@ size_t dce_raw_write(dce_t *d, const uint8_t *oct, size_t n)
     return i;
 }
 
+int dce_forward_ppp(dce_t *d, void (*rx)(void *, const uint8_t *, size_t))
+{
+    if (!rx || d->state != DCE_ONLINE || d->raw || !ppp_auth_pending(&d->ppp)) return -1;
+    ppp_setup(d);    /* drop local login state without transmitting a Terminate */
+    d->cfg.raw_rx = rx; d->cfg.raw_ec = 1; d->cfg.ppp_detect = 0;
+    d->det_done = d->raw = 1;
+    d->watch = d->to_ppp = d->raw_head = d->raw_n = 0;
+    return 0;
+}
+
 int dce_start_ppp(dce_t *d)
 {
     if (d->state != DCE_ONLINE || !d->raw) return -1;

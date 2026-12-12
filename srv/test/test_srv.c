@@ -3346,6 +3346,37 @@ static void webtv_call(const cfg_t *c, int *slot, const char *num)
     run_ms(300);
     place_call(num, 9000);
 }
+static void test_routes(void)
+{
+    cfg_t c;
+    base_cfg(&c);
+    strcpy(c.line_number, "5551234");
+    c.n_services = 1;
+    strcpy(c.services[0].number, "_5559.");
+    c.services[0].mode = CFG_SVC_L2TP; c.services[0].profile = 1;
+    c.lns = 0xc0000201; c.svc_menu = 1;
+    c.profiles[0].mods = CFG_MOD_V34; c.profiles[0].rings = 1;
+    strcpy(c.profiles[0].name, "Legacy");
+    webtv_call(&c, NULL, "5559999");
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    CHECK_EQ_I(S.link, SRV_LINK_L2TP);
+    CHECK_EQ_I(S.dce.cfg.modulations, V90M_MOD_V34);
+    CHECK(S.dce.cfg.raw_rx && !S.dce.cfg.ppp_detect);
+    hang_up();
+    CHECK_EQ_I(S.cfg.modulations, c.modulations);
+    CHECK_EQ_I(S.tel.cfg.rings, c.rings);
+    c.services[0].mode = CFG_SVC_WEBTV;
+    webtv_call(&c, NULL, "5559123");
+    CHECK(srv_webtv(&S));
+    c.service = CFG_SERVICE_ARCHIVE;
+    srv_reconfigure(&S, &c);
+    hang_up();
+    CHECK_EQ_I(S.cfg.service, CFG_SERVICE_ARCHIVE);
+    webtv_call(&c, NULL, "5551234");
+    CHECK(!srv_webtv(&S) && S.link != SRV_LINK_L2TP);
+    hang_up();
+}
+
 static void test_webtv(void)
 {
     cfg_t c; int slot = 0;
@@ -4044,6 +4075,7 @@ int main(void)
     test_startup_rec_flag_chars();
     test_startup_rec_cap();
     test_lin_scale();
+    test_routes();
     test_webtv();
     test_legacy_mods();
     test_further_switches();

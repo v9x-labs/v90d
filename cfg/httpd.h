@@ -116,7 +116,7 @@
 #define HTTPD_POST_MAX     SETTINGS_BODY_MAX  /* largest body of a posted
                                      settings form (8192) */
 #define HTTPD_HDR_RESERVE  512    /* room for our response head */
-#define HTTPD_BODY_MAX     28672  /* largest response body (>= STATUS_HTML_MAX,
+#define HTTPD_BODY_MAX     36864  /* largest response body (>= STATUS_HTML_MAX,
                                      STATUS_JSON_MAX, CFG_TEXT_REDACTED_MAX,
                                      SETTINGS_HTML_MAX) */
 #define HTTPD_TX_MAX       (HTTPD_HDR_RESERVE + HTTPD_BODY_MAX)
@@ -141,6 +141,7 @@ typedef struct {
                                     collected in tx[] */
     int      file_fd;            /* a file sent after the head in pieces of tx[], or -1 */
     size_t   file_left;          /* its octets not yet read */
+    int      post_firmware;      /* return to Firmware after saving the daily check */
     int      post_page;          /* ... or the settings page (settings.h) it came from */
     int      post_login;         /* the body being collected is a login form (1) or a VPN profile (2) */
     char     rx[HTTPD_REQ_MAX];

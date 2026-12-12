@@ -405,6 +405,9 @@ size_t dce_raw_write(dce_t *d, const uint8_t *oct, size_t n);
  * raw_rx, and dce_send_ip and the PPP callbacks work as for any call.
  * Returns 0, or -1 when the call is not in its octet mode. */
 int dce_start_ppp(dce_t *d);
+/* Hand an online, still authenticating PPP call to an external PPP peer.
+ * Leave the modem and error control running. */
+int dce_forward_ppp(dce_t *d, void (*rx)(void *, const uint8_t *, size_t));
 /* ppp_detect: whether a PPP frame's start (7E FF 03, 7E FF 7D 23) from the
  * caller still takes an octet-mode call to PPP after it began as a
  * terminal's (on from the start). The octets go to raw_rx as well, at

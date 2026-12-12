@@ -13,8 +13,8 @@
  *
  * Blanks around section names, keys and values are ignored. There are no
  * trailing comments: everything after the = belongs to the value. Every key
- * may appear once, except `user` and `service`, which may appear up to CFG_MAX_USERS
- * and CFG_MAX_SERVICES times. Unknown sections, unknown keys, repeated keys and malformed values
+ * may appear once, except `user`, `service` and `profile`, bounded by
+ * CFG_MAX_USERS, CFG_MAX_SERVICES and CFG_PROFILES respectively. Unknown sections, unknown keys, repeated keys and malformed values
  * are errors; nothing is silently ignored. A key that is absent keeps its
  * default (shown below).
  *
@@ -199,8 +199,14 @@
  *   level = info              error | warn | info | debug
  *
  *   [services]
- *   Numbers that connect a caller straight to a service on the internet,
- *   on a port of any service: no PPP, the call carries octets.
+ *   Local routes. The legacy TCP rows below remain valid.
+ *   profile = SLOT MODULATION_MASK RINGS NAME
+ *   lns = IPv4
+ *   tunnel_secret = "optional"
+ *   realm = example.net
+ *   service = PATTERN - ppp|archive|webtv|l2tp|radius NAME
+ *   Append @SLOT to a mode to use a profile (1..7). Default follows the line.
+ *   A pattern starts with _ and accepts digits, X, Z, N, ranges and final dot.
  *   netstalgia = on           on | off: also answer the numbers of
  *                             Netstalgia's signed list of services, which
  *                             the box fetches once a day (srv/svc.h)
@@ -257,10 +263,11 @@
  *
  *   [diag]
  *   Where the start-up recordings of a port with startup_recording = on go
- *   (srv/diagcap.h): sent only on request after a failure and every line
+ *   (srv/diagcap.h): sent manually or with consent after a failure when every line
  *   is on hook, as one multipart POST over https with the server's
  *   certificate checked (srv/diagsvc.h), tried a few times and then
  *   dropped. A firmware token is only used for Netstalgia.
+ *   automatic = off           on: report new failures to Netstalgia
  *   upload_url = ""           https://HOST[:PORT][/PATH], at most
  *                             CFG_DIAG_URL_MAX octets: HOST a name of
  *                             letters, digits, dots and hyphens, PATH
@@ -310,7 +317,7 @@
 #define CFG_ERR_MAX     200    /* an error buffer of this size never truncates
                                   for file names up to 60 characters */
 /* cfg_write output never exceeds these (including the NUL) */
-#define CFG_TEXT_MAX          14336  /* with secrets */
+#define CFG_TEXT_MAX          15360  /* with secrets */
 #define CFG_TEXT_REDACTED_MAX 10240  /* secrets redacted */
 
 /* return values */
@@ -405,12 +412,20 @@ enum { CFG_LISTEN_OFF = 0, CFG_LISTEN_LAN = 1 };
 enum { CFG_LOG_ERROR = 0, CFG_LOG_WARN = 1, CFG_LOG_INFO = 2, CFG_LOG_DEBUG = 3 };
 
 /* a number that connects straight to a service ([services], srv/svc.h) */
-enum { CFG_SVC_RAW = 0, CFG_SVC_TELNET = 1 };
+enum { CFG_SVC_RAW, CFG_SVC_TELNET, CFG_SVC_PPP, CFG_SVC_WEBTV, CFG_SVC_L2TP,
+       CFG_SVC_ARCHIVE, CFG_SVC_RADIUS, CFG_SVC_COUNT };
+#define CFG_PROFILES 7
+typedef struct {
+    char name[21];
+    int mods, rings;  /* overrides, zero inherits the line */
+} cfg_profile_t;
+extern const char *const cfg_modes[CFG_SVC_COUNT];
 typedef struct {
     char     number[CFG_SVC_NUMBER_MAX + 1];
     char     host[CFG_SVC_HOST_MAX + 1];
     char     name[CFG_SVC_NAME_MAX + 1];
     uint16_t port;
+    uint8_t  profile;
     uint8_t  mode;              /* CFG_SVC_* */
 } cfg_service_t;
 
@@ -503,6 +518,10 @@ typedef struct {
                                    terminal program gets it, Dial-Up Networking still goes straight to PPP */
     int        webtv_server;    /* CFG_WTV_*: where a WebTV box's service goes (srv/webtv.h) */
     uint32_t   webtv_addr;      /* CFG_WTV_OTHER: the owner's server, host order */
+    cfg_profile_t profiles[CFG_PROFILES];
+    uint32_t lns;
+    char realm[CFG_NAME_MAX + 1];
+    char tunnel_secret[CFG_SECRET_MAX + 1];
     int        n_services;
     cfg_service_t services[CFG_MAX_SERVICES];
     /* [dialout] */
@@ -519,12 +538,16 @@ typedef struct {
     int        radius_tries;    /* times a request is sent, 1..5 */
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
     /* [diag] */
-    char       diag_url[CFG_DIAG_URL_MAX + 1];     /* where start-up recordings go, "" = nowhere */
+    int        diag_auto;       /* explicit consent for future failures at Netstalgia */
+    char       diag_url[CFG_DIAG_URL_MAX + 1];     /* manual destination, "" = Netstalgia */
     char       diag_header[CFG_DIAG_HEADER_MAX + 1];    /* the header the token goes in */
     char       diag_token[CFG_SECRET_MAX + 1];     /* the box's token for it, "" = none (nothing sent) */
     /* port 2; the [modem] and [line] fields above and ppp_peer are port 1 */
     cfg_port_t port2;
 } cfg_t;
+
+int cfg_route_parse(const char *v, size_t n, cfg_service_t *e, const char **why);
+const cfg_service_t *cfg_route(const cfg_t *c, const char *number, int *progress);
 
 /* Fill *c with the defaults. Zeroes the whole struct first, so two configs
  * with equal settings compare equal with memcmp. */

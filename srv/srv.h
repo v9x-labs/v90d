@@ -51,6 +51,7 @@ typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
 #define SRV_WEBTV_56 "4848201337"
 /* srv_link(): a call to the time service (srv/acts.h, srv/actsvc.c) */
 #define SRV_LINK_ACTS 19
+#define SRV_LINK_L2TP 20
 /* the time service's number: NIST's ACTS number, which period time-setting
  * programs and the NTP ACTS driver come set to. Fixed; on every port, with
  * or without a 1 in front, while the box's clock is set (srv_set_clock). */
@@ -75,6 +76,7 @@ typedef struct srv {
                           const uint8_t *pkt, size_t pn, size_t len);   /* srv_set_ppp_trace */
     int       *heavy_slot;      /* shared across ports: calls now offering a heavy modulation, x2 or K56flex (NULL = no guard) */
     int        heavy_held;      /* 1 = this call reserved the heavy slot */
+    int        radius_route, tunnel_call, forward_login;
     int        in_call;         /* the call object is running */
     int        episode;         /* the line is off hook and not yet in the history */
     int        hangup_sent;

@@ -51,6 +51,7 @@
 #define DIAGCAP_START_BYTES     (DIAGCAP_HDR + (DIAGCAP_SAMPLES / DIAGCAP_BLOCK) * DIAGCAP_BLOCK_OCTETS)  /* 960008 */
 #define DIAGCAP_RETRAIN_SAMPLES (15u * DIAGCAP_RATE)
 #define DIAGCAP_BYTES (DIAGCAP_START_BYTES + 3u * DIAGCAP_RETRAIN_SAMPLES)
+#define DIAGCAP_LOG_LINES 10
 #define DIAGCAP_DECISIONS 16                            /* the modem's decisions kept with it */
 #define DIAGCAP_NO_DATA   UINT32_MAX                    /* diagcap_t.data_at: not in data mode */
 
@@ -78,6 +79,9 @@ typedef struct {
     const void     *owner;      /* whose call it is (the srv_t that began it) */
     uint8_t         silence;    /* the line's silence codeword, for the last block */
     v90m_decision   dec[DIAGCAP_DECISIONS];     /* the call's decisions, the first ones */
+    int automatic;              /* enabled at answer and never withdrawn */
+    unsigned log_count;
+    char system_log[DIAGCAP_LOG_LINES][256]; /* allowlisted modem events only */
     unsigned        n_dec;      /* kept in dec */
     unsigned        dec_more;   /* not kept: more than DIAGCAP_DECISIONS */
     struct {

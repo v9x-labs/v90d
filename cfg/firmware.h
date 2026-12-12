@@ -22,6 +22,7 @@
  * to); they are also left out when `where` says scheme=none. Returns the
  * length, or -1 if cap is too small. */
 int firmware_render_html(const char *version, const char *where, const char *state, int can_write, char *buf, size_t cap);
+int firmware_render_settings(const char *version, const char *where, const char *state, int can_write, int daily, char *buf, size_t cap);
 
 /* The page at /firmware/stock: what going back means, and the form that
  * does it (a box to tick, posted to the same path as confirm=stock). */

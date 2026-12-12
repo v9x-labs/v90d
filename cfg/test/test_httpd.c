@@ -241,7 +241,7 @@ static void test_views(void)
     len = exchange("GET /syslog HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "Content-Type: text/html") != NULL);
     CHECK(strstr(resp, "<title>V.9x-OS system log</title>") != NULL);
-    CHECK(strstr(resp, "<p>Status</p><nav><a href=\"/\">Lines</a><a href=\"/calls\">Call Log</a><b>System Log</b></nav>") != NULL);
+    CHECK(strstr(resp, "aria-current=page href=\"/syslog\">System Log</a>") != NULL);
     CHECK(strstr(resp, "<a href=\"/log\" download=\"v90d-log.txt\">Download log</a>") != NULL);
     CHECK(strstr(resp, "<pre class=\"log\">DIAGTEST line one\nDIAGTEST line two\n</pre>") != NULL);
     httpd_on_diag(&H, diag_markup, NULL);
@@ -1066,15 +1066,15 @@ static void test_settings_post(void)
     /* in two tabs, the log first, the picture fetched as the window opens */
     CHECK(strstr(resp, "'role','tablist'") != NULL && strstr(resp, "'role','tab'") != NULL
           && strstr(resp, "'role','tabpanel'") != NULL && strstr(resp, "'aria-selected'") != NULL);
-    CHECK(strstr(resp, "'Log'") != NULL && strstr(resp, "'Start-up picture'") != NULL && strstr(resp, " pick(0);\n") != NULL);
+    CHECK(strstr(resp, "'Log'") != NULL && strstr(resp, "'Start-up picture'") != NULL && strstr(resp, " pick(picture?1:0);\n") != NULL);
     CHECK(strstr(resp, "location.reload()") != NULL);
     /* the pages' style sheet the same way: to anyone, kept a day, light and dark */
     len = exchange("GET /ui.css HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "Content-Type: text/css") != NULL);
     CHECK(strstr(resp, "Cache-Control: max-age=86400") != NULL && strstr(resp, "style-src 'self' 'unsafe-inline';") != NULL);
-    CHECK(strstr(resp, "prefers-color-scheme:dark") != NULL && strstr(resp, "nav.tb .on,nav.tb b{") != NULL);
-    CHECK(strstr(resp, ":root[data-theme=dark]{color-scheme:dark;--bg:") != NULL
-          && strstr(resp, ":root:not([data-theme=light])") != NULL);
+    CHECK(strstr(resp, "prefers-color-scheme:dark") != NULL && strstr(resp, ".c nav a.sel:hover{background:#ffc355;color:#192f39}") != NULL);
+    CHECK(strstr(resp, "[data-theme=dark] body{color-scheme:dark;--paper:") != NULL
+          && strstr(resp, ":root:not([data-theme])") != NULL);
     /* the light and dark switch: a cookie of a year, then back to the page */
     len = exchange("GET /theme?t=dark&r=/line HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 303 && strstr(resp, "Location: /line\r\n") != NULL);
@@ -1756,12 +1756,12 @@ static void test_two_ports(void)
     httpd_status2(&H, &S2);
     len = exchange("GET / HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
-    CHECK(strstr(resp, "<p class=\"sw\"><b>Port 1</b> <a href=\"/port2\">Port 2</a></p>") != NULL);
+    CHECK(strstr(resp, "<a class=sel>Line 1</a><a href=/port2#statusDetails>Line 2</a>") != NULL);
     CHECK(strstr(resp, "<tr><th>Modulation</th><td>V.90</td></tr>") != NULL);
     len = exchange("GET /port2 HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
-    CHECK(strstr(resp, "<p class=\"sw\"><a href=\"/\">Port 1</a> <b>Port 2</b></p>") != NULL);
-    CHECK(strstr(resp, "<tr><th>State</th><td>negotiating</td></tr>") != NULL);
+    CHECK(strstr(resp, "<a href=/#statusDetails>Line 1</a><a class=sel>Line 2</a>") != NULL);
+    CHECK(strstr(resp, "<tr><th>State</th><td>Training</td></tr>") != NULL);
     len = exchange("GET /status2.json HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
     CHECK(strstr(resp, "\"line\":\"negotiating\"") != NULL && strstr(resp, "\"calls_total\":3") != NULL);
@@ -1771,7 +1771,7 @@ static void test_two_ports(void)
     /* the calls of both ports on one page */
     len = exchange("GET /calls HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
-    CHECK(strstr(resp, "<h2>Call history</h2>") != NULL && strstr(resp, "<th>Port</th>") != NULL);
+    CHECK(strstr(resp, "<h2>Call History") != NULL && strstr(resp, "<th>Start-up picture</th>") != NULL);
     CHECK(strstr(resp, "<a href=\"/calls\">Calls</a>") == NULL);     /* the active tab is no link */
     len = exchange("GET / HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/calls\">Call Log</a>") != NULL);
@@ -1790,7 +1790,7 @@ static void test_two_ports(void)
     len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a>") != NULL);         /* down the side of the Services pages */
     len = exchange("GET /bbs HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(strstr(resp, "<p>Services</p><nav><b>BBS</b><a href=\"/services\">Numbers</a><a href=\"/dreamcast\">Consoles</a></nav>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/l2tp\">L2TP</a><a href=\"/webtv\">WebTV</a><a class=\"sel\" aria-current=page href=\"/bbs\">BBS Directory</a><a href=\"/dreamcast\">Consoles</a>") != NULL);
     CHECK_EQ_I(code_of("GET /saturn HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 404);   /* no separate Saturn tab */
     C.service = CFG_SERVICE_INTERNET;
     len = exchange("GET /firmware HTTP/1.0\r\n\r\n", resp, sizeof resp);
@@ -1832,7 +1832,7 @@ static void test_two_ports(void)
         status_add_call(&fx, &k);
         httpd_status_fxo(&H, &fx);
         len = exchange("GET /calls HTTP/1.0\r\n\r\n", resp, sizeof resp);
-        CHECK(strstr(resp, "<tr><td>FXO</td>") != NULL && strstr(resp, "/calls/log?port=3&amp;call=1\"") != NULL);
+        CHECK(strstr(resp, "<td>FXO</td>") != NULL && strstr(resp, "/calls/log?port=3&amp;call=1\"") != NULL);
         len = exchange("GET /calls/log?port=3&call=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
         CHECK(parse_resp(resp, len, &r) && r.code == 200);
         CHECK(strstr(resp, "Dial-out modem (FXO), call 1, ") != NULL && strstr(resp, " UTC\nDialed: 5000\nResult: dialed\n") != NULL);
@@ -2013,7 +2013,7 @@ static void test_pages(void)
     len = exchange("GET /radius HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
     CHECK(strstr(resp, "<form method=\"post\" action=\"/radius\">") != NULL);
-    CHECK(strstr(resp, "<nav><a href=\"/users\">Users</a><b>RADIUS</b></nav>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>") != NULL);
     CHECK_EQ_I(post_to("/radius", "Host: 192.168.1.2\r\n",
                        "radius=on&radius_server=192.168.1.20&radius_secret=RADSECRET&radius_tries=3"), 303);
     CHECK(strstr(resp, "\r\nLocation: /radius?saved=1\r\n") != NULL);
@@ -2023,7 +2023,7 @@ static void test_pages(void)
     CHECK(strstr(resp, "<p><b>Settings saved.</b></p>") != NULL && strstr(resp, "RADSECRET") == NULL);
     CHECK(strstr(resp, "A secret is set.") != NULL);
     CHECK_EQ_I(code_of("GET /users HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 200);
-    CHECK(strstr(resp, "RADIUS: on, server 192.168.1.20.") != NULL);
+    CHECK(strstr(resp, "Enabled &middot; 192.168.1.20") != NULL);
     CHECK_EQ_I(code_of("GET /config HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 200);
     CHECK(strstr(resp, "\n[radius]\nenabled = on\nserver = 192.168.1.20\n") != NULL);
     CHECK(strstr(resp, "\nsecret = <redacted>\n") != NULL && strstr(resp, "RADSECRET") == NULL);
@@ -2120,9 +2120,9 @@ static void test_firmware(void)
     /* without anybody behind it: the version, and no forms */
     len = exchange("GET /firmware HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && r.clen == r.body_len);
-    CHECK(strstr(resp, "<title>V.9x-OS firmware</title>") != NULL && strstr(resp, "<b>Firmware</b>") != NULL);
+    CHECK(strstr(resp, "<title>V.9x-OS firmware</title>") != NULL && strstr(resp, "aria-current=page href=\"/firmware\">Firmware</a>") != NULL);
     CHECK(strstr(resp, "<tr><th>Version</th><td>" V90D_VERSION "</td></tr>") != NULL);
-    CHECK(strstr(resp, "<form") == NULL);
+    CHECK(strstr(resp, "GitHub Software Updates") && strstr(resp, "/firmware/upload") == NULL);
     snprintf(req, sizeof req, "%sContent-Length: 4\r\n\r\nabcd", UP);
     CHECK_EQ_I(code_of(req), 403);
     CHECK_EQ_I(code_of("POST /firmware/stock HTTP/1.0\r\nHost: 192.168.1.2\r\nContent-Type: application/x-www-form-urlencoded\r\n"
@@ -2609,7 +2609,7 @@ static void test_bbs_page(void)
     CHECK(strstr(resp, "1 800 227 3425") != NULL && strstr(resp, "1 800 BBS DIAL") != NULL);
     CHECK(strstr(resp, "227 835 3422") != NULL);                    /* the example of a board's own number */
     CHECK(strstr(resp, "host:port") == NULL);
-    CHECK(strstr(resp, "<a href=\"/bbs\">BBS</a>") == NULL);       /* the active tab is no link */
+    CHECK(strstr(resp, "<a href=\"/bbs\">BBS Directory</a>") == NULL);       /* the active tab is no link */
     CHECK(strstr(resp, "The list of boards is not there.") != NULL); /* nobody gives rows here */
     CHECK(strstr(resp, "</html>") != NULL);
     httpd_on_bbs(&H, bbs_rows, NULL);
@@ -2663,9 +2663,9 @@ static void test_bbs_page(void)
     CHECK_EQ_I(code_of("POST /bbs HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
     /* the other pages lead to it (the Services section) */
     len = exchange("GET / HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(strstr(resp, "<a href=\"/bbs\">Services</a>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/services\">Services</a>") != NULL);
     len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(strstr(resp, "<a href=\"/bbs\">BBS</a>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/bbs\">BBS Directory</a>") != NULL);
     httpd_on_bbs(&H, NULL, NULL);
 }
 

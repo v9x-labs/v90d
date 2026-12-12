@@ -744,10 +744,18 @@ static void worst(cfg_t *c)
     c->radius_on = 1; c->radius_addr = IP(223, 255, 255, 254); c->radius_port = 65535;
     memset(c->radius_secret, 0xfe, CFG_SECRET_MAX);
     c->radius_timeout = 10; c->radius_tries = 5; c->radius_require_ma = 0;
+    memset(c->tunnel_secret, 0xfd, CFG_SECRET_MAX);
+    c->lns = IP(223, 255, 255, 254);
+    memset(c->realm, 'a', CFG_NAME_MAX);
+    for (i = 0; i < CFG_PROFILES; i++) {
+        memset(c->profiles[i].name, 'a'+i, 20);
+        c->profiles[i].mods = 60; c->profiles[i].rings = 10;
+    }
     c->n_services = CFG_MAX_SERVICES;
     for (i = 0; i < CFG_MAX_SERVICES; i++) {
         cfg_service_t *e = &c->services[i];
         memset(e->number, '5', CFG_SVC_NUMBER_MAX); e->number[0] = (char)('a' - 'a' + '1'); e->number[1] = (char)('0' + i / 10); e->number[2] = (char)('0' + i % 10);
+        e->profile = 1;
         memset(e->host, 'h', CFG_SVC_HOST_MAX);
         memset(e->name, '~', CFG_SVC_NAME_MAX);
         e->port = 65535; e->mode = CFG_SVC_TELNET;
@@ -1476,8 +1484,14 @@ static void test_diag(void)
     CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK(CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"\"\ntoken_header = \"X-Capture-Token\"\nupload_token = \"\"\n") != NULL);
     CHECK(strstr(text, "\nstartup_recording = on\n") != NULL);
+    CHECK(!c.diag_auto);
+    CHECK_EQ_I(parse(&d, "[diag]\nautomatic = on\n"), CFG_OK);
+    CHECK(d.diag_auto && cfg_write(&d, 1, text, sizeof text) > 0);
+    CHECK_EQ_I(parse(&d, text), CFG_OK);
+    CHECK(d.diag_auto);
+    CHECK_EQ_I(parse(&d, "[diag]\nautomatic = yesplease\n"), CFG_ERR);
 
     CHECK_EQ_I(parse(&c, "[modem]\nstartup_recording = off\n[modem2]\nstartup_recording = on\n[diag]\nupload_url = https://netstalgia.online/debug/capture\n"
                          "upload_token = tok-9f8e7d6c.A_b~\n"), CFG_OK);
@@ -1487,13 +1501,13 @@ static void test_diag(void)
     CHECK_EQ_S(c.diag_header, "X-Capture-Token");
     CHECK_EQ_S(c.diag_token, "tok-9f8e7d6c.A_b~");
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
                        "upload_token = \"tok-9f8e7d6c.A_b~\"\n") != NULL);
     CHECK_EQ_I(parse(&d, text), CFG_OK);
     CHECK(memcmp(&c, &d, sizeof c) == 0);
     /* redacted: the token is not in the dump, the address is */
     CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
-    CHECK(strstr(text, "\n[diag]\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
+    CHECK(strstr(text, "\n[diag]\nautomatic = off\nupload_url = \"https://netstalgia.online/debug/capture\"\ntoken_header = \"X-Capture-Token\"\n"
                        "upload_token = <redacted>\n") != NULL);
     CHECK(strstr(text, "tok-9f8e7d6c") == NULL);
     CHECK_EQ_I(parse(&d, text), CFG_ERR);

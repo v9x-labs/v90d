@@ -65,10 +65,10 @@ void srv_set_svc_lookup(srv_t *s, srv_svc_fn known) { s->svc_known = known; }
 int srv_svc_number(const srv_t *s, const char *dialed)
 {
     const cfg_t *c = &s->cfg;
-    int i;
+    const cfg_service_t *e;
     if (!dialed[0]) return 0;
-    for (i = 0; i < c->n_services && i < CFG_MAX_SERVICES; i++)
-        if (cfg_svc_number_match(c->services[i].number, dialed)) return SRV_SVC_OWN;
+    e = cfg_route(c, dialed, NULL);
+    if (e) return e->mode <= CFG_SVC_TELNET ? SRV_SVC_OWN : 0;
     if (c->svc_netstalgia && s->svc_known && s->svc_known(dialed) == 2) return SRV_SVC_LIST;
     return 0;
 }
@@ -334,8 +334,13 @@ static int tel_more(void *ctx, const char *dialed)
         return best;
     }
     if (c->service == CFG_SERVICE_SATURN || !c->line_number[0]) return 0;
-    for (i = 0; i < c->n_services && i < CFG_MAX_SERVICES; i++)
-        if ((m = cfg_svc_number_begins(c->services[i].number, dialed)) > best) best = m;
+    cfg_route(c, dialed, &best);
+    if (best == 3) {
+        if ((c->svc_netstalgia && s->svc_known && s->svc_known(dialed) == 2) ||
+            (acts_here(s) && cfg_svc_number_match(SRV_ACTS, dialed)) ||
+            (protoweb_here(s) && cfg_svc_number_match(SRV_PROTOWEB, dialed))) return 2;
+        return best;
+    }
     if (best < 2 && c->svc_netstalgia && s->svc_known && (m = s->svc_known(dialed)) > best) best = m;
     if (best < 2 && protoweb_here(s) && (m = cfg_svc_number_begins(SRV_PROTOWEB, dialed)) > best) best = m;
     if (best < 2 && acts_here(s) && (m = cfg_svc_number_begins(SRV_ACTS, dialed)) > best) best = m;
@@ -509,6 +514,20 @@ int srv_ip_up(const srv_t *s)
 static int login_check(void *ctx, const ppp_login_t *l)
 {
     srv_t *s = ctx;
+    /* A realm match delegates authentication to the LNS. Let it restart
+     * LCP rather than replaying a password or CHAP response. */
+    size_t n = strlen(s->cfg.realm);
+    if (n && s->cfg.lns && l->ulen > n+1 && l->user[l->ulen-n-1] == '@' &&
+        !for_console(&s->cfg) && !s->originate && !s->webtv) {
+        size_t i;
+        for (i = 0; i < n; i++) {
+            unsigned a = l->user[l->ulen-n+i], b = (unsigned char)s->cfg.realm[i];
+            if (a >= 'A' && a <= 'Z') a += 'a'-'A';
+            if (b >= 'A' && b <= 'Z') b += 'a'-'A';
+            if (a != b) break;
+        }
+        if (i == n) { s->forward_login = 1; return PPP_CHECK_PENDING; }
+    }
     return s->login_fn ? s->login_fn(s->login_ctx, s, l) : PPP_CHECK_LOCAL;
 }
 
@@ -765,10 +784,50 @@ void srv_vfc_record(const dce_t *d, st_vfc_start_t *o)
     }
 }
 
+/* Select once, before ringback. Pending settings always win on hook. */
+static const cfg_service_t *select_route(srv_t *s)
+{
+    cfg_t *c = &s->cfg;
+    const char *d = s->tel.dialed;
+    const cfg_service_t *e;
+    char board[BBS_NUMBER_LEN + 1];
+    if (s->originate || webtv_here(s) || own_number(c, d) ||
+        bbs_number(d, board) != BBS_NUM_NONE) return NULL;
+    e = cfg_route(c, d, NULL);
+    if (!e || (for_link(c) && e->number[0] == '_')) return NULL;
+    return e;
+}
+
+static void apply_route(srv_t *s, const cfg_service_t *e)
+{
+    cfg_t *c = &s->cfg;
+    if (!s->have_next) { s->next = *c; s->have_next = 1; }
+    s->tunnel_call = e->mode == CFG_SVC_L2TP;
+    s->radius_route = e->mode == CFG_SVC_RADIUS;
+    if (s->radius_route && !s->tel.will_busy) s->tel.hold_answer = 1;
+    if (e->mode >= CFG_SVC_PPP) {
+        c->service = e->mode == CFG_SVC_WEBTV ? CFG_SERVICE_WEBTV :
+                     e->mode == CFG_SVC_ARCHIVE ? CFG_SERVICE_ARCHIVE : CFG_SERVICE_INTERNET;
+        s->status.service = c->service;
+    }
+    if (e->profile && e->profile <= CFG_PROFILES) {
+        const cfg_profile_t *p = &c->profiles[e->profile-1];
+        if (p->rings) s->tel.cfg.rings = p->rings;
+        if (p->mods) {
+            c->modulations = p->mods;
+            c->v92 = c->x2 = c->k56 = c->hst = c->v23 = c->bell103 = c->bell212a = 0;
+            c->opts &= ~(CFG_OPT(CFG_OPT_VFC) | CFG_OPT(CFG_OPT_TERBO));
+            c->v8 = !!(p->mods & (CFG_MOD_V90 | CFG_MOD_V34));
+            s->status.v92 = 0;
+        }
+    }
+}
+
 static void call_start(srv_t *s)
 {
     dce_cfg_t d;
     const cfg_t *c = &s->cfg;
+    const cfg_service_t *route = s->originate ? NULL : cfg_route(c, s->tel.dialed, NULL);
     int bbs, svc, acts, enc, webtv_tf, other, hst; char board[BBS_NUMBER_LEN + 1];
     s->link = SATURN_NONE;
     s->neg_offered = 0;                 /* until a modem runs for this call */
@@ -783,6 +842,10 @@ static void call_start(srv_t *s)
     bbs = other && bbs_number(s->tel.dialed, board) != BBS_NUM_NONE;
     /* a number that connects straight to a service ([services]) */
     svc = other && !bbs && srv_svc_number(s, s->tel.dialed);
+    if (other && !bbs && route && route->mode >= CFG_SVC_PPP && !for_link(c)) {
+        other = 0;
+        if (s->tunnel_call) s->link = SRV_LINK_L2TP;
+    }
     /* the PROTOWEB number: the port's dial-up connection, with the archive */
     s->protoweb = other && !bbs && !svc && protoweb_here(s) && cfg_svc_number_match(SRV_PROTOWEB, s->tel.dialed);
     /* WebTV's two 800 numbers (srv.h), V.34 at most: the toll-free one of a
@@ -961,13 +1024,13 @@ static void call_start(srv_t *s)
      * box's built-in one, which any name and password pass */
     if (!s->webtv) d.ppp.check_cb = login_check;
     d.ppp.trace = s->ppp_trace;
-    if (for_link(c) || bbs || acts) d.raw_rx = raw_from_caller;
-    d.raw_ec = bbs;
+    if (for_link(c) || bbs || acts || s->link == SRV_LINK_L2TP) d.raw_rx = raw_from_caller;
+    d.raw_ec = bbs || s->link == SRV_LINK_L2TP;
     /* The terminal menu on a PPP service's own number: the call starts as
      * octets with V.42 kept; a Dial-Up Networking caller's first PPP frame
      * takes it to PPP at once (dce.h, ppp_detect), anyone else gets the
      * menu, whose Start PPP does the same later (srv_start_ppp). */
-    if (c->svc_menu && !bbs && !acts && !s->protoweb && !s->webtv && !s->originate && !for_console(c) && !for_link(c)) {
+    if (s->link != SRV_LINK_L2TP && c->svc_menu && !bbs && !acts && !s->protoweb && !s->webtv && !s->originate && !for_console(c) && !for_link(c)) {
         s->link = SRV_LINK_MENU;
         d.raw_rx = raw_from_caller; d.raw_ec = 1; d.ppp_detect = 1;
     }
@@ -992,7 +1055,10 @@ static void call_start(srv_t *s)
      * dialing in it), when the owner turned it on for this port and no
      * other port's call is being recorded */
     if (s->rec && CFG_ON(c, CFG_OPT_STARTUP_REC) && s->dce.modem && diagcap_begin(s->rec, s, silence(s)) == 0)
+    {
         s->rec_now = s->rec_call = 1;
+        s->rec->automatic = c->diag_auto;
+    }
     dce_get_status(&s->dce, &s->ds);
     s->in_call = 1; s->hangup_sent = 0;
 }
@@ -1149,6 +1215,10 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
     uint8_t out;
 
     if (ts != s->last_tel) {
+        if (ts == TEL_CONNECTING) {
+            const cfg_service_t *e = select_route(s);
+            if (e) apply_route(s, e);
+        }
         if (ts == TEL_ANSWERED) call_start(s);
         else if (s->last_tel == TEL_ANSWERED && s->in_call) {
             /* dropped, or the caller hung up: the call object is abandoned as it is */
@@ -1161,6 +1231,8 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (ts != TEL_ONHOOK) s->episode = 1;
         if (ts == TEL_ONHOOK && s->episode) {
             episode_end(s);
+            s->radius_route = s->tunnel_call = s->forward_login = 0;
+            s->tel.hold_answer = 0;
             s->episode = 0;
             if (s->have_next) adopt(s, &s->next);
         }
@@ -1172,6 +1244,11 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (s->tel.want_hangup && !s->hangup_sent) { dce_hangup(&s->dce); s->hangup_sent = 1; }
         uint32_t sample = s->dce.call_ms * 8u + (unsigned)s->dce.sub;
         int alive = dce_tick_lin(&s->dce, lin, &out);
+        if (alive && s->forward_login && s->dce.state == DCE_ONLINE) {
+            s->forward_login = 0;
+            if (dce_forward_ppp(&s->dce, raw_from_caller)) srv_hangup(s);
+            else s->link = SRV_LINK_L2TP;
+        }
         if (alive && !s->rec_now && s->rec_call && s->rec && s->rec->owner == s) {
             if (s->dce.stopped && s->dce.retraining && !s->dce.moving)
                 diagcap_retrain(s->rec, s->dce.modem, sample, lin, out);

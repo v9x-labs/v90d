@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include "ppp.h"
 
+#define RADIUS_CALL_CHECK 256u  /* Service-Type Call-Check for a dialed route */
 #define RADIUS_PORT        1812
 #define RADIUS_MAX         4096  /* the longest packet (RFC 2865 section 3) */
 #define RADIUS_REQ_MAX     512   /* the longest request we build */
@@ -59,6 +60,9 @@ typedef struct {
 #define RADIUS_REJECT     PPP_LOGIN_REJECT
 #define RADIUS_NO_ANSWER  PPP_LOGIN_NO_ANSWER
 typedef struct {
+    uint32_t lns;                /* RFC 2868, one authenticated IPv4 L2TP target */
+    int      bad_tunnel;
+    char     password[RADIUS_SECRET_MAX + 1];
     int      verdict;            /* RADIUS_* */
     int      code;               /* the reply's code, 0 when none came */
     int      no_success;         /* an MS-CHAPv2 Access-Accept without a usable
