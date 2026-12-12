@@ -323,10 +323,8 @@ static int svc_entry(int k, struct bbs_link *l)
     const char *d = srv_dialed(&S[k]);
     const cfg_t *c = &S[k].cfg;
     const cfg_service_t *e = NULL;
-    int i, whose = srv_svc_number(&S[k], d);
-    if (whose == SRV_SVC_OWN)
-        for (i = 0; i < c->n_services && i < CFG_MAX_SERVICES && !e; i++)
-            if (cfg_svc_number_match(c->services[i].number, d)) e = &c->services[i];
+    int whose = srv_svc_number(&S[k], d);
+    if (whose == SRV_SVC_OWN) e = cfg_route(c, d, NULL);
     if (whose == SRV_SVC_LIST) e = svc_find(d);
     if (!e) return 0;
     memset(&l->to, 0, sizeof l->to);

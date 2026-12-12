@@ -75,6 +75,7 @@
 #include "termsvc.h"
 #include "dialsvc.h"
 #include "actsvc.h"
+#include "l2tp.h"
 #include "dnsrelay.h"
 #include "ra6.h"
 #include "clat.h"
@@ -804,6 +805,7 @@ static void raw_from_modem(void *ctx, const uint8_t *oct, size_t n)
     else if (kind == SRV_LINK_BBS || kind == SRV_LINK_SVC) bbslink_from_modem(ctx, oct, n);
     else if (kind == SRV_LINK_MENU) termsvc_from_modem(ctx, oct, n);
     else if (kind == SRV_LINK_ACTS) actsvc_from_modem(ctx, oct, n);
+    else if (kind == SRV_LINK_L2TP) l2tp_from_modem(ctx, oct, n);
     else satlink_from_modem(ctx, oct, n);
 }
 
@@ -1106,6 +1108,7 @@ int main(int argc, char **argv)
             termsvc_poll(now_ms);
             dialsvc_poll(now_ms);
             actsvc_poll();
+            l2tp_poll(now_ms);
             dnsrelay_poll(now_ms);
             radsvc_poll(now_ms);
             ra6_poll(now_ms);
@@ -1172,6 +1175,7 @@ int main(int argc, char **argv)
     httpd_close(&H);
     dialsvc_stop();
     radsvc_stop();
+    l2tp_stop();
     diagsvc_stop();
     netsvc_stop();
     bbslink_stop();

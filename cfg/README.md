@@ -206,7 +206,7 @@ there can always log in. A WebTV port's built-in login is never sent. The
 admin password (`<redacted>`, which does not load; an empty one is `""`).
 Every answer must carry a right Message-Authenticator, checked first, unless
 `require_message_authenticator = off` (for an old server only).
-The web pages have it on its own page, RADIUS (`/radius`), beside Users,
+The web pages have it on its own page, RADIUS (`/radius`), under Services,
 where the secret field left empty keeps the secret and the secret is never
 shown. Each call's log says who decided its login ("Login: RADIUS rejected,
 local list accepted").
@@ -352,6 +352,83 @@ port whose section does not name a service; it is not written back.
 In the struct the number `any` is the empty string: `line_number[0] == 0`
 means every number connects. What the daemon does with a wrong number, a
 busy draw or a drop is its business; this code stores and checks the values.
+
+### Number routing and modem profiles
+
+**Services → Numbers** maps up to 16 numbers or patterns to a service and
+modem profile. Choose **Edit** to change a mapping. **Done** closes the
+editor. **Save Settings** applies all changes, and **Cancel** reloads the
+saved table. Existing TCP and Telnet rows keep their targets and use the
+answering line's default modem settings.
+
+**Modem Profiles** has seven named slots in addition to Default. A profile
+can override modulation, ring count, or both. Selecting a fixed mode or a
+ceiling uses the selected standard modes and disables additional protocols
+such as x2 and V.92 for that call. The line supplies the other settings.
+Renaming a slot keeps its assignments. Reassign all numbers before clearing
+its name. Settings saved during a call take effect after hangup.
+
+An example configuration uses a documentation address for the remote LNS.
+
+```ini
+[services]
+profile = 1 60 1 Legacy 14.4
+profile = 2 2 0 V.34 only
+lns = 192.0.2.40
+service = 5550101 - ppp Local Internet
+service = 5550102 bbs.example.net:23 telnet@1 Retro BBS
+service = _55590XX - l2tp Remote ISP
+service = 5550104 - webtv@2 TV
+```
+
+Each profile line gives the slot, modulation mask, rings and name. A zero
+mask or ring count inherits that setting. The mask adds V.90 (1), V.34 (2),
+V.32bis (4), V.22bis (8), V.22 (16) and V.21 (32). Profiles can specify
+1 to 10 rings. Append `@slot` to a service mode to select its profile.
+
+- Exact numbers have 3 to 15 digits. Patterns have up to 15 characters
+  including the initial `_`. Use `X` for 0–9, `Z` for 1–9, `N` for 2–9,
+  `[1-5]` for an inclusive range and a final `.` for one or more digits.
+  Exact matches win. Patterns with more literal digits take priority,
+  then longer matches, then table order. Variable length numbers wait
+  for a dialing pause.
+- The line's own number and built-in BBS numbers take priority. A dedicated
+  WebTV line still handles every call. Saturn keeps its special dialing
+  rules. The signed Netstalgia directory only supplies exact TCP and
+  Telnet destinations.
+- `raw` and `telnet` use a host and port. For `ppp`, `archive`, `webtv`,
+  `l2tp` and `radius`, use a dash in the target column. **Internet / PPP**
+  controls local authentication and compression. **Users** manages PPP
+  accounts. **WebTV** selects the shared server.
+
+#### L2TP and RADIUS
+
+**L2TP** configures one IPv4 LNS on UDP 1701. An `l2tp` number forwards PPP
+to that server after modem negotiation. Each call has its own L2TPv2 tunnel
+and session. The LAC host name is `v90d`. The optional `tunnel_secret`
+authenticates tunnel setup. L2TP does not encrypt caller data. Use a trusted
+or independently protected network. See [RFC 2661](https://www.rfc-editor.org/rfc/rfc2661.html).
+
+An optional `realm = example.net` forwards PPP logins ending in
+`@example.net` to the static LNS. Domain matching ignores case and requires
+a complete domain. This needs PPP authentication. The LNS must restart LCP
+and authenticate the caller again. The box does not replay the local
+authentication exchange. Clients that cannot restart LCP should use a
+dedicated L2TP number.
+
+A `radius` row requests a call check before answering. Enable RADIUS and
+require Message-Authenticator. The request uses Service-Type Call-Check,
+the dialed digits as User-Name and Called-Station-Id, and an empty password.
+A rejection, timeout or invalid tunnel selection returns busy. An accept
+without tunnel attributes continues with local PPP. On these rows a
+subsequent login accept can also select a tunnel.
+
+The receiver supports one [RFC 2868](https://www.rfc-editor.org/rfc/rfc2868.html)
+attribute group with a common tag. Supply Tunnel-Type L2TP (3),
+Tunnel-Medium-Type IPv4 (1), and Tunnel-Server-Endpoint as a dotted IPv4
+address. Tunnel-Password optionally overrides the configured secret for
+that call only. Multiple endpoints, hidden L2TP AVPs and proxy LCP
+authentication are unsupported.
 
 ### Example
 

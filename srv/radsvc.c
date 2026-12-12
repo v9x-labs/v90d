@@ -16,6 +16,7 @@ static struct {
     srv_t   *s;
     uint32_t serial;                    /* of the login in flight */
     unsigned method;
+    int checking;
 } P[CFG_PORTS];
 
 static const char *who(int port, char buf[12])
@@ -71,6 +72,22 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
     uint32_t serial;
     srv_t *s;
     (void)ctx;
+    if (owner >= CFG_PORTS && owner < 2*CFG_PORTS) {
+        owner -= CFG_PORTS;
+        s = P[owner].s;
+        P[owner].checking = 0;
+        if (!s || !s->tel.hold_answer || s->tel.state != TEL_CONNECTING) return;
+        if (r->verdict != RADIUS_ACCEPT || r->bad_tunnel) s->tel.will_busy = 1;
+        else if (r->lns) {
+            s->cfg.lns = r->lns;
+            if (r->password[0]) memcpy(s->cfg.tunnel_secret, r->password, sizeof r->password);
+            s->tunnel_call = 1;
+        }
+        s->tel.hold_answer = 0;
+        logf_(CFG_LOG_INFO, "%sRADIUS call check: %s", who(owner, w),
+              s->tel.will_busy ? "busy" : s->tunnel_call ? "L2TP" : "local PPP");
+        return;
+    }
     if (owner < 0 || owner >= CFG_PORTS || !P[owner].s) return;
     s = P[owner].s;
     serial = P[owner].serial;
@@ -78,6 +95,13 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
     if (!serial || srv_login_pending(s) != serial) {
         /* the caller went, or logged in again, while the server thought */
         logf_(CFG_LOG_DEBUG, "%sRADIUS: an answer for a login that is over", who(owner, w));
+        return;
+    }
+    if (s->radius_route && r->verdict == RADIUS_ACCEPT && (r->lns || r->bad_tunnel)) {
+        if (r->bad_tunnel) { srv_hangup(s); return; }
+        s->cfg.lns = r->lns;
+        if (r->password[0]) memcpy(s->cfg.tunnel_secret, r->password, sizeof r->password);
+        s->forward_login = 1;
         return;
     }
     if (r->no_success)
@@ -174,7 +198,27 @@ void radsvc_set_nas(uint32_t lan_addr) { nas_ip = lan_addr; }
 
 void radsvc_poll(uint32_t now_ms)
 {
+    int i;
     now = now_ms;
+    for (i = 0; i < CFG_PORTS; i++) {
+        srv_t *s = P[i].s;
+        int owner = CFG_PORTS+i;
+        if (!s) continue;
+        if (!s->tel.hold_answer || s->tel.state != TEL_CONNECTING) {
+            if (P[i].checking) radius_cancel(&R, owner);
+            P[i].checking = 0;
+        } else if (!P[i].checking) {
+            uint8_t ra[16];
+            ppp_login_t l = {0};
+            radius_req_t q = { &l, nas_ip, (unsigned)i+1, s->tel.dialed };
+            l.method = RADIUS_CALL_CHECK;
+            l.user = (const uint8_t *)s->tel.dialed; l.ulen = strlen(s->tel.dialed);
+            l.value = (const uint8_t *)"";
+            if (!on || !R.require_ma || random16(ra) < 0 || radius_ask(&R, owner, &q, ra, now) < 0) {
+                s->tel.hold_answer = 0; s->tel.will_busy = 1;
+            } else P[i].checking = 1;
+        }
+    }
     if (inited) radius_poll(&R, now_ms);
 }
 

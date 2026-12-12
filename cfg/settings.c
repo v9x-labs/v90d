@@ -21,15 +21,15 @@ enum {
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8,    /* the Modem page: error control, the older modulations, V.8 */
     F_TXLEVEL,                      /* the Modem page: the transmit level */
     F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* manual uploads */
-    F_AUTO, F_DIAGFORM, F_REC2, F_DAILY, F_DAILYFORM,
+    F_AUTO, F_DIAGFORM, F_REC2, F_DAILY, F_DAILYFORM, F_LNS, F_TUNNEL, F_TUNCLEAR, F_REALM,
     F_OPT, F_OPT_LAST = F_OPT + CFG_OPT_COUNT - 1,     /* the Modem page: the further switches, CFG_OPT_* (names: cfg_opt_key) */
     F_COUNT,
     F_USER = 128, F_PASS = 200,     /* plus the row */
     F_SVC = 300                     /* plus 100 * the S_ column, plus the row */
 };
 /* the columns of the service rows */
-enum { S_NUM, S_HOST, S_PORT, S_MODE, S_NAME, S_COLS };
-static const char *const svc_col[S_COLS] = { "snum", "shost", "sport", "smode", "sname" };
+enum { S_NUM, S_HOST, S_PORT, S_MODE, S_NAME, S_PROFILE, P_NAME, P_MODS, P_RINGS, S_COLS };
+static const char *const svc_col[S_COLS] = { "snum", "shost", "sport", "smode", "sname", "sprofile", "pname", "pmods", "prings" };
 /* name on the wire, and the config section for messages */
 typedef char fields_fit_the_seen_bits[F_COUNT <= F_USER ? 1 : -1];
 static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
@@ -56,6 +56,7 @@ static const struct { const char *name; const char *sec; } fields[F_COUNT] = {
     { "diag_upload_url", "diag" }, { "diag_token_header", "diag" }, { "diag_upload_token", "diag" },
     { "diag_token_clear", "diag" }, { "diag_auto", "diag" }, { "diag_form", "diag" },
     { "startup_recording2", "modem2" }, { "daily", "system" }, { "daily_form", "system" },
+    { "lns", "services" }, { "tunnel_secret", "services" }, { "tunnel_clear", "services" }, { "realm", "services" },
 };
 
 static const char *const n_tones[] = { "us", "eu" };
@@ -81,7 +82,7 @@ static const char *const t_v42bis[] = { "Off", "V.42bis or V.44" };
 static const char *const n_comp[] = { "off", "on" };
 static const char *const t_comp[] = { "Off", "Deflate or MPPC" };
 static const char *const t_mods[]  = { "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21" };     /* bit i */
-static const char *const n_svcmode[] = { "raw", "telnet" };        /* CFG_SVC_* */
+static const char *const service_labels[] = { "Raw TCP", "Telnet", "Local PPP", "WebTV", "L2TP", "Archive", "RADIUS" };        /* CFG_SVC_* */
 static const char *const t_svcnet[] = { "Off - Local only",
                                         "On - Include directory" };
 static const char *const n_wtv[] = { "redialed", "hacktv", "zefie", "other" };
@@ -308,6 +309,7 @@ static const struct { const char *path, *title; } pages[SETTINGS_PAGES] = {
     { "/dreamcast", "Consoles" }, { "/dreamcast2", "Consoles, port 2" },
     { "/services", "services" }, { "/dialout", "modem (FXO)" }, { "/radius", "RADIUS" },
     { "/diagnostics", "Diagnostics" }, { "/webtv", "WebTV" },
+    { "/profiles", "Modem Profiles" }, { "/ppp", "Internet / PPP" }, { "/l2tp", "L2TP" },
 };
 
 const char *settings_page_path(int page)
@@ -377,7 +379,53 @@ static void user_row(sbuf_t *b, int i, const char *name, size_t nl, int used)
 }
 
 /* one row of the numbers' table: e, or a new one (e NULL) */
-static void svc_row(sbuf_t *b, int i, const cfg_service_t *e)
+static void row_select(sbuf_t *b, int col, int i)
+{
+    sb_puts(b, "<select name=\""); sb_puts(b, svc_col[col]);
+    if (i == ROW_TEMPLATE) sb_puts(b, "IDX"); else sb_u64(b, (unsigned)i);
+    sb_puts(b, "\">");
+}
+
+static void option(sbuf_t *b, int value, int selected, const char *label)
+{
+    sb_puts(b, "<option value=\""); sb_u64(b, (unsigned)value);
+    sb_puts(b, value == selected ? "\" selected>" : "\">");
+    if (label) sb_html(b, label, 21, 0); else sb_u64(b, (unsigned)value);
+    sb_puts(b, "</option>");
+}
+
+static void profiles(sbuf_t *b, const cfg_t *c)
+{
+    static const char *const labels[] = { "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21" };
+    int i, j;
+    sb_puts(b, "<section><h2>Modem Profiles</h2><div class=x><table class=profiles><thead><tr>"
+               "<th>#</th><th>Name</th><th>Modulation</th><th>Rings</th></tr></thead>"
+               "<tbody><tr><td>0</td><td>Default</td><td colspan=2><a href=/modem>Use line settings</a></td></tr>");
+    for (i = 0; i < CFG_PROFILES; i++) {
+        const cfg_profile_t *p = &c->profiles[i];
+        sb_puts(b, "<tr><td>"); sb_u64(b, i+1); sb_puts(b, "</td><td>");
+        in_open(b, "text", svc_col[P_NAME], i, 15, 20);
+        sb_puts(b, " value=\""); sb_html(b, p->name, sizeof p->name, 0);
+        sb_puts(b, "\"></td><td>"); row_select(b, P_MODS, i);
+        option(b, 0, p->mods, "Line default");
+        for (j = 0; j < CFG_MOD_COUNT; j++) {
+            option(b, 1 << j, p->mods, labels[j]);
+            if (j > 0 && j < CFG_MOD_COUNT-1) {
+                char label[21]; snprintf(label, sizeof label, "%s or lower", labels[j]);
+                option(b, CFG_MOD_ALL & (~0u << j), p->mods, label);
+            }
+        }
+        if ((p->mods & (p->mods-1)) && p->mods != 62 && p->mods != 60 && p->mods != 56 && p->mods != 48)
+            option(b, p->mods, p->mods, "Custom mask");
+        sb_puts(b, "</select></td><td>"); row_select(b, P_RINGS, i);
+        option(b, 0, p->rings, "Default");
+        for (j = 1; j <= 10; j++) option(b, j, p->rings, NULL);
+        sb_puts(b, "</select></td></tr>");
+    }
+    sb_puts(b, "</tbody></table></div><div class=bottom>Clear an unused profile's name to remove it.</div></section>");
+}
+
+static void svc_row(sbuf_t *b, const cfg_t *c, int i, const cfg_service_t *e)
 {
     int m;
     sb_puts(b, e ? "<tr><td>" : "<tr class=\"new\"><td>");
@@ -385,20 +433,23 @@ static void svc_row(sbuf_t *b, int i, const cfg_service_t *e)
     sb_puts(b, "</td><td>");
     in_open(b, "text", svc_col[S_NUM], i, 13, CFG_SVC_NUMBER_MAX);
     sb_puts(b, " value=\""); if (e) sb_html(b, e->number, sizeof e->number, 0); sb_puts(b, "\"></td><td>");
+    in_open(b, "text", svc_col[S_NAME], i, 18, CFG_SVC_NAME_MAX);
+    sb_puts(b, " value=\""); if (e) sb_html(b, e->name, sizeof e->name, 0); sb_puts(b, "\"></td><td>");
+    row_select(b, S_PROFILE, i);
+    option(b, 0, e ? e->profile : 0, "Default");
+    for (m = 0; m < CFG_PROFILES; m++) if (c->profiles[m].name[0])
+        option(b, m+1, e ? e->profile : 0, c->profiles[m].name);
+    sb_puts(b, "</select></td><td>");
+    row_select(b, S_MODE, i);
+    for (m = 0; m < CFG_SVC_COUNT; m++) {
+        sb_puts(b, "<option value=\""); sb_puts(b, cfg_modes[m]);
+        sb_puts(b, e && e->mode == m ? "\" selected>" : "\">"); sb_puts(b, service_labels[m]); sb_puts(b, "</option>");
+    }
+    sb_puts(b, "</select></td><td>");
     in_open(b, "text", svc_col[S_HOST], i, 18, CFG_SVC_HOST_MAX);
     sb_puts(b, " value=\""); if (e) sb_html(b, e->host, sizeof e->host, 0); sb_puts(b, "\"></td><td>");
     in_open(b, "text", svc_col[S_PORT], i, 5, 5);
-    sb_puts(b, " value=\""); if (e) sb_u64(b, e->port); sb_puts(b, "\"></td><td>");
-    sb_puts(b, "<select name=\"smode");
-    if (i == ROW_TEMPLATE) sb_puts(b, "IDX"); else sb_u64(b, (uint64_t)i);
-    sb_puts(b, "\">");
-    for (m = 0; m < 2; m++) {
-        sb_puts(b, "<option value=\""); sb_puts(b, n_svcmode[m]);
-        sb_puts(b, e && e->mode == m ? "\" selected>" : "\">"); sb_puts(b, n_svcmode[m]); sb_puts(b, "</option>");
-    }
-    sb_puts(b, "</select></td><td>");
-    in_open(b, "text", svc_col[S_NAME], i, 18, CFG_SVC_NAME_MAX);
-    sb_puts(b, " value=\""); if (e) sb_html(b, e->name, sizeof e->name, 0); sb_puts(b, "\"></td></tr>\n");
+    sb_puts(b, " value=\""); if (e && e->port) sb_u64(b, e->port); sb_puts(b, "\"></td></tr>\n");
 }
 
 /* the Add button: with the script (/ui.js) it puts a copy of the template
@@ -442,13 +493,14 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
              : SETTINGS_CONSOLES;
     }
     page_top(&b, pages[own].title, "",
-             page == SETTINGS_DIAG ? PAGE_TAB_DIAG : page == SETTINGS_WEBTV ? PAGE_TAB_WEBTV :
+             page == SETTINGS_PROFILES ? PAGE_TAB_PROFILES : page == SETTINGS_PPP ? PAGE_TAB_PPP :
+             page == SETTINGS_L2TP ? PAGE_TAB_L2TP : page == SETTINGS_DIAG ? PAGE_TAB_DIAG : page == SETTINGS_WEBTV ? PAGE_TAB_WEBTV :
              page == SETTINGS_CONSOLES ? PAGE_TAB_CONSOLES : page == SETTINGS_SERVICES ? PAGE_TAB_SERVICES
              : page == SETTINGS_DIALOUT ? PAGE_TAB_FXO : page == SETTINGS_RADIUS ? PAGE_TAB_RADIUS : page ? page : -1, NULL);
     if (page) {
         static const char *const titles[SETTINGS_PAGES] = {
             "Settings", "Line Settings", "Modem Settings", "PPP Users", "Network", "System", "", "",
-            "Consoles", "", "Numbers", "Modem (FXO)", "RADIUS", "Diagnostics", "WebTV"
+            "Consoles", "", "Numbers", "Modem (FXO)", "RADIUS", "Diagnostics", "WebTV", "Modem Profiles", "Internet / PPP", "L2TP"
         };
         sb_puts(&b, "<div class=head><h1>"); sb_puts(&b, titles[page]); sb_puts(&b, "</h1>");
         if (page == SETTINGS_USERS) sb_puts(&b, "<a href=/radius>RADIUS settings</a>");
@@ -490,14 +542,24 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                    "<p data-pane=advanced><b>Advanced</b><br>WebTV adaptations change the V.FC answer timing only when V.FC is selected under Basic.</p>";
             break;
         case SETTINGS_LINE: help = "<p><b>Telephone line</b><br>Set the number a caller dials, the service to answer with and how long to ring.</p>"; break;
-        case SETTINGS_RADIUS: help = "<p><b>RADIUS server</b><br>The server checks remote accounts before the local list.</p>"; break;
+        case SETTINGS_RADIUS: help = "<p><b>RADIUS server</b><br>The server checks remote accounts before the local list.</p>"
+            "<p><b>Pre-authentication</b><br>Assign RADIUS to a number to check the dialed digits before answering. An authenticated accept selects local PPP or an IPv4 L2TP tunnel. Rejection or timeout returns busy.</p>"; break;
         case SETTINGS_NETWORK: help = "<p><b>Ethernet</b><br>Use DHCP for automatic addressing. A new address can change how you reach this page.</p>"; break;
+        case SETTINGS_PROFILES:
+            help = "<p><b>Default</b><br>Use the settings of the line that answered.</p>"
+                   "<p><b>Named profiles</b><br>Enter a name and override modulation or ring count. Other settings follow the line. A fixed modulation disables extra protocols such as x2 and V.92.</p>"
+                   "<p>Save here, then assign a profile under <a href=/services>Numbers</a>.</p>"; break;
+        case SETTINGS_L2TP:
+            help = "<p><b>Remote PPP</b><br>The remote LNS handles login, addressing and routing. Save its IPv4 address, then select L2TP under <a href=/services>Numbers</a>.</p>"
+                   "<p><b>Privacy</b><br>L2TP does not encrypt traffic. Use a trusted network or a protected path. The optional shared secret authenticates the tunnel.</p>"; break;
+        case SETTINGS_PPP:
+            help = "<p><b>Local PPP</b><br>These settings apply to local Internet logins on both lines. Manage credentials under <a href=/users>Users</a> or configure <a href=/radius>RADIUS</a>.</p>"; break;
         case SETTINGS_SERVICES:
-            help = "<p><b>Local numbers</b><br>Dial 3 to 15 digits on any line to connect directly to a TCP service without PPP. Local entries take priority over Netstalgia.</p>"
-                   "<p><b>Reserved numbers</b><br>Avoid line numbers, BBS numbers and the time service. An 11-digit number starting with 1 also works without the 1.</p>"
-                   "<p><b>Host and port</b><br>Enter a hostname or IPv4 address and the TCP port the service listens on.</p>"
-                   "<p><b>Raw or Telnet</b><br>Use raw for games and other programs that need an unchanged data stream. Use telnet for bulletin boards and text services.</p>"
-                   "<p><b>Terminal menu</b><br>On Internet lines, terminal callers can browse boards or start PPP. Leave this off for PPP clients that wait for a prompt.</p>";
+            help = "<p><b>Local numbers</b><br>Enter 3 to 15 digits or a pattern. Local entries take priority over Netstalgia. Line and BBS numbers are reserved.</p>"
+                   "<p><b>Patterns</b><br>Start with _. X matches any digit, Z matches 1 to 9, N matches 2 to 9. Use [1-5] for a range and a final dot for one or more digits. Exact numbers win.</p>"
+                   "<p><b>Modem profile</b><br>Default uses the answering line. Create exceptions in <a href=/profiles>Modem Profiles</a>.</p>"
+                   "<p><b>Service</b><br>Raw TCP and Telnet need a host and port. L2TP uses your LNS. RADIUS checks the number before answering.</p>"
+                   "<p><b>Terminal menu</b><br>Leave this off for PPP clients that wait for a prompt.</p>";
             break;
         case SETTINGS_SYSTEM: help = "<p><b>General</b><br>Manage the administrator login for this box.</p>"; break;
         case SETTINGS_CONSOLES: help = "<p><b>Consoles</b><br>Select the game console and configure its online service.</p>"; break;
@@ -513,7 +575,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         sb_puts(&b, PAGE_HELP_END);
     }
     if (error) {
-        sb_puts(&b, "<p><b>Not saved:</b> ");
+        sb_puts(&b, page == SETTINGS_SERVICES ? "<p class=error><b>Not saved:</b> " : "<p><b>Not saved:</b> ");
         sb_html(&b, error, SETTINGS_MSG_MAX, 0);
         sb_puts(&b, "</p>\n");
     } else if (saved) {
@@ -777,6 +839,27 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "");
     sb_puts(&b, "</table><p>Custom destinations apply only to Send once in the Call Log.</p></section></details>");
     }
+    if (page == SETTINGS_PROFILES) profiles(&b, c);
+    if (page == SETTINGS_PPP) {
+        sb_puts(&b, "<section><h2>Internet / PPP</h2><table>");
+        in_select(&b, "Authentication", F_AUTH, c->auth, n_auth, t_auth, 3);
+        in_select(&b, "PPP compression", F_COMPRESSION, c->compression, n_comp, t_comp, 2);
+        sb_puts(&b, "</table><div class=bottom><a href=/users>PPP Users</a> &middot; <a href=/network>Network settings</a></div></section>");
+    }
+    if (page == SETTINGS_L2TP) {
+        sb_puts(&b, "<section><h2>L2TP Network Server</h2><table>");
+        in_addr(&b, "LNS address", F_LNS, c->lns, "IPv4, UDP port 1701. Leave empty to disable.");
+        row_open(&b, "PPP username domain");
+        in_open(&b, "text", "realm", -1, 24, CFG_NAME_MAX);
+        sb_puts(&b, " value=\""); sb_html(&b, c->realm, sizeof c->realm, 0); sb_puts(&b, "\">");
+        row_close(&b, "Optional. Enter example.net to forward user@example.net logins. The LNS must restart PPP.");
+        row_open(&b, "Tunnel secret"); in_password(&b, fields[F_TUNNEL].name, -1);
+        row_close(&b, c->tunnel_secret[0] ? "Secret set. Leave blank to keep it." : "Optional. No secret set.");
+        if (c->tunnel_secret[0]) {
+            row_open(&b, "Remove secret"); in_check(&b, F_TUNCLEAR, 0, "Clear the stored secret"); row_close(&b, "");
+        }
+        sb_puts(&b, "<tr><th>LAC host name</th><td>v90d</td></tr></table></section>");
+    }
     if (page == SETTINGS_SERVICES) {
         n = c->n_services < 0 ? 0 : c->n_services > CFG_MAX_SERVICES ? CFG_MAX_SERVICES : c->n_services;
         sb_puts(&b, "<section><h2>Numbers to services<span class=state id=svcCount>");
@@ -784,10 +867,10 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         sb_puts(&b, " of ");
         sb_u64(&b, CFG_MAX_SERVICES);
         sb_puts(&b, "</span></h2><div class=x><table class=routes>"
-                    "<thead><tr><th>#</th><th>Number</th><th>Host</th><th>Port</th><th>Mode</th><th>Name</th><th hidden>Action</th></tr></thead>"
+                    "<thead><tr><th>#</th><th>Number</th><th>Name</th><th>Modem Profile</th><th>Service</th><th>Host</th><th>Port</th><th hidden>Action</th></tr></thead>"
                     "<tbody id=\"srows\">\n");
         for (i = 0; i < CFG_MAX_SERVICES && i < n + (n == 0) + add_rows; i++)
-            svc_row(&b, i, i < n ? &c->services[i] : NULL);
+            svc_row(&b, c, i, i < n ? &c->services[i] : NULL);
         sb_puts(&b, "</tbody></table></div>\n");
         add_button(&b, "stpl", "srows", CFG_MAX_SERVICES, i >= CFG_MAX_SERVICES);
         sb_puts(&b, "<noscript>Clear all the fields in a row and save to remove it.</noscript></section>"
@@ -826,7 +909,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         sb_puts(&b, "<template id=\"utpl\">"); user_row(&b, ROW_TEMPLATE, "", 0, 0); sb_puts(&b, "</template>\n");
     }
     if (page == SETTINGS_SERVICES) {
-        sb_puts(&b, "<template id=\"stpl\">"); svc_row(&b, ROW_TEMPLATE, NULL); sb_puts(&b, "</template>\n");
+        sb_puts(&b, "<template id=\"stpl\">"); svc_row(&b, c, ROW_TEMPLATE, NULL); sb_puts(&b, "</template>\n");
     }
     if (page == SETTINGS_CONSOLES) {
         /* one profile for the box, whichever port's page this is; posted as
@@ -887,6 +970,7 @@ typedef struct {
     int         sw[F_COUNT];                /* the 0/1 fields: -1 = not posted */
     char        admin_pw[CFG_SECRET_MAX + 1];
     char        rad_secret[CFG_SECRET_MAX + 1];   /* the RADIUS secret as posted, "" = keep */
+    char        tunnel_secret[CFG_SECRET_MAX + 1];
     char        diag_token[CFG_SECRET_MAX + 1];   /* the upload token as posted, "" = keep */
     char        wtv_addr[VAL_MAX + 1];      /* the WebTV server's address as posted (F_WTVADDR) */
     int         invalid;
@@ -1004,7 +1088,7 @@ static int field_of(const char *p, size_t n)
     for (f = 0; f < F_COUNT; f++)
         if (strlen(fname(f)) == n && memcmp(fname(f), p, n) == 0) return f;
     for (k = 0; k < S_COLS; k++)
-        if ((f = row_of(p, n, svc_col[k], CFG_MAX_SERVICES)) >= 0) return F_SVC + 100 * k + f;
+        if ((f = row_of(p, n, svc_col[k], k >= P_NAME ? CFG_PROFILES : CFG_MAX_SERVICES)) >= 0) return F_SVC + 100 * k + f;
     if (n >= 5 && n <= 6 && (memcmp(p, "user", 4) == 0 || memcmp(p, "pass", 4) == 0)) {
         int row = p[4] - '0';
         if (row < 0 || row > 9) return -1;
@@ -1174,6 +1258,15 @@ static void set_field(form_t *f, int fi, const char *v, size_t len)
     case F_DOWN:    set_num(f, fi, &c->max_down, v); break;
     case F_DO_RAW:  set_num(f, fi, &c->do_raw_port, v); break;
     case F_DO_RFC2217: set_num(f, fi, &c->do_rfc2217_port, v); break;
+    case F_REALM:
+        if (len > CFG_NAME_MAX) fail(f, "Domain too long");
+        else { memset(c->realm, 0, sizeof c->realm); memcpy(c->realm, v, len); }
+        break;
+    case F_LNS: set_addr(f, fi, &c->lns, v, 1); break;
+    case F_TUNNEL:
+        if (len > CFG_SECRET_MAX) fail(f, "Tunnel secret is too long");
+        else if (len) memcpy(f->tunnel_secret, v, len);
+        break;
     case F_RADON:   set_enum(f, fi, &c->radius_on, v, n_v92, 2, "on, off"); break;
     case F_RADSERVER: set_addr(f, fi, &c->radius_addr, v, 1); break;
     case F_RADPORT: set_num(f, fi, &c->radius_port, v); break;
@@ -1297,34 +1390,55 @@ static void build_services(form_t *f, const cfg_t *cur)
 
     cfg_service_t row[CFG_MAX_SERVICES]; int used[CFG_MAX_SERVICES], last = -1;
 
-    for (k = 0; k < S_COLS; k++) any |= f->svc_seen[k] != 0;
+    for (i = 0; i < CFG_PROFILES; i++) {
+        cfg_profile_t *p = &c->profiles[i];
+        if ((f->svc_seen[P_NAME] >> i) & 1u) {
+            char name[VAL_MAX+1]; trimmed(f->svc[P_NAME][i], name);
+            if (strlen(name) >= sizeof p->name) fail(f, "Profile name is too long");
+            else { memset(p->name, 0, sizeof p->name); strcpy(p->name, name); }
+        }
+        for (k = P_MODS; k <= P_RINGS; k++) if ((f->svc_seen[k] >> i) & 1u) {
+            const char *v = f->svc[k][i];
+            if (!*v || strlen(v) > 2 || v[strspn(v, "0123456789")]) fail(f, "Invalid profile selection");
+            else if (k == P_MODS) p->mods = atoi(v);
+            else p->rings = atoi(v);
+        }
+        if (!p->name[0]) memset(p, 0, sizeof *p);
+    }
+    for (k = 0; k < P_NAME; k++) any |= f->svc_seen[k] != 0;
     if (!any) return;
     memset(row, 0, sizeof row); memset(used, 0, sizeof used);
     for (i = 0; i < CFG_MAX_SERVICES; i++) {
         char col[S_COLS][VAL_MAX + 1], port[8], line[S_COLS * (VAL_MAX + 1) + 8];
         const cfg_service_t *e = i < ncur ? &cur->services[i] : NULL;
         const char *why = "";
-        for (k = 0; k < S_COLS; k++) {
+        for (k = 0; k < P_NAME; k++) {
             if ((f->svc_seen[k] >> i) & 1u) { trimmed(f->svc[k][i], col[k]); continue; }
             col[k][0] = '\0';
             if (!e) continue;
             if (k == S_NUM) strcpy(col[k], e->number);
             else if (k == S_HOST) strcpy(col[k], e->host);
             else if (k == S_PORT) { snprintf(port, sizeof port, "%u", (unsigned)e->port); strcpy(col[k], port); }
-            else if (k == S_MODE) strcpy(col[k], n_svcmode[e->mode == CFG_SVC_TELNET]);
+            else if (k == S_MODE) strcpy(col[k], cfg_modes[e->mode < CFG_SVC_COUNT ? e->mode : 0]);
+            else if (k == S_PROFILE) snprintf(col[k], sizeof col[k], "%u", e->profile);
             else strcpy(col[k], e->name);
         }
         if (!col[S_MODE][0]) strcpy(col[S_MODE], "raw");
         if (!col[S_NUM][0] && !col[S_HOST][0] && !col[S_PORT][0] && !col[S_NAME][0]) continue;   /* an empty row: not used */
         used[i] = 1; last = i;
-        snprintf(line, sizeof line, "%s %s:%s %s %s", col[S_NUM], col[S_HOST], col[S_PORT], col[S_MODE], col[S_NAME]);
+        if (!strcmp(col[S_MODE], "raw") || !strcmp(col[S_MODE], "telnet"))
+            snprintf(line, sizeof line, "%s %s:%s %s %s", col[S_NUM], col[S_HOST], col[S_PORT], col[S_MODE], col[S_NAME]);
+        else snprintf(line, sizeof line, "%s - %s %s", col[S_NUM], col[S_MODE], col[S_NAME]);
         if (!col[S_NUM][0])
             fail(f, "[services] service %d: a number is needed", i + 1);
         else if (strchr(col[S_NUM], ' ') || strchr(col[S_HOST], ' ') || strchr(col[S_PORT], ' ') || strchr(col[S_MODE], ' '))
             fail(f, "[services] service %d: a blank inside the number, host, port or mode", i + 1);
-        else if (cfg_svc_parse(line, strlen(line), &row[i], &why))
+        else if (strchr(col[S_MODE], '@') || strlen(col[S_PROFILE]) > 1 ||
+                 (*col[S_PROFILE] && (*col[S_PROFILE] < '0' || *col[S_PROFILE] > '0' + CFG_PROFILES)))
+            fail(f, "Invalid service or profile");
+        else if (cfg_route_parse(line, strlen(line), &row[i], &why))
             fail(f, "[services] service %d: %s", i + 1, why);
-        else continue;
+        else { row[i].profile = (uint8_t)atoi(col[S_PROFILE]); continue; }
         /* not taken: the row as it was typed, for the page that says why */
         memset(&row[i], 0, sizeof row[i]);
         /* (cut to what each field holds: the page shows it again) */
@@ -1332,7 +1446,10 @@ static void build_services(form_t *f, const cfg_t *cur)
         memcpy(row[i].host, col[S_HOST], strnlen(col[S_HOST], sizeof row[i].host - 1));
         memcpy(row[i].name, col[S_NAME], strnlen(col[S_NAME], sizeof row[i].name - 1));
         { unsigned long pv = strtoul(col[S_PORT], NULL, 10); row[i].port = pv <= 65535 ? (uint16_t)pv : 0; }
-        row[i].mode = strcmp(col[S_MODE], "telnet") == 0 ? CFG_SVC_TELNET : CFG_SVC_RAW;
+        for (k = 0; k < CFG_SVC_COUNT; k++)
+            if (!strcmp(col[S_MODE], cfg_modes[k])) row[i].mode = k;
+        if (col[S_PROFILE][0] >= '1' && col[S_PROFILE][0] <= '0'+CFG_PROFILES)
+            row[i].profile = col[S_PROFILE][0]-'0';
     }
     /* as for the users: closed up when all is well, in place on an error */
     memset(c->services, 0, sizeof c->services);
@@ -1441,6 +1558,11 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
 
     if (f.sw[F_DIAGFORM] == 1) out->diag_auto = f.sw[F_AUTO] == 1;
     if (f.sw[F_DAILYFORM] == 1) out->update_check = f.sw[F_DAILY] == 1;
+    if (f.sw[F_TUNCLEAR] == 1 && f.tunnel_secret[0])
+        fail(&f, "Choose either a new tunnel secret or removal");
+    else if (f.sw[F_TUNCLEAR] == 1)
+        memset(out->tunnel_secret, 0, sizeof out->tunnel_secret);
+    else if (f.tunnel_secret[0]) memcpy(out->tunnel_secret, f.tunnel_secret, sizeof f.tunnel_secret);
     if (f.rad_secret[0]) memcpy(out->radius_secret, f.rad_secret, sizeof f.rad_secret);
     if (f.sw[F_DIAGTOKCLR] == 1 && f.diag_token[0])
         fail(&f, "[diag] upload_token: a new token and diag_token_clear together");

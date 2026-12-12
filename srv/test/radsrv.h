@@ -23,6 +23,7 @@ typedef struct {
     const char *secret;
     const radsrv_user_t *users; int n_users;
     int      mode;              /* RADSRV_* */
+    int      tunnel;            /* 1 = all accepts, 2 = mismatched tags, 3 = logins only */
     int      no_ma;             /* answer without a Message-Authenticator */
     int      no_keys;           /* accept MS-CHAP without the MPPE keys */
     int      no_success;        /* accept MS-CHAPv2 without MS-CHAP2-Success */
@@ -152,6 +153,17 @@ static size_t radsrv_answer(radsrv_t *f, const uint8_t *req, size_t n, uint8_t *
         uint8_t s[32];
         radius_hide(v1keys, 24, sk, sl, req + 4, s);
         radsrv_put_ms(o, &on, 12, s, 32);
+    }
+    v = radsrv_attr(req, n, 6, 0, &vl);
+    if (ok && f->tunnel && (f->tunnel != 3 || (v && vl == 4 && v[3] == 2))) {
+        uint8_t salt[48] = {1}, type[4] = {1,0,0,3}, medium[4] = {1,0,0,1};
+        uint8_t endpoint[] = {1,'1','9','2','.','0','.','2','.','4','4'};
+        size_t k = radius_salt_hide((const uint8_t *)"sample", 6, sk, sl, req+4, 123, salt+1);
+        radsrv_put(o, &on, 64, type, 4);
+        radsrv_put(o, &on, 65, medium, 4);
+        if (f->tunnel == 2) endpoint[0] = 2; /* mismatched group */
+        radsrv_put(o, &on, 67, endpoint, sizeof endpoint);
+        radsrv_put(o, &on, 69, salt, k+1);
     }
     radsrv_seal(o, on, mapos, req, f->secret);
     return on;

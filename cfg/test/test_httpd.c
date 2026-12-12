@@ -1790,7 +1790,7 @@ static void test_two_ports(void)
     len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a>") != NULL);         /* down the side of the Services pages */
     len = exchange("GET /bbs HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(strstr(resp, "<a href=\"/services\">Numbers</a><a href=\"/webtv\">WebTV</a><a class=\"sel\" aria-current=page href=\"/bbs\">BBS Directory</a><a href=\"/dreamcast\">Consoles</a>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/l2tp\">L2TP</a><a href=\"/webtv\">WebTV</a><a class=\"sel\" aria-current=page href=\"/bbs\">BBS Directory</a><a href=\"/dreamcast\">Consoles</a>") != NULL);
     CHECK_EQ_I(code_of("GET /saturn HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 404);   /* no separate Saturn tab */
     C.service = CFG_SERVICE_INTERNET;
     len = exchange("GET /firmware HTTP/1.0\r\n\r\n", resp, sizeof resp);
@@ -2013,7 +2013,7 @@ static void test_pages(void)
     len = exchange("GET /radius HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
     CHECK(strstr(resp, "<form method=\"post\" action=\"/radius\">") != NULL);
-    CHECK(strstr(resp, "<a href=\"/users\">Users</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>") != NULL);
+    CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>") != NULL);
     CHECK_EQ_I(post_to("/radius", "Host: 192.168.1.2\r\n",
                        "radius=on&radius_server=192.168.1.20&radius_secret=RADSECRET&radius_tries=3"), 303);
     CHECK(strstr(resp, "\r\nLocation: /radius?saved=1\r\n") != NULL);

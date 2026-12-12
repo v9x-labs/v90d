@@ -110,12 +110,12 @@ static void base_cfg(cfg_t *c, int auth)
 
 /* a whole call up to IP (or to its end): the time IP came up after the
  * answer in ms, or -1 */
-static long call(unsigned accept, const char *user, const char *pass)
+static long call_number(const char *digits, unsigned accept, const char *user, const char *pass)
 {
     caller_cfg_t cc;
     long i, t0;
     hook = 1; run_ms(400);
-    dial("5551234");
+    dial(digits);
     for (i = 0; i < 6000L * 8 && S.tel.state != TEL_ANSWERED; i++) step(0);
     CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
     caller_cfg_default(&cc);
@@ -126,11 +126,17 @@ static long call(unsigned accept, const char *user, const char *pass)
     modem_on = 1;
     t0 = now;
     for (i = 0; i < 40000L * 8; i++) {
+        if (S.link == SRV_LINK_L2TP) return -2;
         if (srv_ip_up(&S) && C.ppp_on && C.ppp.ip_up) return (now - t0) / 8;
         if (S.tel.state != TEL_ANSWERED) return -1;
         step(0);
     }
     return -1;
+}
+
+static long call(unsigned accept, const char *user, const char *pass)
+{
+    return call_number("5551234", accept, user, pass);
 }
 
 static void hang_up(void)
@@ -315,6 +321,51 @@ static void test_calls(void)
     hang_up();
     CHECK_EQ_I(last_login(), ST_LOGIN_LOCAL_OK);
 
+    /* A pre-answer call check is not a PPP login. Reject and timeout
+     * must never fall back to a local account or the previous tunnel. */
+    {
+        static const radsrv_user_t numbers[] = { { "5554444", "" } };
+        int i;
+        base_cfg(&c, CFG_AUTH_PAP);
+        c.n_services = 1; strcpy(c.services[0].number, "5554444");
+        c.services[0].mode = CFG_SVC_RADIUS;
+        F.users = numbers; F.n_users = 1;
+        srv_reconfigure(&S, &c); radsvc_apply(&c);
+        for (i = 0; i < 5; i++) {
+            F.mode = i == 3 ? RADSRV_REJECT : i == 4 ? RADSRV_SILENT : RADSRV_ANSWER;
+            F.tunnel = i < 3 ? i : 0;
+            hook = 1; run_ms(400); dial("5554444"); run_ms(5500);
+            CHECK_EQ_I(S.tel.state, i < 2 ? TEL_ANSWERED : TEL_BUSY);
+            v = radsrv_attr(F.last, F.last_n, 6, 0, &vl); CHECK(v && vl == 4 && v[3] == 10);
+            if (i == 1) {
+                CHECK_EQ_I(S.link, SRV_LINK_L2TP);
+                CHECK_EQ_I(S.cfg.lns, 0xc000022cu);
+                CHECK(!strcmp(S.cfg.tunnel_secret, "sample"));
+            }
+            hang_up();
+            CHECK(!S.cfg.lns && !S.cfg.tunnel_secret[0]);
+        }
+        {
+            static const radsrv_user_t remote[] = { { "5554444", "" }, { "remote", "sample" } };
+            F.users = remote; F.n_users = 2;
+            F.mode = RADSRV_ANSWER; F.tunnel = 3;
+            CHECK_EQ_I(call_number("5554444", PPPC_AUTH_CHAP, "remote", "sample"), -2);
+            CHECK(S.dce.raw && S.cfg.lns == 0xc000022cu && !srv_ip_up(&S));
+            hang_up();
+            CHECK(!S.cfg.lns && !S.cfg.tunnel_secret[0]);
+        }
+        F.mode = RADSRV_ANSWER; F.tunnel = 0;
+        strcpy(c.realm, "example.net"); c.lns = 0xc0000202u;
+        srv_reconfigure(&S, &c);
+        seen = F.seen;
+        CHECK_EQ_I(call(PPPC_AUTH_CHAP, "alice@EXAMPLE.net", "test-only"), -2);
+        CHECK_EQ_I(F.seen, seen);
+        CHECK(S.dce.raw && !srv_ip_up(&S) && !srv_login_pending(&S));
+        hang_up();
+        CHECK_EQ_I(call(PPPC_AUTH_CHAP, "alice@other.net", "test-only"), -1);
+        CHECK(F.seen > seen);
+        hang_up();
+    }
     radsvc_stop();
     close(F.fd);
 }

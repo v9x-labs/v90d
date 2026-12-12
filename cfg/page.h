@@ -217,16 +217,22 @@
     "h2{flex-wrap:wrap}" \
     "}" \
     ".directory{margin-top:20px}.directory td{overflow-wrap:anywhere}.directory tbody tr:nth-child(odd),.routes tbody tr:nth-child(even){background:var(--pale)}" \
-    ".routes{table-layout:fixed}.routes input[type=text],.routes select{width:100%;min-width:0}" \
-    ".routes td,.routes th{padding:8px 5px}.routes th:first-child{width:39px}.routes th:nth-child(2){width:21%}.routes th:nth-child(3){width:26%}" \
-    ".routes th:nth-child(4){width:63px}.routes th:nth-child(5){width:78px}.routes th:last-child{width:63px}" \
-    ".routes button{color:var(--warning)}.routes tr:focus-within{background:var(--help)}" \
-    "@media(max-width:850px),(min-width:961px) and (max-width:1100px){.routes,.routes tbody{display:block}.routes thead{display:none}" \
-    ".routes tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px;border-top:1px solid var(--border)}" \
-    ".routes td{padding:0;border:none;min-width:0}.routes td:first-child{font-weight:bold}.routes td:last-child{grid-area:1/2;text-align:right}" \
-    ".routes td:nth-child(3){grid-column:1/-1}.routes td:nth-child(6){grid-area:2/2}" \
-    ".routes td[data-label]:before{display:block;content:attr(data-label);font-weight:bold;margin-bottom:3px}" \
-    ".routes:not(.ready) thead{display:table-header-group}.routes:not(.ready) tr{display:table-row}.routes:not(.ready){display:table;min-width:620px}.routes:not(.ready) tbody{display:table-row-group}}" \
+    ".routes input[type=text],.routes select,.profiles input[type=text],.profiles select{width:100%;min-width:0}" \
+    ".routes td,.routes th,.profiles td,.profiles th{padding:8px 6px;overflow-wrap:anywhere}" \
+    ".routes.ready{table-layout:fixed}.routes.ready th:last-child{width:60px}.routes.ready th:nth-child(3){width:26%}" \
+    ".routes .remove{color:var(--warning)}.routes tr:focus-within{background:var(--help)}" \
+    ".routegrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end;padding:5px}" \
+    ".routegrid label{display:block;font-weight:bold}.routegrid label:nth-child(5){grid-column:span 2}" \
+    ".routegrid input,.routegrid select{display:block;margin-top:4px}.routeactions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" \
+    ".routes:not(.ready){min-width:720px}.profiles th:first-child{width:34px}" \
+    "@media(max-width:700px){" \
+    ".routegrid{grid-template-columns:repeat(2,minmax(0,1fr))}.routeactions{grid-column:1/-1}" \
+    ".routes.ready,.routes.ready tbody,.routes.ready tr,.routes.ready td{display:block}" \
+    ".routes.ready thead{display:none}.routes.ready td{padding:5px 10px;border:none}" \
+    ".routes.ready td[data-label]:before{display:inline-block;width:42%;content:attr(data-label);font-weight:bold}" \
+    ".routes.ready tr{padding:5px 0;border-top:1px solid var(--border)}" \
+    ".profiles td,.profiles th{padding:5px 2px}.profiles th:first-child{width:19px}" \
+    "}" \
     ".accounts input{width:100%!important;min-width:0;background:var(--paper);color:var(--ink)}" \
     ".accounts td,.accounts th{padding:8px}" \
     ".accounts th:first-child{width:34px}" \
@@ -362,6 +368,9 @@
 #define PAGE_TAB_SYSLOG 13
 #define PAGE_TAB_DIAG 14
 #define PAGE_TAB_WEBTV 15
+#define PAGE_TAB_PROFILES 16
+#define PAGE_TAB_PPP 17
+#define PAGE_TAB_L2TP 18
 /* The Dreamcast tab is shown only while a port has that service. Whoever
  * knows the settings says so before a page is made (the settings pages by
  * themselves, the server for the others); defined in status.c. */
@@ -397,14 +406,15 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
         { "/calls", "Call Log" }, { "/dreamcast", "Consoles" }, { "/bbs", "BBS Directory" },
         { "/services", "Numbers" }, { "/dialout", "Modem (FXO)" }, { "/radius", "RADIUS" },
         { "/syslog", "System Log" }, { "/diagnostics", "Diagnostics" }, { "/webtv", "WebTV" },
+        { "/profiles", "Modem Profiles" }, { "/ppp", "Internet / PPP" }, { "/l2tp", "L2TP" },
     };
     /* the sections and their pages, in the order they are shown; -1 ends a section */
-    static const struct { const char *label; signed char tab[5]; } sections[] = {
+    static const struct { const char *label; signed char tab[9]; } sections[] = {
         { "Status",         { 0, 7, PAGE_TAB_SYSLOG, -1 } },
         { "Phone Lines",    { 1, PAGE_TAB_FXO, -1 } },
         { "Modem",          { 2, -1 } },
-        { "Users",          { 3, PAGE_TAB_RADIUS, -1 } },
-        { "Services",       { PAGE_TAB_SERVICES, PAGE_TAB_WEBTV, PAGE_TAB_BBS, PAGE_TAB_CONSOLES, -1 } },
+        { "Users",          { 3, -1 } },
+        { "Services",       { PAGE_TAB_SERVICES, PAGE_TAB_PROFILES, PAGE_TAB_PPP, PAGE_TAB_L2TP, PAGE_TAB_WEBTV, PAGE_TAB_BBS, PAGE_TAB_CONSOLES, PAGE_TAB_RADIUS, -1 } },
         { "Administration", { 4, 5, PAGE_TAB_DIAG, PAGE_TAB_FIRMWARE, -1 } },
     };
     int s, k, here = -1;
@@ -447,7 +457,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     }
     for (s = 0; s < (int)(sizeof sections / sizeof sections[0]); s++) {
         int first = -1;
-        for (k = 0; k < 5 && sections[s].tab[k] >= 0; k++) {
+        for (k = 0; k < 9 && sections[s].tab[k] >= 0; k++) {
             int i = sections[s].tab[k];
 
             if (i == PAGE_TAB_FXO && !page_fxo_tab) continue;
@@ -462,7 +472,7 @@ static inline void page_top(sbuf_t *b, const char *title, const char *head, int 
     if (page_side) page_side(b);
     if (here >= 0) {
         sb_puts(b, "<div class=submenu><div class=label>"); sb_puts(b, sections[here].label); sb_puts(b, "</div><div class=menu>");
-        for (k = 0; k < 5 && sections[here].tab[k] >= 0; k++) {
+        for (k = 0; k < 9 && sections[here].tab[k] >= 0; k++) {
             int i = sections[here].tab[k];
             const char *label = i == 2 && page_fxo_tab ? "Modem (FXS)" : tabs[i].label;
 
@@ -748,26 +758,48 @@ static inline void page_rail(sbuf_t *b, const char *help)
     "}\n" \
     "function routes(){\n" \
     " var rows=d.getElementById('srows');if(!rows)return;\n" \
-    " var table=rows.parentNode,heads=table.tHead.rows[0].cells,total=0,i,j,r,cell;\n" \
-    " table.className='routes ready';heads[6].hidden=false;\n" \
+    " var table=rows.parentNode,heads=table.tHead.rows[0].cells,total=0,i,r,add=d.querySelector('[data-rows=srows]');\n" \
+    " table.className='routes ready';\n" \
+    " heads[0].hidden=heads[5].hidden=heads[6].hidden=true;heads[7].hidden=false;\n" \
+    " function prepare(row){\n" \
+    "  var fields=[],action=row.insertCell(-1),panel=row.insertCell(-1),grid=make('div','routegrid','',panel);\n" \
+    "  var edit=make('button','','Edit',action),done=make('button','secondary','Done',grid),remove=make('button','remove','Remove',grid);\n" \
+    "  edit.type=done.type=remove.type='button';panel.colSpan=5;\n" \
+    "  for(var k=1;k<=6;k++){\n" \
+    "   var td=row.cells[k],label=make('label','',heads[k].textContent,grid);\n" \
+    "   td.setAttribute('data-label',heads[k].textContent);\n" \
+    "   fields[k]=td.firstChild;label.appendChild(fields[k]);\n" \
+    "  }\n" \
+    "  var actions=make('div','routeactions','',grid);actions.appendChild(done);actions.appendChild(remove);\n" \
+    "  function service(){\n" \
+    "   var direct=fields[4].value==='raw'||fields[4].value==='telnet';\n" \
+    "   fields[5].parentNode.hidden=fields[6].parentNode.hidden=!direct;\n" \
+    "  }\n" \
+    "  function open(on){\n" \
+    "   for(var k=0;k<8;k++)row.cells[k].hidden=on||!k||k===5||k===6;\n" \
+    "   panel.hidden=!on;service();\n" \
+    "   for(k=1;k<=4;k++)row.cells[k].textContent=k<3?fields[k].value:fields[k].options[fields[k].selectedIndex].text;\n" \
+    "   if(!on&&fields[5].value&&!fields[5].parentNode.hidden)make('small','',fields[5].value+':'+fields[6].value,row.cells[4]);\n" \
+    "  }\n" \
+    "  fields[4].onchange=service;\n" \
+    "  edit.onclick=function(){open(true);fields[1].focus();};\n" \
+    "  done.onclick=function(){\n" \
+    "   if(!fields[1].value){fields[1].focus();return;}\n" \
+    "   if(!fields[2].value){fields[2].focus();return;}\n" \
+    "   open(false);edit.focus();routes();\n" \
+    "  };\n" \
+    "  remove.onclick=function(){\n" \
+    "   for(var k=1;k<=6;k++)if(fields[k].options)fields[k].selectedIndex=0;else fields[k].value='';\n" \
+    "   open(true);row.hidden=true;add.disabled=false;routes();add.focus();\n" \
+    "  };\n" \
+    "  open(!fields[1].value||!!d.querySelector('.error'));\n" \
+    " }\n" \
     " for(i=0;i<rows.rows.length;i++){\n" \
     "  r=rows.rows[i];\n" \
-    "  if(r.cells[1].firstChild.value)total++;\n" \
-    "  if(r.cells.length===7)continue;\n" \
-    "  for(j=1;j<=5;j++){\n" \
-    "   cell=r.cells[j];cell.setAttribute('data-label',heads[j].textContent);\n" \
-    "   cell.firstChild.setAttribute('aria-label',heads[j].textContent+' '+(i+1));\n" \
-    "  }\n" \
-    "  make('button','','Remove',r.insertCell(-1)).type='button';\n" \
+    "  if(r.cells.length===7)prepare(r);\n" \
+    "  if(r.querySelector('input').value)total++;\n" \
     " }\n" \
-    " d.getElementById('svcCount').textContent=total+' of '+d.querySelector('[data-rows=srows]').getAttribute('data-max');\n" \
-    " rows.onclick=function(e){\n" \
-    "  if(e.target.tagName!=='BUTTON')return;\n" \
-    "  var row=e.target.parentNode.parentNode,fields=row.querySelectorAll('input');\n" \
-    "  for(var k=0;k<fields.length;k++)fields[k].value='';\n" \
-    "  row.querySelector('select').selectedIndex=0;row.hidden=true;\n" \
-    "  d.querySelector('[data-rows=srows]').disabled=false;routes();\n" \
-    " };\n" \
+    " d.getElementById('svcCount').textContent=total+' of '+add.getAttribute('data-max');\n" \
     "}\n" \
     "function accounts(){\n" \
     " var rows=d.querySelectorAll('#urows tr'),i,total=0;\n" \

@@ -42,7 +42,7 @@ typedef struct {
                                    TEL_ORIG_MS of silence, and the owner runs a calling modem */
     uint32_t seed;              /* random generator seed (0 is replaced) */
     /* more numbers that connect, asked of the owner: what has been dialled
-     * so far gives 2 = it is one of them, 1 = it begins one, 0 = neither.
+     * so far gives 3 = complete after a pause, 2 = it is one of them, 1 = it begins one, 0 = neither.
      * On a port that takes any number (number ""), a 2 ends the dialling
      * at once instead of after the pause (the owner answers 0 there but
      * for numbers it wants answered at once). NULL = none. */
@@ -106,6 +106,7 @@ typedef struct {
     int32_t   t;                /* samples in this state */
     int32_t   idle;             /* samples since the last digit / activity */
     int32_t   delay;            /* post-dial delay, samples */
+    int       hold_answer;     /* owner is checking a dialed route */
     int       will_busy;
     int32_t   sec;              /* samples into the current second of the call */
     uint32_t  call_s, idle_s;   /* seconds answered, seconds without activity */

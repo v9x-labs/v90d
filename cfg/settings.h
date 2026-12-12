@@ -40,8 +40,11 @@
  *   netstalgia        on | off: answer the numbers of Netstalgia's list of
  *                     services too ([services])
  *   snum0 .. snum15   the owner's service numbers, empty = row not used
- *   shost0 .. shost15, sport0 .. sport15, smode0 .. smode15 (raw | telnet),
+ *   shost0 .. shost15, sport0 .. sport15, smode0 .. smode15 (cfg_modes),
  *   sname0 .. sname15 the rest of each: see [services] in config.h
+ *   sprofile0 .. sprofile15    modem slot (0 = line default)
+ *   pname0 .. pname6, pmods0 .. pmods6, prings0 .. prings6: slots 1..7
+ *   lns, realm, tunnel_secret, tunnel_clear: L2TP page
  *   radius            on | off ([radius] enabled)
  *   radius_server     the server's IPv4 address, empty = none
  *   radius_port       1..65535
@@ -85,7 +88,7 @@
 #include <stddef.h>
 #include "config.h"
 
-#define SETTINGS_HTML_MAX  28672  /* settings_render_html never needs more */
+#define SETTINGS_HTML_MAX  36864  /* settings_render_html never needs more */
 #define SETTINGS_BODY_MAX  8192   /* a browser's post of the whole form with
                                      every field at its longest fits */
 #define SETTINGS_MSG_MAX   160    /* messages of settings_apply fit */
@@ -123,9 +126,9 @@ enum { SETTINGS_ALL, SETTINGS_LINE, SETTINGS_MODEM, SETTINGS_USERS, SETTINGS_NET
         * on a box with an FXO line (settings_set_fxo). Not on the page of all
         * settings, which has no room left for it. */
        SETTINGS_DIALOUT,
-       /* the RADIUS page (/radius, under Users): the server the PPP logins
+       /* the RADIUS page (/radius, under Services): the server the PPP logins
         * go to first. Not on the page of all settings either. */
-       SETTINGS_RADIUS, SETTINGS_DIAG, SETTINGS_WEBTV, SETTINGS_PAGES };
+       SETTINGS_RADIUS, SETTINGS_DIAG, SETTINGS_WEBTV, SETTINGS_PROFILES, SETTINGS_PPP, SETTINGS_L2TP, SETTINGS_PAGES };
 int settings_render_page(const cfg_t *c, int page, int saved, const char *error, char *buf, size_t cap);
 /* The same with add: one more empty row on the Users and Numbers pages (the
  * Add button: the page saved, then shown again with a row to fill in). Those

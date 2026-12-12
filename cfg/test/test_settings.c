@@ -797,8 +797,8 @@ static void test_radius_page(void)
     CHECK(has(html, "<h2>RADIUS</h2>"));
     CHECK(has(html, "<form method=\"post\" action=\"/radius\">"));
     /* in the Users section: its tab is on, its menu has both pages */
-    CHECK(has(html, "<a class=\"sel\" href=\"/users\">Users</a>"));
-    CHECK(has(html, "<a href=\"/users\">Users</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>"));
+    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>"));
+    CHECK(has(html, "<a href=\"/dreamcast\">Consoles</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>"));
     CHECK(has(html, "<select name=\"radius\"><option value=\"off\" selected>"));
     CHECK(has(html, "name=\"radius_server\" size=\"16\" maxlength=\"15\" value=\"\">"));
     CHECK(has(html, "name=\"radius_port\" size=\"6\" maxlength=\"5\" value=\"1812\">"));
@@ -886,7 +886,7 @@ static void test_radius_page(void)
     base(&c);
     CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<th>RADIUS</th><td>Disabled</td>"));
-    CHECK(has(html, "aria-current=page href=\"/users\">Users</a><a href=\"/radius\">RADIUS</a>"));
+    CHECK(has(html, "aria-current=page href=\"/users\">Users</a>"));
     c.radius_on = 1; c.radius_addr = 0x0A000005u; strcpy(c.radius_secret, "k");
     CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "Enabled &middot; 10.0.0.5"));
@@ -1785,6 +1785,50 @@ static size_t fill_rows(char *buf, size_t cap, int *shown, int *left)
     *left = (int)(rows_fill - (size_t)*shown);
     return n;
 }
+static void test_routes(void)
+{
+    cfg_t c, out, back;
+    char text[CFG_TEXT_MAX];
+    const char *why;
+    cfg_service_t e;
+    int n, progress;
+    base(&c);
+    CHECK_EQ_I(apply(&c, "pname0=Slow&pmods0=4&prings0=2&lns=192.0.2.10&tunnel_secret=private-test", &out), SETTINGS_OK);
+    c = out;
+    CHECK_EQ_I(apply(&c, "snum0=_55.&smode0=ppp&sprofile0=1&sname0=Local"
+                         "&snum1=_55N%5B1-4%5DX&smode1=l2tp&sname1=Tunnel"
+                         "&snum2=55212&smode2=webtv&sname2=TV", &out), SETTINGS_OK);
+    CHECK(cfg_route(&out, "55", &progress) == NULL && progress == 1);
+    CHECK(cfg_route(&out, "551", &progress) == out.services && progress == 3);
+    CHECK(cfg_route(&out, "55214", &progress) == out.services+1 && progress == 2);
+    CHECK(cfg_route(&out, "55212", &progress) == out.services+2 && progress == 2);
+    CHECK(cfg_route(&out, "555*", NULL) == NULL);
+    CHECK(cfg_svc_parse("_55. - ppp X", 12, &e, &why) < 0);
+    CHECK(settings_render_page(&out, SETTINGS_L2TP, 0, NULL, html, sizeof html) > 0 && !has(html, "private-test"));
+    CHECK(cfg_write(&out, 0, text, sizeof text) > 0 && !strstr(text, "private-test"));
+    n = cfg_write(&out, 1, text, sizeof text);
+    CHECK(n > 0 && strstr(text, "ppp@1") && strstr(text, "private-test"));
+    CHECK_EQ_I(cfg_parse(&back, "routes", text, strlen(text), err, sizeof err), 0);
+    CHECK(back.lns == out.lns && !strcmp(back.tunnel_secret, out.tunnel_secret));
+    CHECK(!memcmp(back.profiles, out.profiles, sizeof out.profiles));
+    CHECK(!memcmp(back.services, out.services, sizeof out.services));
+    CHECK_EQ_I(apply(&out, "tunnel_clear=1&tunnel_secret=sample", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "tunnel_clear=1", &c), SETTINGS_OK);
+    CHECK(!c.tunnel_secret[0]);
+    CHECK_EQ_I(apply(&out, "realm=example.net", &c), SETTINGS_OK);
+    CHECK(!strcmp(c.realm, "example.net"));
+    CHECK_EQ_I(apply(&out, "realm=a..b", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "smode0=radius", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "pname0=", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "lns=", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "snum0=_5%5B9-2%5D", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "snum0=_5.X", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "sprofile1=6", &c), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&out, "sname0=Edited", &c), SETTINGS_OK);
+    CHECK_EQ_I(c.services[0].profile, 1);
+    CHECK_EQ_I(c.services[1].mode, CFG_SVC_L2TP);
+}
+
 static void test_services_page(void)
 {
     cfg_t c, out; int i, n;
@@ -1795,7 +1839,7 @@ static void test_services_page(void)
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(!has(html, "snum0") && has(html, "<a href=\"/services\">Services</a>"));
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "aria-current=page href=\"/services\">Numbers</a><a href=\"/webtv\">WebTV</a>"));
+    CHECK(has(html, "aria-current=page href=\"/services\">Numbers</a><a href=\"/profiles\">Modem Profiles</a>"));
     settings_set_svc_rows(NULL);
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* Add on this page too: the numbers there are and one more row */
@@ -1877,7 +1921,7 @@ static void test_services_page(void)
     c = out;
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"sname1\" size=\"18\" maxlength=\"47\" value=\"My &quot;board&quot;\">"));
-    CHECK(has(html, "<option value=\"telnet\" selected>telnet</option>"));
+    CHECK(has(html, "<option value=\"telnet\" selected>Telnet</option>"));
     CHECK(has(html, "Off: the box does not answer these."));
     /* what a browser sends back is the same config */
     submit(html, body, sizeof body);
@@ -1912,6 +1956,7 @@ static void test_services_page(void)
 
     /* the largest page: every row at full length, the list as long as it goes */
     cfg_default(&c); c.n_services = CFG_MAX_SERVICES;
+    for (i = 0; i < CFG_PROFILES; i++) memset(c.profiles[i].name, 'a'+i, 20);
     for (i = 0; i < CFG_MAX_SERVICES; i++) {
         cfg_service_t *e = &c.services[i];
         snprintf(e->number, sizeof e->number, "1%02d555555555555", i);
@@ -1954,6 +1999,7 @@ int main(void)
     test_radius_page();
     test_diag_settings();
     test_consoles_page();
+    test_routes();
     test_services_page();
     test_apply();
     test_users();

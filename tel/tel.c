@@ -161,6 +161,7 @@ static void accept_number(tel_t *t)
 {
     int span = DELAY_MAX_MS - DELAY_MIN_MS;
     t->delay = MS(DELAY_MIN_MS + (int32_t)(rnd(t) % (uint32_t)(span + 1)));
+    t->hold_answer = 0;
     t->will_busy = (int)(rnd(t) % 100u) < t->cfg.busy_chance;
     go(t, TEL_CONNECTING);
 }
@@ -191,7 +192,7 @@ static int dialed_is(const tel_t *t)
     }
     if (t->cfg.more) {
         int m = t->cfg.more(t->cfg.more_ctx, t->dialed);
-        if (m == 2) return 2;
+        if (m == 2 || m == 3) return m;
         if (m == 1) best = 1;
     }
     return best;
@@ -318,7 +319,7 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
         int wrong = want && (t->overflow || !t->match);
         t->idle++;
         if (t->pulses) t->idle = 0;
-        if (want == 0) { if (t->idle >= MS(ANY_WAIT_MS)) accept_number(t); }
+        if (want == 0 || (!wrong && t->match == 3)) { if (t->idle >= MS(ANY_WAIT_MS)) accept_number(t); }
         else if (wrong) { if (t->idle >= MS(WRONG_WAIT_MS)) { t->was_wrong = 1; go(t, TEL_INTERCEPT); } }
         else if (t->idle >= MS(PARTIAL_MAX_MS)) go(t, TEL_TIMEOUT);
         break;
@@ -326,6 +327,10 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
     case TEL_CONNECTING: {
         const tone_t *r = &tn[T_RING];
         int32_t ring_at = at - t->delay;
+        if (t->hold_answer) {
+            if (at < MS(55000)) { t->delay++; break; }
+            t->hold_answer = 0; t->will_busy = 1;
+        }
         if (ring_at < 0) break;
         if (t->will_busy) { t->was_busy = 1; go(t, TEL_BUSY); break; }
         if (t->cfg.rings <= 0 ||
