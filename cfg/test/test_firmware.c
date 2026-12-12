@@ -34,7 +34,11 @@ static void test_value(void)
 
 static void test_pages(void)
 {
-    int n = firmware_render_html("0.1.0 (built today)", LOADER, "", 1, html, sizeof html);
+    int n = firmware_render_settings("x", LOADER, "", 1, 1, html, sizeof html);
+    CHECK(n > 0 && has("GitHub Software Updates") && has("name=\"daily\" value=\"1\" checked"));
+    n = firmware_render_settings("x", LOADER, "", 1, 0, html, sizeof html);
+    CHECK(n > 0 && has("Automatic checks are off") && !has("name=\"daily\" value=\"1\" checked"));
+    n = firmware_render_html("0.1.0 (built today)", LOADER, "", 1, html, sizeof html);
     CHECK(n > 0 && n == (int)strlen(html) && n <= FIRMWARE_HTML_MAX);
     CHECK(has("<title>" PAGE_NAME " firmware</title>") && has("aria-current=page href=\"/firmware\">Firmware</a>") && has("<a href=\"/system\">System</a>"));
     CHECK(has("<tr><th>Version</th><td>0.1.0 (built today)</td></tr>"));

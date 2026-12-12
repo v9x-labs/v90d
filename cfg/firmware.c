@@ -47,6 +47,21 @@ int firmware_render_html(const char *version, const char *where, const char *sta
     return firmware_render_settings(version, where, state, can_write, 0, buf, cap);
 }
 
+static void page_updates(sbuf_t *b, int enabled)
+{
+    sb_puts(b, "<form method=post action=/system?firmware>");
+    sb_puts(b, "<section><h2>GitHub Software Updates</h2><table><tr><th>Check for updates</th><td>"
+               "<input type=hidden name=\"daily_form\" value=\"1\"><label><input type=\"checkbox\" name=\"daily\" value=\"1\"");
+    if (enabled) sb_puts(b, " checked");
+    sb_puts(b, ">Automatically check GitHub once a day</label></td></tr><tr><th>Release source</th><td>"
+               "<a target=_blank rel=noopener href=https://github.com/v9x-labs/v90d/releases/latest>"
+               "v9x-labs / v90d &middot; Latest stable release</a></td></tr><tr><th>Status</th><td>");
+    sb_puts(b, enabled ? "Daily checks enabled" : "Automatic checks are off");
+    sb_puts(b, "</td></tr></table><div class=bottom>Installation requires your click."
+               "<input type=submit class=secondary value=\"Save Settings\"></div></section>");
+    sb_puts(b, "</form>");
+}
+
 int firmware_render_settings(const char *version, const char *where, const char *state, int can_write, int daily, char *buf, size_t cap)
 {
     sbuf_t b;
@@ -60,7 +75,7 @@ int firmware_render_settings(const char *version, const char *where, const char 
     page_top(&b, "firmware", "", PAGE_TAB_FIRMWARE, NULL);
 
     sb_puts(&b, "<div class=head><h1>Firmware</h1><a href=/system>System settings</a></div>");
-    page_rail(&b, "<p><b>Daily checks</b><br>Firmware and System share one setting. The device checks GitHub for stable releases. It skips prereleases.</p>"
+    page_rail(&b, "<p><b>Daily checks</b><br>When enabled, the box checks GitHub once a day for stable releases and skips prereleases.</p>"
                   "<p><b>Installation</b><br>A new version appears here with release notes and a Download and install button. Updates wait for your approval.</p>"
                   "<p><b>Before updating</b><br>Wait until all lines are idle. Keep the box powered during the update.</p>");
     sb_puts(&b, "<section><h2>This Firmware</h2>\n<table>\n");
@@ -101,7 +116,7 @@ int firmware_render_settings(const char *version, const char *where, const char 
     if (firmware_value(where, "board", v, sizeof v)) row(&b, "Board", v);
     sb_puts(&b, "</table></section>\n");
 
-    page_updates(&b, daily, 1);
+    page_updates(&b, daily);
     if (firmware_value(where, "update_avail", v, sizeof v) && v[0]) {
         sb_puts(&b, "<section><h2>Update available</h2>\n<p>Version ");
         sb_html(&b, v, sizeof v, 0);

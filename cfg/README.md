@@ -783,7 +783,7 @@ event.
   five seconds unless a call popup is open.
 - The left menu groups modem controls under Basic, Line repair and Advanced.
   V.FC remains a modulation. Services → WebTV (`/webtv`) selects the shared
-  server, and each line chooses its own service. Firmware and System share
+  server, and each line chooses its own service. Administration → Firmware controls
   the daily GitHub check. Installation always requires a separate action.
 - `GET /status.json` is one object: `uptime_s`, `service`, `v92`,
   `ppp_compression` and `ppp_encryption` (the settings `service` of the port,

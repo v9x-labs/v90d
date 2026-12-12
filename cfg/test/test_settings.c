@@ -943,7 +943,7 @@ static void test_diag_settings(void)
     CHECK(n > 0);
     CHECK(!c.diag_auto && !has(html, "startup_recording"));
     CHECK(settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
-    CHECK(!has(html, "diag_upload_url") && has(html, "Automatically check GitHub once a day"));
+    CHECK(!has(html, "diag_upload_url") && !has(html, "GitHub") && !has(html, "daily_form"));
     CHECK_EQ_I(apply(&c, "daily_form=1&daily=1", &out), SETTINGS_OK);
     CHECK(out.update_check && !out.diag_auto);
     CHECK(settings_render_page(&c, SETTINGS_DIAG, 0, NULL, html, sizeof html) > 0);
@@ -1646,7 +1646,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, update_check, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the four Dreamcast switches, the Saturn one, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1668,7 +1668,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 1);     /* the three users; + the Modem page's seven, and tx_level */     /* + update_check, x2, k56, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4);     /* the three users; + the Modem page's seven, and tx_level */     /* + x2, k56, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1836,10 +1836,12 @@ static void test_services_page(void)
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* none yet: one empty row, and Add for more */
     CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>") && has(html, "name=\"snum0\"") && !has(html, "snum1"));
-    CHECK(has(html, "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl="));
+    CHECK(has(html, "name=\"add\" value=\"Add Number\" data-tpl="));
+    CHECK(has(html, "class=routes") && has(html, "class=directory") && has(html, "Dialing options"));
+    CHECK(!has(html, "WebTV settings") && !has(html, "WebTV server:") && has(html, "href=\"/webtv\">WebTV</a>"));
     CHECK(has(html, "<select name=\"netstalgia\"><option value=\"off\">Off") && has(html, "<option value=\"on\" selected>On"));
     CHECK(has(html, "No list."));
-    CHECK(has(html, "<select name=\"menu\"><option value=\"off\" selected>Off: every call"));
+    CHECK(has(html, "<select name=\"menu\"><option value=\"off\" selected>Off - PPP only"));
     CHECK(!has(html, "webtv_server"));
     CHECK(settings_render_page(&c, SETTINGS_WEBTV, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "Service by Line") && has(html, "Edit line 2"));

@@ -82,8 +82,8 @@ static const char *const n_comp[] = { "off", "on" };
 static const char *const t_comp[] = { "Off", "Deflate or MPPC" };
 static const char *const t_mods[]  = { "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21" };     /* bit i */
 static const char *const n_svcmode[] = { "raw", "telnet" };        /* CFG_SVC_* */
-static const char *const t_svcnet[] = { "Off: only the numbers above",
-                                        "On: also Netstalgia's numbers, fetched once a day" };
+static const char *const t_svcnet[] = { "Off - Local only",
+                                        "On - Include directory" };
 static const char *const n_wtv[] = { "redialed", "hacktv", "zefie", "other" };
 static const char *const t_ipv6[] = { "Off: IPv4 only",
                                       "On: an address from your network's router, when it offers IPv6" };
@@ -92,8 +92,8 @@ static const char *const t_dnsrelay[] = { "Off: the callers ask the servers belo
 static const char *const t_radius[] = { "Off: the user list alone", "On: each login goes to the server first" };
 static const char *const t_reqma[] = { "Off: only for an old server that cannot send it",
                                        "On (keep it on): an answer without one is dropped" };
-static const char *const t_svcmenu[] = { "Off: every call on the Internet service is PPP",
-                                         "On: a terminal program gets the menu first" };
+static const char *const t_svcmenu[] = { "Off - PPP only",
+                                         "On - Show menu" };
 
 /* ---- the page -------------------------------------------------------------- */
 
@@ -404,13 +404,14 @@ static void svc_row(sbuf_t *b, int i, const cfg_service_t *e)
 /* the Add button: with the script (/ui.js) it puts a copy of the template
  * tpl into the table body rows, up to max rows, without leaving the page;
  * without it, it posts the form and the page comes back with a new row */
-static void add_button(sbuf_t *b, const char *tpl, const char *rows, int max)
+static void add_button(sbuf_t *b, const char *tpl, const char *rows, int max, int full)
 {
     sb_puts(b, strcmp(tpl, "utpl") == 0 ? "<p class=bottom><input class=secondary type=\"submit\" name=\"add\" value=\"Add User\" data-tpl=\""
-                                         : "<p><input type=\"submit\" name=\"add\" value=\"Add\" data-tpl=\"");
+                                         : "<p class=bottom><input class=secondary type=\"submit\" name=\"add\" value=\"Add Number\" data-tpl=\"");
     sb_puts(b, tpl);
     sb_puts(b, "\" data-rows=\""); sb_puts(b, rows);
-    sb_puts(b, "\" data-max=\""); sb_u64(b, (uint64_t)max); sb_puts(b, "\"></p>\n");
+    sb_puts(b, "\" data-max=\""); sb_u64(b, (uint64_t)max);
+    sb_puts(b, full ? "\" disabled></p>\n" : "\"></p>\n");
 }
 
 int settings_render_page_add(const cfg_t *c, int page, int saved, int add, const char *error, char *buf, size_t cap)
@@ -491,8 +492,14 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         case SETTINGS_LINE: help = "<p><b>Telephone line</b><br>Set the number a caller dials, the service to answer with and how long to ring.</p>"; break;
         case SETTINGS_RADIUS: help = "<p><b>RADIUS server</b><br>The server checks remote accounts before the local list.</p>"; break;
         case SETTINGS_NETWORK: help = "<p><b>Ethernet</b><br>Use DHCP for automatic addressing. A new address can change how you reach this page.</p>"; break;
-        case SETTINGS_SERVICES: help = "<p><b>Numbers to services</b><br>Assign a dialed number to each service.</p><p><a href=/webtv>WebTV settings</a></p>"; break;
-        case SETTINGS_SYSTEM: help = "<p><b>General</b><br>System settings apply to all telephone lines. Firmware and System share one update schedule.</p>"; break;
+        case SETTINGS_SERVICES:
+            help = "<p><b>Local numbers</b><br>Dial 3 to 15 digits on any line to connect directly to a TCP service without PPP. Local entries take priority over Netstalgia.</p>"
+                   "<p><b>Reserved numbers</b><br>Avoid line numbers, BBS numbers and the time service. An 11-digit number starting with 1 also works without the 1.</p>"
+                   "<p><b>Host and port</b><br>Enter a hostname or IPv4 address and the TCP port the service listens on.</p>"
+                   "<p><b>Raw or Telnet</b><br>Use raw for games and other programs that need an unchanged data stream. Use telnet for bulletin boards and text services.</p>"
+                   "<p><b>Terminal menu</b><br>On Internet lines, terminal callers can browse boards or start PPP. Leave this off for PPP clients that wait for a prompt.</p>";
+            break;
+        case SETTINGS_SYSTEM: help = "<p><b>General</b><br>Manage the administrator login for this box.</p>"; break;
         case SETTINGS_CONSOLES: help = "<p><b>Consoles</b><br>Select the game console and configure its online service.</p>"; break;
         default: help = "<p>Connect a computer on your network to the dial-out modem.</p>"; break;
         }
@@ -642,7 +649,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     row_close(&b, "");
     sb_puts(&b, "</table></section><section><h2>Local Accounts<span class=state id=count>");
     sb_u64(&b, (unsigned)c->n_users);
-    sb_puts(&b, " of 16</span></h2><div class=\"x\"><table class=accounts>\n"
+    sb_puts(&b, " of ");
+        sb_u64(&b, CFG_MAX_SERVICES);
+        sb_puts(&b, "</span></h2><div class=\"x\"><table class=accounts>\n"
                 "<thead><tr><th>#</th><th>User name</th><th>Password</th><th>Action</th></tr></thead>\n<tbody id=\"urows\">\n");
     n = c->n_users < 0 ? 0 : c->n_users > CFG_MAX_USERS ? CFG_MAX_USERS : c->n_users;
     /* the users there are, and an empty row when there is none yet or Add
@@ -652,7 +661,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         user_row(&b, i, name, len_of(name, sizeof c->users[i].name), i < n);
     }
     sb_puts(&b, "</tbody></table></div>\n");
-    if (n < CFG_MAX_USERS) add_button(&b, "utpl", "urows", CFG_MAX_USERS);
+    if (n < CFG_MAX_USERS) add_button(&b, "utpl", "urows", CFG_MAX_USERS, 0);
     else sb_puts(&b, "<p class=bottom><input type=submit class=secondary name=add value=\"Add User\" disabled data-tpl=utpl data-rows=urows data-max=16></p>");
     sb_puts(&b, "<noscript>To remove a user, empty its name and save.</noscript></section>\n");
     }
@@ -710,14 +719,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
 
     }
     if (ON(SETTINGS_SYSTEM)) {
-    if (page) {
-        sb_puts(&b, "<div data-pane=general>");
-        page_updates(&b, c->update_check, 0);
-    } else {
-        sb_puts(&b, "<section><h2>Software updates</h2><table>");
-        in_select(&b, "Check for updates", F_UPDATE_CHECK, c->update_check, n_v92, n_v92, 2);
-        sb_puts(&b, "</table></section>");
-    }
+    if (page) sb_puts(&b, "<div data-pane=general>");
     sb_puts(&b, "<section><h2>Login</h2>\n<table>\n");
     row_open(&b, "Admin password");
     in_password(&b, fields[F_ADMINPW].name, -1);
@@ -776,31 +778,23 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     sb_puts(&b, "</table><p>Custom destinations apply only to Send once in the Call Log.</p></section></details>");
     }
     if (page == SETTINGS_SERVICES) {
-    sb_puts(&b, "<section><h2>Numbers to services</h2>\n<div class=\"x\"><table>\n"
-                "<thead><tr><th>#</th><th>Number</th><th>Host</th><th>Port</th><th>Mode</th><th>Name</th></tr></thead>\n"
-                "<tbody id=\"srows\">\n");
-    n = c->n_services < 0 ? 0 : c->n_services > CFG_MAX_SERVICES ? CFG_MAX_SERVICES : c->n_services;
-    for (i = 0; i < CFG_MAX_SERVICES && i < n + (n == 0) + add_rows; i++)
-        svc_row(&b, i, i < n ? &c->services[i] : NULL);
-    sb_puts(&b, "</tbody></table></div>\n");
-    if (n < CFG_MAX_SERVICES) add_button(&b, "stpl", "srows", CFG_MAX_SERVICES);
-    sb_puts(&b, "<table>\n");
-    in_select(&b, "Netstalgia's numbers", F_SVCNET, c->svc_netstalgia, n_v92, t_svcnet, 2);
-    in_select(&b, "Terminal menu", F_SVCMENU, c->svc_menu, n_v92, t_svcmenu, 2);
-    sb_puts(&b, "</table>\n<p>A caller who dials one of these numbers, on either port and whatever its"
-                " service, is connected straight to the host: no PPP, the call carries what the modems"
-                " send. Raw passes the octets both ways as they are, for a game or program with a protocol"
-                " of its own. Telnet says <code>Calling</code> and the name, then speaks telnet, for a"
-                " board or text service. The call ends when the host hangs up or does not answer."
-                " A number is 3 to 15 digits as the caller dials it (an 11-digit number with a 1 in front also"
-                " answers without the 1); it may not be a port's own number, a BBS number or the time service's"
-                " (303 494 4774). The host may be"
-                " on your network. A row without a number is not used.</p>\n"
-                "<p>The terminal menu: a caller on a port's Internet number who uses a terminal program"
-                " (HyperTerminal, Telix, minicom) gets a menu in ANSI colour or plain text: start PPP on the"
-                " same call, see who is on the lines, and the BBS directory, whose boards it connects to."
-                " Dial-Up Networking callers are not affected: their first PPP frame takes them straight to"
-                " PPP. A PPP program that waits for the box to speak first needs it off.</p></section>\n");
+        n = c->n_services < 0 ? 0 : c->n_services > CFG_MAX_SERVICES ? CFG_MAX_SERVICES : c->n_services;
+        sb_puts(&b, "<section><h2>Numbers to services<span class=state id=svcCount>");
+        sb_u64(&b, (unsigned)n);
+        sb_puts(&b, " of ");
+        sb_u64(&b, CFG_MAX_SERVICES);
+        sb_puts(&b, "</span></h2><div class=x><table class=routes>"
+                    "<thead><tr><th>#</th><th>Number</th><th>Host</th><th>Port</th><th>Mode</th><th>Name</th><th hidden>Action</th></tr></thead>"
+                    "<tbody id=\"srows\">\n");
+        for (i = 0; i < CFG_MAX_SERVICES && i < n + (n == 0) + add_rows; i++)
+            svc_row(&b, i, i < n ? &c->services[i] : NULL);
+        sb_puts(&b, "</tbody></table></div>\n");
+        add_button(&b, "stpl", "srows", CFG_MAX_SERVICES, i >= CFG_MAX_SERVICES);
+        sb_puts(&b, "<noscript>Clear all the fields in a row and save to remove it.</noscript></section>"
+                    "<section><h2>Dialing options</h2><table>");
+        in_select(&b, "Netstalgia's numbers", F_SVCNET, c->svc_netstalgia, n_v92, t_svcnet, 2);
+        in_select(&b, "Terminal menu", F_SVCMENU, c->svc_menu, n_v92, t_svcmenu, 2);
+        sb_puts(&b, "</table></section>\n");
     }
     if (page == SETTINGS_WEBTV) {
     sb_puts(&b, "<section class=wide><h2>WebTV / MSN TV</h2><table>");
@@ -853,14 +847,10 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         sb_puts(&b, "</section>\n");
     }
     if (page == SETTINGS_SERVICES) {
-        sb_puts(&b, "<div class=report>WebTV server: ");
-        sb_puts(&b, cfg_webtv_name(c->webtv_server));
-        sb_puts(&b, " &middot; <a href=/webtv>WebTV settings</a></div>");
-#define SVC_NOTE "<p>The list is Netstalgia's, signed by it; the box fetches it once a day while the switch" \
-                 " above is on. Your own numbers come first when a number is on both.</p></section>\n"
+#define SVC_NOTE "<div class=bottom>The box refreshes this signed directory daily when enabled.</div></section>\n"
         /* room kept for what follows the rows */
         static const char tail[] = "</table></div>\n<p>... and 00000 more.</p>" SVC_NOTE PAGE_RAIL_END PAGE_END;
-        sb_puts(&b, "<section><h2>Netstalgia's numbers</h2>\n");
+        sb_puts(&b, "<section class=directory><h2>Netstalgia's numbers</h2>\n");
         if (!c->svc_netstalgia) sb_puts(&b, "<p>Off: the box does not answer these.</p>\n");
         if (svc_rows && b.cap > b.len + sizeof tail + 128) {
             int shown = 0, left = 0;

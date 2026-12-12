@@ -216,6 +216,17 @@
     ".pop .bottom span{flex-basis:100%}" \
     "h2{flex-wrap:wrap}" \
     "}" \
+    ".directory{margin-top:20px}.directory td{overflow-wrap:anywhere}.directory tbody tr:nth-child(odd),.routes tbody tr:nth-child(even){background:var(--pale)}" \
+    ".routes{table-layout:fixed}.routes input[type=text],.routes select{width:100%;min-width:0}" \
+    ".routes td,.routes th{padding:8px 5px}.routes th:first-child{width:39px}.routes th:nth-child(2){width:21%}.routes th:nth-child(3){width:26%}" \
+    ".routes th:nth-child(4){width:63px}.routes th:nth-child(5){width:78px}.routes th:last-child{width:63px}" \
+    ".routes button{color:var(--warning)}.routes tr:focus-within{background:var(--help)}" \
+    "@media(max-width:850px),(min-width:961px) and (max-width:1100px){.routes,.routes tbody{display:block}.routes thead{display:none}" \
+    ".routes tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px;border-top:1px solid var(--border)}" \
+    ".routes td{padding:0;border:none;min-width:0}.routes td:first-child{font-weight:bold}.routes td:last-child{grid-area:1/2;text-align:right}" \
+    ".routes td:nth-child(3){grid-column:1/-1}.routes td:nth-child(6){grid-area:2/2}" \
+    ".routes td[data-label]:before{display:block;content:attr(data-label);font-weight:bold;margin-bottom:3px}" \
+    ".routes:not(.ready) thead{display:table-header-group}.routes:not(.ready) tr{display:table-row}.routes:not(.ready){display:table;min-width:620px}.routes:not(.ready) tbody{display:table-row-group}}" \
     ".accounts input{width:100%!important;min-width:0;background:var(--paper);color:var(--ink)}" \
     ".accounts td,.accounts th{padding:8px}" \
     ".accounts th:first-child{width:34px}" \
@@ -483,20 +494,6 @@ static inline void page_rail(sbuf_t *b, const char *help)
     sb_puts(b, PAGE_HELP_END);
 }
 
-static inline void page_updates(sbuf_t *b, int enabled, int firmware)
-{
-    if (firmware) sb_puts(b, "<form method=post action=/system?firmware>");
-    sb_puts(b, "<section><h2>GitHub Software Updates</h2><table><tr><th>Check for updates</th><td>"
-               "<input type=hidden name=\"daily_form\" value=\"1\"><label><input type=\"checkbox\" name=\"daily\" value=\"1\"");
-    if (enabled) sb_puts(b, " checked");
-    sb_puts(b, ">Automatically check GitHub once a day</label></td></tr><tr><th>Release source</th><td>"
-               "<a target=_blank rel=noopener href=https://github.com/v9x-labs/v90d/releases/latest>"
-               "v9x-labs / v90d &middot; Latest stable release</a></td></tr><tr><th>Status</th><td>");
-    sb_puts(b, enabled ? "Daily checks enabled" : "Automatic checks are off");
-    sb_puts(b, "</td></tr></table><div class=bottom>Installation requires your click."
-               "<input type=submit class=secondary value=\"Save Settings\"></div></section>");
-    if (firmware) sb_puts(b, "</form>");
-}
 #define PAGE_RAIL_END "</div></div>"
 
 /* The pages' one script, served at /ui.js (the policy allows script from
@@ -533,13 +530,13 @@ static inline void page_updates(sbuf_t *b, int enabled, int firmware)
     " if(!t||!r||!t.innerHTML||!r.insertAdjacentHTML)return;\n" \
     " if(e.preventDefault)e.preventDefault();\n" \
     " var n=r.getElementsByTagName('tr').length,m=+b.getAttribute('data-max');\n" \
-    " var empty=r.querySelector('tr[hidden]');if(empty){empty.hidden=false;empty.querySelector('input').focus();return false;}\n" \
+    " var empty=r.querySelector('tr[hidden]');if(empty){empty.hidden=false;b.disabled=n>=m&&!r.querySelector('tr[hidden]');empty.querySelector('input').focus();return false;}\n" \
     " if(n<m){\n" \
     "  r.insertAdjacentHTML('beforeend',t.innerHTML.replace(/IDX/g,String(n)));\n" \
     "  var f=r.getElementsByTagName('tr')[n].getElementsByTagName('input')[0];if(f&&f.focus)f.focus();\n" \
     " }\n" \
     " if(n+1>=m)b.disabled=true;\n" \
-    " if(r.id==='urows')accounts();\n" \
+    " if(r.id==='urows')accounts();else routes();\n" \
     " return false;\n" \
     "}\n" \
     "function make(tag,cls,text,to){\n" \
@@ -749,6 +746,29 @@ static inline void page_updates(sbuf_t *b, int enabled, int firmware)
     " var other=d.querySelector('.head .tabs a[href]');if(other)other.hash=k;\n" \
     " for(i=0;i<panels.length;i++)panels[i].hidden='#'+panels[i].getAttribute('data-pane')!==k;\n" \
     "}\n" \
+    "function routes(){\n" \
+    " var rows=d.getElementById('srows');if(!rows)return;\n" \
+    " var table=rows.parentNode,heads=table.tHead.rows[0].cells,total=0,i,j,r,cell;\n" \
+    " table.className='routes ready';heads[6].hidden=false;\n" \
+    " for(i=0;i<rows.rows.length;i++){\n" \
+    "  r=rows.rows[i];\n" \
+    "  if(r.cells[1].firstChild.value)total++;\n" \
+    "  if(r.cells.length===7)continue;\n" \
+    "  for(j=1;j<=5;j++){\n" \
+    "   cell=r.cells[j];cell.setAttribute('data-label',heads[j].textContent);\n" \
+    "   cell.firstChild.setAttribute('aria-label',heads[j].textContent+' '+(i+1));\n" \
+    "  }\n" \
+    "  make('button','','Remove',r.insertCell(-1)).type='button';\n" \
+    " }\n" \
+    " d.getElementById('svcCount').textContent=total+' of '+d.querySelector('[data-rows=srows]').getAttribute('data-max');\n" \
+    " rows.onclick=function(e){\n" \
+    "  if(e.target.tagName!=='BUTTON')return;\n" \
+    "  var row=e.target.parentNode.parentNode,fields=row.querySelectorAll('input');\n" \
+    "  for(var k=0;k<fields.length;k++)fields[k].value='';\n" \
+    "  row.querySelector('select').selectedIndex=0;row.hidden=true;\n" \
+    "  d.querySelector('[data-rows=srows]').disabled=false;routes();\n" \
+    " };\n" \
+    "}\n" \
     "function accounts(){\n" \
     " var rows=d.querySelectorAll('#urows tr'),i,total=0;\n" \
     " for(i=0;i<rows.length;i++){\n" \
@@ -771,7 +791,7 @@ static inline void page_updates(sbuf_t *b, int enabled, int firmware)
     " if(service&&note)note.hidden=service.value!=='webtv';\n" \
     " if(server&&addr)addr.parentNode.parentNode.hidden=server.value!=='other';\n" \
     " if(agree)d.getElementById('summary').textContent=agree.checked===agree.defaultChecked?(agree.checked?'Enabled for future failed calls.':'Automatic reporting is off.'):agree.checked?'Save to enable reports for future failed calls.':'Save to stop future reports and cancel queued uploads.';\n" \
-    " accounts();\n" \
+    " accounts();routes();\n" \
     "}\n" \
     "if(d.querySelector&&d.addEventListener){\n" \
     " var here=location.pathname;\n" \
