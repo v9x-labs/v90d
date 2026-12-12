@@ -63,7 +63,19 @@ TLS_HOST    := -DV90CAPUP_TEST -I$(MB_HOST)/include -I$(BUILD)
 TLS_HOST_LD := -L$(MB_HOST)/library $(MB_LIBS)
 TLS_ARM     := -I$(MB_ARM)/include -I$(BUILD)
 TLS_ARM_LD  := -L$(MB_ARM)/library $(MB_LIBS)
-CAPUP_DEPS  := capup.c capup.h capup_config.h $(BUILD)/capup_roots.h
+CAPUP_DEPS  := capup.c capup.h capup_config.h $(BUILD)/capup_roots.h $(BUILD)/build_epoch.h
+# the firmware's build time (UTC seconds), the earliest time of day the box
+# takes as set (capup.h): SOURCE_DATE_EPOCH, else the commit's time, else
+# 2026-12-01; the header is rewritten only when the value changes
+BUILD_EPOCH := $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null),1796083200)
+# the tests' build time: 2024-01-01, so that their certificates can have
+# lapsed after it (srv-lapsed) and before it (srv-expired)
+TEST_FLOOR  := -DCAPUP_CLOCK_FLOOR=1704067200L
+$(BUILD)/build_epoch.h: FORCE
+	@mkdir -p $(BUILD)
+	@echo '#define V90D_BUILD_EPOCH $(BUILD_EPOCH)L' > $@.part
+	@if cmp -s $@.part $@; then rm -f $@.part; else mv $@.part $@; fi
+FORCE:
 $(MB_HOST)/.built: $(MBEDTLS_TAR) capup_config.h
 	rm -rf $(MB_HOST) && mkdir -p $(MB_HOST)
 	tar -xjf $(MBEDTLS_TAR) -C $(MB_HOST) --strip-components=1
@@ -86,7 +98,7 @@ $(BUILD)/capup_testroots.h: mkroots.sh test/tls/root-rsa.pem test/tls/root-ec.pe
 # the client on its own, for the tests: trusting the tests' roots, and the
 # same with a clock floor in 2100 (every clock "not set")
 $(BUILD)/v90capup: $(CAPUP_DEPS) $(BUILD)/capup_testroots.h $(MB_HOST)/.built
-	$(CC) $(CFLAGS) $(TLS_HOST) -DV90CAPUP_TEST_ROOTS -o $@ capup.c $(TLS_HOST_LD)
+	$(CC) $(CFLAGS) $(TLS_HOST) $(TEST_FLOOR) -DV90CAPUP_TEST_ROOTS -o $@ capup.c $(TLS_HOST_LD)
 $(BUILD)/v90capup-late: $(CAPUP_DEPS) $(BUILD)/capup_testroots.h $(MB_HOST)/.built
 	$(CC) $(CFLAGS) $(TLS_HOST) -DV90CAPUP_TEST_ROOTS -DCAPUP_CLOCK_FLOOR=4102444800L -o $@ capup.c $(TLS_HOST_LD)
 # the client as the box has it (ISRG Root X1 and X2), on the host: by hand,
@@ -239,7 +251,7 @@ $(BUILD)/arm_test_xlat: test/test_xlat.c xlat.c xlat.h bbsdial.c bbsdial.h | $(B
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_xlat.c xlat.c bbsdial.c $(LDLIBS)
 
 $(BUILD)/test_diagsvc: test/test_diagsvc.c diagsvc.c diagsvc.h ../cfg/config.c $(HDRS) $(BUILD)/v90capup $(BUILD)/v90capup-late $(BUILD)/capup_roots.h $(MB_HOST)/.built $(wildcard test/tls/*.pem)
-	$(CC) $(CFLAGS) $(INC) $(TLS_HOST) -o $@ test/test_diagsvc.c diagsvc.c ../cfg/config.c $(TLS_HOST_LD) $(LDLIBS)
+	$(CC) $(CFLAGS) $(INC) $(TLS_HOST) $(TEST_FLOOR) -o $@ test/test_diagsvc.c diagsvc.c ../cfg/config.c $(TLS_HOST_LD) $(LDLIBS)
 $(BUILD)/test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -o $@ test/test_update.c update.c $(LDLIBS)
 $(BUILD)/arm_test_update: test/test_update.c update.c update.h $(HDRS) | $(BUILD)

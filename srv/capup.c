@@ -27,7 +27,7 @@
 #endif
 
 static int io_errno;                    /* the socket's errno behind the last failure, 0 none */
-static int no_dates;                    /* -D: the certificates' dates not checked (no clock) */
+static int no_dates;                    /* -D: the certificates' dates by the build time (no clock) */
 
 /* the one line the daemon shows, on standard error */
 static void say(const char *fmt, ...)
@@ -142,7 +142,7 @@ static const char *tls_why(int r, char *buf, size_t cap)
 /* the certificate's faults, the first that applies */
 static const char *cert_why(uint32_t f)
 {
-    if (f & MBEDTLS_X509_BADCERT_EXPIRED) return "it has expired";
+    if (f & MBEDTLS_X509_BADCERT_EXPIRED) return no_dates ? "it expired before this firmware was built" : "it has expired";
     if (f & MBEDTLS_X509_BADCERT_FUTURE) return "it is not valid yet (or the clock is wrong)";
     if (f & MBEDTLS_X509_BADCERT_CN_MISMATCH) return "it is for another name";
     if (f & MBEDTLS_X509_BADCERT_NOT_TRUSTED) return "it does not come from ISRG Root X1 or X2";
@@ -152,13 +152,30 @@ static const char *cert_why(uint32_t f)
     return "it was not accepted";
 }
 
-/* -D: with no clock a certificate's dates say nothing, so their two faults
- * are taken off each certificate of the chain; every other one (not from
- * X1 or X2, another name, the key or the signature) stays and fails it */
-static int dates_unchecked(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+/* t (a certificate's date, UTC) earlier than the build time */
+static int before_build(const mbedtls_x509_time *t)
 {
-    (void)ctx; (void)crt; (void)depth;
+    time_t f = (time_t)CAPUP_CLOCK_FLOOR;
+    struct tm b;
+    int x[6], y[6], i;
+    if (!gmtime_r(&f, &b)) return 1;
+    x[0] = t->year; x[1] = t->mon; x[2] = t->day; x[3] = t->hour; x[4] = t->min; x[5] = t->sec;
+    y[0] = b.tm_year + 1900; y[1] = b.tm_mon + 1; y[2] = b.tm_mday; y[3] = b.tm_hour; y[4] = b.tm_min; y[5] = b.tm_sec;
+    for (i = 0; i < 6; i++) if (x[i] != y[i]) return x[i] < y[i];
+    return 0;
+}
+
+/* -D: with no clock the build time stands for the time of day. For each
+ * certificate of the chain the clock's two date faults are taken off; one
+ * that expired before the build is refused as expired; one not valid yet
+ * by the clock is taken (issued after the build is normal). Every other
+ * fault (not from X1 or X2, another name, the key or the signature) stays
+ * and fails it. */
+static int dates_by_build(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    (void)ctx; (void)depth;
     *flags &= ~(uint32_t)(MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE);
+    if (before_build(&crt->valid_to)) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
     return 0;
 }
 
@@ -211,7 +228,7 @@ static int relay(mbedtls_ssl_context *ssl, int fd, const char *host)
         /* nothing to send: only the connection and its certificate checked */
         (void)mbedtls_ssl_close_notify(ssl);
         say("%s: connected with TLS 1.2 (%s), its certificate good%s; nothing sent", host,
-            mbedtls_ssl_get_ciphersuite(ssl), no_dates ? " (its dates not checked)" : "");
+            mbedtls_ssl_get_ciphersuite(ssl), no_dates ? " (its dates by the build time: no clock)" : "");
         return CAPUP_OK;
     }
     for (;;) {
@@ -285,7 +302,7 @@ int capup_main(int argc, char **argv)
         return CAPUP_TLS;
     }
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-    if (no_dates) mbedtls_ssl_conf_verify(&conf, dates_unchecked, NULL);
+    if (no_dates) mbedtls_ssl_conf_verify(&conf, dates_by_build, NULL);
     mbedtls_ssl_conf_ca_chain(&conf, &roots, NULL);
     mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_min_version(&conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);

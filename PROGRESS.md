@@ -4420,7 +4420,7 @@ address the owner sets.
   free (117440 on v0.18.3). The loader test 22 of 22.
 - Not yet on the bench.
 
-## 0.18.3.1-debug2: the upload without a clock
+## 0.18.3.2-debug2: the upload without a clock
 
 On the bench after a flash of debug1, and on George's box, a recording
 waited for good: "a recording waits: the clock is not set yet (NTP)".
@@ -4437,26 +4437,50 @@ waited for good: "a recording waits: the clock is not set yet (NTP)".
   30 s until it ends with status 0 (it does only once it has set the
   clock). Host test `tools/test_ntpsync.sh` (in `make -C fw
   test-release`): a stand-in ntpd failing three times is run four times,
-  with `-q -p SERVER`, and then no more.
+  with `-q -p SERVER`, and then no more. While a recording waits for the
+  clock, diagsvc asks too (`DIAGSVC_NTP_CMD`, `ntpd -q -p pool.ntp.org`
+  through sh, detached, not waited for), once a minute at most.
+- **The build time is the clock floor.** srv/Makefile writes
+  `build/build_epoch.h` with the build's UTC time: `SOURCE_DATE_EPOCH`,
+  else the commit's time (`git log -1 --format=%ct`), else 2026-12-01, so
+  that a build stays reproducible. `CAPUP_CLOCK_FLOOR` is that time in
+  place of the fixed 2026-12-01: a clock earlier than the firmware's own
+  build is a clock not set.
 - **Sent without a clock after 2 minutes** (`srv/diagsvc.c`): the
   recording waits for the clock as before, the status saying when it will
   go without it; once the clock has not been set for
   `DIAGSVC_CLOCK_WAIT_MS` (120 s) since a recording first waited for it,
   the TLS client runs as `v90capup -D HOST PORT`. `-D` skips the client's
-  own clock check and takes only the EXPIRED and FUTURE faults off each
-  certificate of the chain (a verify callback); the chain to ISRG Root X1
-  or X2 and the host name are checked as ever. The result says
-  "certificate dates not checked: clock not set" (the status page and the
-  log), and `ended` is "unknown: clock not set" rather than a made-up time
-  of day. A later recording while the clock is still not set goes at once.
-- Tests. diagsvc 438 checks (400): with no clock it waits and says so,
-  then sends with `-D` and the note, `ended` as above; the next recording
-  goes at once; with `-D` an expired certificate is taken, another name and
-  a chain not from the roots are refused with nothing sent; the 2100-floor
-  client sends with `-D`; NTP answering during the wait means a normal
-  send; with the clock set an expired certificate is refused. Mutation
-  checks: without the verify callback, or with it clearing every fault,
-  the tests fail; ntpsync run once without its loop fails its test. cfg
-  and srv suites otherwise unchanged, all 0 failures.
-- Size: the ARM daemon's text 1320388 (+896 on debug1); the HT802 base
-  3090764 of 3145728, 54964 octets free.
+  own clock check and puts the build time in place of the time of day (a
+  verify callback on each certificate of the chain): EXPIRED is set again
+  when the certificate's notAfter is before the build time, FUTURE is
+  taken off (a certificate issued after the build is normal). So the one
+  certificate `-D` lets through that the clock would not is one that
+  expired after the build, and only on a box with no clock. The chain to
+  ISRG Root X1 or X2 and the host name are checked as ever. The result
+  says "certificate dates not checked: clock not set" (the status page
+  and the log). A later recording while the clock is still not set goes
+  at once. The ISP takes any printable `ended` of 64 characters or fewer,
+  so without a clock it is the 1970 time, sent as it is.
+- **The remove-token box** (`diag_token_clear`) takes "on" (a checked box
+  posted without its value) as well as 1; "off" and the rest are refused
+  as before, and "on" with a new token is refused like 1 with one.
+- Tests. diagsvc 455 checks (400 in debug1), built with the build time
+  set to 2024-01-01 (`TEST_FLOOR`) and a new certificate, srv-lapsed
+  (2024-06 to 2025-06): with no clock it waits, asks NTP and says so, then
+  sends with `-D` and the note, `ended` in 1970; the next recording goes
+  at once; with `-D` srv-lapsed is taken, srv-expired (2020, before the
+  build) is refused "it expired before this firmware was built", another
+  name and a chain not from the roots are refused, nothing sent; the
+  2100-build client with `-D` does not stop for the clock and refuses
+  srv-ec as expired before its build; NTP answering during the wait means
+  a normal send; with the clock set srv-expired and srv-lapsed are both
+  refused "it has expired", and NTP is not asked. NTP: never asked while
+  the clock is set, once in two looks 5 s apart (the minute's limit),
+  twice in two looks with a 4 s limit, and a poll that starts it does
+  not wait for it (the stand-in takes 1 s). cfg settings 1260 (1251):
+  "on", "0", "off", "onn", "on" with a token. Mutation checks: without the
+  build-time check srv-expired goes with `-D` (6+ failures); clearing only
+  FUTURE refuses srv-lapsed (2); without the rate limit NTP is asked twice
+  (1); waiting for the NTP command fails the timing check (1); the parser
+  without "on" fails 3. All restored and rerun.

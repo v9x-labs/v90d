@@ -53,6 +53,22 @@ void logf_(int level, const char *fmt, ...)
 }
 
 static void nap_ms(long ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
+static long mono_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L; }
+
+/* NTP asked (diagsvc_set_ntp): a line in NTP_KICKS each time, a second
+ * after, so that a poll that waited for it would show */
+#define NTP_KICKS "build/ntp-kicks"
+#define NTP_TEST_CMD "sleep 1; echo k >> " NTP_KICKS
+static int ntp_kicks(void)
+{
+    char b[256];
+    int fd = open(NTP_KICKS, O_RDONLY), n = 0;
+    ssize_t r, i;
+    if (fd < 0) return 0;
+    while ((r = read(fd, b, sizeof b)) > 0) for (i = 0; i < r; i++) n += b[i] == '\n';
+    close(fd);
+    return n;
+}
 
 /* the time of day diagsvc.c sees: set; the client checks the certificates
  * with the real clock */
@@ -61,13 +77,14 @@ static time_t fake_clock(void) { return fake_now; }
 
 /* ---- the test server -------------------------------------------------------- */
 
-enum { C_EC = 0, C_RSA, C_OTHER, C_EXPIRED, C_UNTRUSTED, C_COUNT };
+enum { C_EC = 0, C_RSA, C_OTHER, C_EXPIRED, C_UNTRUSTED, C_LAPSED, C_COUNT };
 static const char *const cert_file[C_COUNT][2] = {
     { "test/tls/srv-ec-chain.pem", "test/tls/srv-ec-key.pem" },
     { "test/tls/srv-rsa.pem", "test/tls/srv-rsa-key.pem" },
     { "test/tls/srv-other-chain.pem", "test/tls/srv-other-key.pem" },
     { "test/tls/srv-expired-chain.pem", "test/tls/srv-expired-key.pem" },
     { "test/tls/srv-untrusted.pem", "test/tls/srv-untrusted-key.pem" },
+    { "test/tls/srv-lapsed-chain.pem", "test/tls/srv-lapsed-key.pem" },  /* expired after the build time (2024), before today */
 };
 
 /* what the server does with one connection */
@@ -419,9 +436,8 @@ static int field_ok(const char *v, size_t n)
 
 /* the request i the server kept: a POST to /debug/capture with the token
  * in its header, and the form: serial, fw, call (want_call), ended (within
- * the last minute of fake_now; DIAGSVC_ENDED_NO_CLOCK while want_no_clock),
+ * the last minute of fake_now: 1970 with no clock, as it is),
  * diag as offered, cap (n octets) whole */
-static int want_no_clock;
 static int request_ok(int i, const uint8_t *cap, size_t n, const char *hdr, const char *token, const char *want_call)
 {
     char want[200], bnd[80], head[400];
@@ -453,12 +469,7 @@ static int request_ok(int i, const uint8_t *cap, size_t n, const char *hdr, cons
     v = part(body, blen, bnd, "call", &vl, head, sizeof head);
     if (!v || !field_ok(v, vl) || vl != strlen(want_call) || memcmp(v, want_call, vl)) { printf("    call %.*s\n", v ? (int)vl : 0, v ? v : ""); ok = 0; }
     v = part(body, blen, bnd, "ended", &vl, head, sizeof head);
-    if (want_no_clock) {
-        if (!v || !field_ok(v, vl) || vl != strlen(DIAGSVC_ENDED_NO_CLOCK) || memcmp(v, DIAGSVC_ENDED_NO_CLOCK, vl)) {
-            printf("    ended %.*s, not \"" DIAGSVC_ENDED_NO_CLOCK "\"\n", v ? (int)vl : 0, v ? v : "");
-            ok = 0;
-        }
-    } else if (!v || !field_ok(v, vl) || vl != 20) { printf("    ended\n"); ok = 0; }
+    if (!v || !field_ok(v, vl) || vl != 20) { printf("    ended\n"); ok = 0; }
     else {
         struct tm tm;
         char s[24];
@@ -823,20 +834,30 @@ static void test_waits(void)
         res = diagsvc_result();
         CHECK(res && !strncmp(res, "sent", 4) && strstr(res, "try 1 of 3"));
     }
-    /* the clock not set: it waits without trying (no try counted); set, it goes */
+    /* the clock not set: it waits without trying (no try counted) and asks
+     * NTP, without waiting for it, once in the two looks of these 6 s (once
+     * a minute at most); set, it goes */
     {
         static const turn_t t[] = { { 201, NULL, NULL, 0, 0, 0, C_EC } };
+        long t0;
+        CHECK_EQ_I(ntp_kicks(), 0);                 /* the clock was set until now: never asked */
         server_start(1, t);
         url_set();
         diagsvc_config(url, "X-Capture-Token", "tok");
+        diagsvc_set_ntp(NTP_TEST_CMD, 0);
         fake_now = 1000000;                         /* 1970: no NTP yet */
         offer(100, 35);
-        run_ms(1, 35, 6000);
+        t0 = mono_ms();
+        run_ms(1, 35, 100);
+        CHECK(mono_ms() - t0 < 900);                /* NTP's second not waited for */
+        run_ms(1, 35, 5900);
         CHECK(diagsvc_pending());
         CHECK_EQ_I(server_requests(), 0);
         res = diagsvc_result();
         CHECK(res && strstr(res, "the clock is not set yet"));
         printf("  no clock: %s\n", res ? res : "-");
+        nap_ms(1500);
+        CHECK_EQ_I(ntp_kicks(), 1);
         fake_now = 1796200000;
         CHECK(run_until_idle(1, 35, 15000));
         server_stop();
@@ -890,10 +911,14 @@ static void test_waits(void)
 
 /* ---- a clock NTP never sets: after the wait, sent with the dates unchecked -- */
 
+/* the tests' build time (CAPUP_CLOCK_FLOOR, srv/Makefile TEST_FLOOR) is
+ * 2024-01-01: srv-expired lapsed before it (2020), srv-lapsed after it
+ * (2025-06) and before today */
 static void test_no_clock(void)
 {
     const char *res;
-    int st;
+    int st, k0;
+    CHECK_EQ_I((long)CAPUP_CLOCK_FLOOR, 1704067200L);
     /* the client's -D on its own: only before HOST PORT */
     st = system("build/v90capup -D >/dev/null 2>&1");
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == CAPUP_USAGE);
@@ -903,11 +928,13 @@ static void test_no_clock(void)
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == CAPUP_USAGE);
 
     diagsvc_set_clock_wait(3000);
-    /* the clock not set: it waits, says when it will go without it, and
-     * after the wait goes with -D, the result saying so; "ended" is not
-     * made up */
+    diagsvc_set_ntp(NTP_TEST_CMD, 4000);
+    /* the clock not set: it waits, asks NTP, says when it will go without
+     * it, and after the wait goes with -D, the result saying so; "ended" is
+     * the 1970 time, sent as it is (request_ok) */
     {
         static const turn_t t[] = { { 201, NULL, "{\"stored\":\"nc-1.cap\"}", 0, 0, 0, C_EC } };
+        k0 = ntp_kicks();
         server_start(1, t);
         url_set();
         fake_now = 1000000;                         /* 1970: NTP never answered */
@@ -921,12 +948,12 @@ static void test_no_clock(void)
         CHECK(run_until_idle(1, 40, 20000));
         server_stop();
         CHECK_EQ_I(server_requests(), 1);
-        want_no_clock = 1;
         CHECK(request_ok(0, cap_big, 5000, "X-Capture-Token", "tok", "2-40"));
-        want_no_clock = 0;
         res = diagsvc_result();
         CHECK(res && !strncmp(res, "sent, try 1 of 3: stored as nc-1.cap; certificate dates not checked: clock not set", 81));
         printf("  no clock, after the wait: %s\n", res ? res : "-");
+        nap_ms(1500);
+        CHECK_EQ_I(ntp_kicks() - k0, 2);            /* at the first look and at the second, 5 s on */
     }
     /* still no clock, the next recording: the wait is over, it goes at once */
     {
@@ -941,11 +968,13 @@ static void test_no_clock(void)
         res = diagsvc_result();
         CHECK(res && strstr(res, "certificate dates not checked: clock not set"));
     }
-    /* -D takes off only the dates: an expired certificate is taken; another
-     * name and a chain not from the roots are still refused, nothing sent */
+    /* -D: the build time for the time of day. A certificate that expired
+     * after the build is taken; one that expired before it, another name
+     * and a chain not from the roots are refused, nothing sent */
     {
         static const struct { int cert; int good; const char *says; } c[] = {
-            { C_EXPIRED, 1, "sent" },
+            { C_LAPSED, 1, "sent" },
+            { C_EXPIRED, 0, "it expired before this firmware was built" },
             { C_OTHER, 0, "it is for another name" },
             { C_UNTRUSTED, 0, "it does not come from ISRG Root X1 or X2" },
         };
@@ -976,19 +1005,25 @@ static void test_no_clock(void)
             server_stop();
         }
     }
-    /* the client's own clock check is the one -D leaves out too: the late
-     * client (its floor in 2100) sends */
+    /* the client's own clock check is the one -D leaves out, and its build
+     * time is the floor -D judges by: the late client (both in 2100) does
+     * not stop for the clock, and refuses srv-ec (to 2046) as expired
+     * before the build */
     {
-        static const turn_t t[] = { { 201, NULL, NULL, 0, 0, 0, C_EC } };
-        server_start(1, t);
+        turn_t t[3];
+        int k;
+        for (k = 0; k < 3; k++) { memset(&t[k], 0, sizeof t[k]); t[k].code = 201; t[k].cert = C_EC; }
+        server_start(3, t);
         url_set();
         diagsvc_set_prog("build/v90capup-late");
-        offer(100, 45);
-        CHECK(run_until_idle(1, 45, 20000));
+        offer(100, 46);
+        res = run_until_says("failed", 46, 15000);
+        CHECK(res && strstr(res, "it expired before this firmware was built") && !strstr(res, "clock is not set yet"));
+        CHECK(run_until_idle(1, 46, 15000));
+        CHECK(server_done(3000));
+        CHECK_EQ_I(server_refused(), 3);
+        CHECK_EQ_I(server_requests(), 0);
         server_stop();
-        CHECK_EQ_I(server_requests(), 1);
-        res = diagsvc_result();
-        CHECK(res && !strncmp(res, "sent", 4) && strstr(res, "certificate dates not checked"));
         diagsvc_set_prog("build/v90capup");
     }
     /* NTP answers during the wait: the wait ends, the dates are checked */
@@ -998,34 +1033,45 @@ static void test_no_clock(void)
         fake_now = 1000000;
         server_start(1, t);
         url_set();
-        offer(100, 46);
-        run_ms(1, 46, 1000);
+        offer(100, 47);
+        run_ms(1, 47, 1000);
         CHECK(diagsvc_pending());
         CHECK_EQ_I(server_requests(), 0);
         fake_now = 1796200000;                      /* NTP set it */
-        CHECK(run_until_idle(1, 46, 20000));
+        CHECK(run_until_idle(1, 47, 20000));
         server_stop();
-        CHECK(request_ok(0, cap_big, 100, "X-Capture-Token", "tok", "2-46"));
+        CHECK(request_ok(0, cap_big, 100, "X-Capture-Token", "tok", "2-47"));
         res = diagsvc_result();
         CHECK(res && !strncmp(res, "sent", 4) && !strstr(res, "not checked"));
         printf("  NTP during the wait: %s\n", res ? res : "-");
     }
-    /* and an expired certificate with the clock set is refused as ever */
+    /* with the clock set, an expired certificate is refused as ever, the
+     * one that lapsed after the build too: that one goes only with -D */
     {
-        turn_t t[3];
-        int k;
-        for (k = 0; k < 3; k++) { memset(&t[k], 0, sizeof t[k]); t[k].code = 201; t[k].cert = C_EXPIRED; }
-        server_start(3, t);
-        url_set();
-        offer(100, 47);
-        res = run_until_says("failed", 47, 15000);
-        CHECK(res && strstr(res, "it has expired") && !strstr(res, "not checked"));
-        CHECK(run_until_idle(1, 47, 15000));
-        CHECK(server_done(3000));
-        CHECK_EQ_I(server_requests(), 0);
-        server_stop();
+        static const int cert[2] = { C_EXPIRED, C_LAPSED };
+        size_t i;
+        k0 = ntp_kicks();
+        for (i = 0; i < 2; i++) {
+            turn_t t[3];
+            int k;
+            uint32_t seq = (uint32_t)(48 + i);
+            for (k = 0; k < 3; k++) { memset(&t[k], 0, sizeof t[k]); t[k].code = 201; t[k].cert = cert[i]; }
+            server_start(3, t);
+            url_set();
+            offer(100, seq);
+            res = run_until_says("failed", seq, 15000);
+            CHECK(res && strstr(res, "it has expired") && !strstr(res, "not checked"));
+            printf("  clock set, %s: %s\n", cert_file[cert[i]][0], res ? res : "-");
+            CHECK(run_until_idle(1, seq, 15000));
+            CHECK(server_done(3000));
+            CHECK_EQ_I(server_requests(), 0);
+            server_stop();
+        }
+        nap_ms(1200);
+        CHECK_EQ_I(ntp_kicks(), k0);                /* the clock set: NTP not asked */
     }
     diagsvc_set_clock_wait(0);
+    diagsvc_set_ntp(NULL, 0);
 }
 
 /* ---- the pieces ------------------------------------------------------------- */
@@ -1123,6 +1169,8 @@ int main(void)
     memcpy(cap_big, "V90DLIN1", 8);
     diagsvc_set_prog("build/v90capup");
     diagsvc_set_waits(waits);
+    diagsvc_set_ntp(NTP_TEST_CMD, 0);           /* never the real ntpd */
+    unlink(NTP_KICKS);
     diagsvc_set_clock(fake_clock);
     diagsvc_set_box(SERIAL, FW);
     now = 100000;

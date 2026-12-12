@@ -17,17 +17,23 @@
  * input at all: the connection and the certificate are checked, nothing is
  * sent (on the box: v90capup netstalgia.online 443 </dev/null).
  *
- * The certificate's dates need the time of day: before CAPUP_CLOCK_FLOOR
- * the clock is taken as not set yet (the box has no battery clock; NTP
- * sets it after start, fw/ntpsync) and nothing is tried. -D, for a box
- * whose clock NTP has not set (diagsvc gives it DIAGSVC_CLOCK_WAIT_MS
- * first): the clock is not looked at and the certificates' dates are not
- * checked; the chain to X1 or X2 and the name are checked as always. Ours. */
+ * The certificate's dates need the time of day: before CAPUP_CLOCK_FLOOR,
+ * the firmware's build time (build/build_epoch.h), the clock is taken as
+ * not set yet (the box has no battery clock; NTP sets it after start,
+ * fw/ntpsync.sh) and nothing is tried. -D, for a box whose clock NTP has
+ * not set (diagsvc gives it DIAGSVC_CLOCK_WAIT_MS first): the clock is not
+ * looked at, and the build time stands for it: a certificate of the chain
+ * that expired before it is refused, one issued after it is not (the time
+ * of day is later than the build, whatever the clock says). The chain to
+ * X1 or X2 and the name are checked as always. What -D lets through is a
+ * certificate that expired after the build, and only on a box without a
+ * clock. Ours. */
 #ifndef V90D_SRV_CAPUP_H
 #define V90D_SRV_CAPUP_H
 
 #ifndef CAPUP_CLOCK_FLOOR
-#define CAPUP_CLOCK_FLOOR 1796083200L   /* 2026-12-01 00:00 UTC: earlier is a clock not set */
+#include "build_epoch.h"
+#define CAPUP_CLOCK_FLOOR V90D_BUILD_EPOCH  /* the build time: earlier is a clock not set */
 #endif
 #define CAPUP_CONNECT_S  20             /* to connect, each address */
 #define CAPUP_IO_S       30             /* the longest wait for the server to take or give anything */

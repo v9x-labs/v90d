@@ -972,7 +972,7 @@ static void test_diag_settings(void)
     CHECK(has(html, "No token is set: nothing is sent until one is."));
     CHECK(has(html, "with the token in the header named above"));
     CHECK(has(html, "Only over https, and only to a server whose certificate comes from ISRG Root X1 or X2"));
-    CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the dates not checked (the roots and the name still are) and says so."));
+    CHECK(has(html, "waits for its clock (NTP) before it sends; if NTP has not set it in 2 minutes, it sends with the firmware's build time for the date (a certificate that expired before the build, a wrong root or a wrong name are still refused) and says so."));
     CHECK(!has(html, "does not check the server's certificate"));
     /* the untouched page posts back to the same config */
     CHECK(submit(html, body, sizeof body) > 0);
@@ -1006,6 +1006,16 @@ static void test_diag_settings(void)
     CHECK(strcmp(out.diag_token, "other") == 0);
     CHECK_EQ_I(apply(&c, "diag_token_clear=1", &out), SETTINGS_OK);
     CHECK(out.diag_token[0] == 0 && strcmp(out.diag_url, c.diag_url) == 0);
+    /* "on" too (a checked box with no value); anything else is refused */
+    CHECK_EQ_I(apply(&c, "diag_token_clear=on", &out), SETTINGS_OK);
+    CHECK(out.diag_token[0] == 0 && strcmp(out.diag_url, c.diag_url) == 0);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=0", &out), SETTINGS_OK);
+    CHECK(strcmp(out.diag_token, c.diag_token) == 0);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=off", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] diag_token_clear: 'off' is not 0 or 1"));
+    CHECK_EQ_I(apply(&c, "diag_token_clear=onn", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "diag_token_clear=on&diag_upload_token=x", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[diag] upload_token: a new token and diag_token_clear together"));
     CHECK_EQ_I(apply(&c, "diag_token_clear=1&diag_upload_token=x", &out), SETTINGS_INVALID);
     CHECK(has(err, "[diag] upload_token: a new token and diag_token_clear together"));
     /* the address emptied: nothing is sent */

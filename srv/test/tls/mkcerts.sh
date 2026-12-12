@@ -11,6 +11,9 @@
 #   srv-rsa.pem    localhost, RSA, under root-rsa
 #   srv-other.pem  other.example (a name not asked for), under int-ec
 #   srv-expired.pem localhost, valid in 2020 only, under int-ec
+#   srv-lapsed.pem  localhost, valid from 2024-06 to 2025-06, under int-ec:
+#                   expired after the tests' build time (2024-01-01) and
+#                   before today
 #   srv-untrusted.pem localhost, under a root the client does not have
 #   srv-*-key.pem  the servers' keys (the roots' are not kept)
 set -e
@@ -54,8 +57,10 @@ cert srv-ec int-ec localhost $now $far $EC256
 cert srv-rsa root-rsa localhost $now $far $RSA
 cert srv-other int-ec other.example $now $far $EC256
 cert srv-expired int-ec localhost 20200101000000Z 20201231000000Z $EC256
+cert srv-lapsed int-ec localhost 20240601000000Z 20250601000000Z $EC256
 cert srv-untrusted root-other localhost $now $far $EC256
 cat srv-ec.pem int-ec.pem > srv-ec-chain.pem
 cat srv-other.pem int-ec.pem > srv-other-chain.pem
 cat srv-expired.pem int-ec.pem > srv-expired-chain.pem
+cat srv-lapsed.pem int-ec.pem > srv-lapsed-chain.pem
 rm -f ca.ext leaf.ext root-other-key.pem root-ec-key.pem root-rsa-key.pem int-ec-key.pem

@@ -27,6 +27,10 @@ static time_t (*clock_fn)(void);
 static uint32_t clock_wait = DIAGSVC_CLOCK_WAIT_MS;
 static int      clock_unset;            /* a recording found the clock not set, and it is still not */
 static uint32_t clock_unset_ms;         /* since then */
+static const char *ntp_cmd = DIAGSVC_NTP_CMD;  /* asked while it is not set; NULL never */
+static uint32_t ntp_every = DIAGSVC_NTP_EVERY_MS;
+static int      ntp_kicked;             /* NTP has been asked, at ntp_kick_ms */
+static uint32_t ntp_kick_ms;
 #define NO_DATES_NOTE "certificate dates not checked: clock not set"
 
 /* the child's exit status beyond the TLS client's own (CAPUP_*) */
@@ -64,6 +68,10 @@ void diagsvc_set_waits(const uint32_t *ms)
 }
 void diagsvc_set_clock(time_t (*now)(void)) { clock_fn = now; }
 void diagsvc_set_clock_wait(uint32_t ms) { clock_wait = ms ? ms : DIAGSVC_CLOCK_WAIT_MS; clock_unset = 0; }
+void diagsvc_set_ntp(const char *cmd, uint32_t every_ms)
+{
+    ntp_cmd = cmd; ntp_every = every_ms ? every_ms : DIAGSVC_NTP_EVERY_MS; ntp_kicked = 0;
+}
 static time_t wall(void) { return clock_fn ? clock_fn() : time(NULL); }
 
 size_t diagsvc_field(char dst[DIAGSVC_FIELD_MAX + 1], const char *src)
@@ -434,13 +442,13 @@ static void child(int err_w, const char *host, unsigned port, const char *path)
     _exit(0);
 }
 
-/* "ended": the wall clock now, less the time since the call ended; with no
- * clock no time of day is made up */
+/* "ended": the wall clock now, less the time since the call ended (with no
+ * clock a time in 1970, sent as it is: the server keeps its own time of
+ * receipt beside it) */
 static void make_ended(uint32_t now_ms)
 {
-    time_t w = wall(), t = w - (time_t)((uint32_t)(now_ms - q.end_ms) / 1000u);
+    time_t t = wall() - (time_t)((uint32_t)(now_ms - q.end_ms) / 1000u);
     struct tm tm;
-    if (w < CAPUP_CLOCK_FLOOR) { snprintf(q.ended, sizeof q.ended, "%s", DIAGSVC_ENDED_NO_CLOCK); return; }
     if (!gmtime_r(&t, &tm) || !strftime(q.ended, sizeof q.ended, "%Y-%m-%dT%H:%M:%SZ", &tm)) q.ended[0] = '\0';
 }
 
@@ -569,14 +577,41 @@ static void ended(int st, uint32_t now_ms)
     failed(why, now_ms, 0);
 }
 
+/* NTP asked once more (ntp_cmd, through sh, in the background: it sets the
+ * clock or gives up by itself in some 10 s), not more than once in
+ * ntp_every; fw/ntpsync.sh asks too, from the start */
+static void ntp_kick(uint32_t now_ms)
+{
+    pid_t p;
+    if (!ntp_cmd || (ntp_kicked && (uint32_t)(now_ms - ntp_kick_ms) < ntp_every)) return;
+    ntp_kicked = 1; ntp_kick_ms = now_ms;
+    p = fork();
+    if (p == 0) {
+        int nul = open("/dev/null", O_RDWR);
+        if (fork() == 0) {                      /* the grandchild runs it; nobody waits for it */
+            child_plain(nul, nul, 0);
+            if (nul >= 0) (void)dup2(nul, 2);
+            child_plain(-1, -1, 1);
+            (void)setsid();
+            execl("/bin/sh", "sh", "-c", ntp_cmd, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (p > 0) while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
+    logf_(CFG_LOG_INFO, "start-up recording: the clock is not set: NTP asked (%s)", ntp_cmd);
+}
+
 /* 1 while the clock is not set and has not been for clock_wait yet: the
  * recording waits (said, rechecked in CLOCK_RECHECK_MS). 0: go, *no_dates
- * 1 when the clock is still not set after the wait */
+ * 1 when the clock is still not set after the wait. While it is not set
+ * NTP is asked (ntp_kick) */
 static int clock_waits(uint32_t now_ms, int *no_dates)
 {
     uint32_t gone;
     *no_dates = 0;
     if (wall() >= CAPUP_CLOCK_FLOOR) { clock_unset = 0; return 0; }
+    ntp_kick(now_ms);
     if (!clock_unset) { clock_unset = 1; clock_unset_ms = now_ms; }
     gone = now_ms - clock_unset_ms;
     if (gone >= clock_wait) { *no_dates = 1; return 0; }

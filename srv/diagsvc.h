@@ -10,12 +10,15 @@
  *
  * Nothing is sent while the URL or the token is empty: the recording
  * waits, and waiting is not a try. Nor while the clock is not set (before
- * CAPUP_CLOCK_FLOOR: the box has no battery clock, and fw/ntpsync asks NTP
- * every 30 s until it is set), for DIAGSVC_CLOCK_WAIT_MS from the first
- * time a recording found it so; after that, while it is still not set,
- * the client runs with -D: the certificates' dates are not checked (they
- * cannot be without the time of day), the chain to X1 or X2 and the name
- * are, and the result says "certificate dates not checked: clock not set".
+ * CAPUP_CLOCK_FLOOR, the firmware's build time: the box has no battery
+ * clock; fw/ntpsync.sh asks NTP every 30 s from the start until it is
+ * set, and while a recording waits for it diagsvc asks too, at most once a
+ * minute, DIAGSVC_NTP_CMD), for DIAGSVC_CLOCK_WAIT_MS from the first time
+ * a recording found it so; after that, while it is still not set, the
+ * client runs with -D: the build time stands for the time of day (capup.h:
+ * a certificate that expired before the build is refused), the chain to
+ * X1 or X2 and the name are checked, and the result says "certificate
+ * dates not checked: clock not set".
  *
  * The request: one HTTP/1.1 POST over TLS to the URL (https:// only),
  * the token in the header [diag] token_header, the body
@@ -23,8 +26,8 @@
  *   serial  the box: its LAN interface's hardware address
  *   fw      the firmware's version
  *   call    "<port>-<n>": the port and the call's number since start-up
- *   ended   when the call ended, UTC, ISO 8601 (2026-12-11T10:22:33Z);
- *           DIAGSVC_ENDED_NO_CLOCK while the clock is not set
+ *   ended   when the call ended, UTC, ISO 8601 (2026-12-11T10:22:33Z)
+ *           (with no clock a time in 1970, sent as it is)
  *   diag    file diag.json, application/json: the diagnostics
  *   cap     file startup.cap, application/octet-stream: the recording
  *           file as it is (V90DLIN1)
@@ -58,7 +61,8 @@
 #define DIAGSVC_RETRY_MS     60000u     /* the wait after try n is n times this */
 #define DIAGSVC_RUN_MAX_MS   180000u    /* a try that takes longer is stopped (failed) */
 #define DIAGSVC_CLOCK_WAIT_MS 120000u  /* the clock not set this long: sent with its dates not checked */
-#define DIAGSVC_ENDED_NO_CLOCK "unknown: clock not set"
+#define DIAGSVC_NTP_CMD      "ntpd -q -p pool.ntp.org"  /* asked while a recording waits for the clock */
+#define DIAGSVC_NTP_EVERY_MS 60000u     /* not more often than this */
 #define DIAGSVC_RETRY_AFTER_MAX_S 3600u /* the longest Retry-After honoured */
 #define DIAGSVC_FIELD_MAX    64         /* a text field's characters, at most */
 #define DIAGSVC_NAME_MAX     80         /* the server's name for what it stored, as shown */
@@ -113,5 +117,8 @@ void diagsvc_set_prog(const char *prog);
 void diagsvc_set_waits(const uint32_t *ms);
 void diagsvc_set_clock(time_t (*now)(void));
 void diagsvc_set_clock_wait(uint32_t ms);
+/* tests: the command NTP is asked with (NULL never asked), and how often
+ * at most (0 DIAGSVC_NTP_EVERY_MS) */
+void diagsvc_set_ntp(const char *cmd, uint32_t every_ms);
 
 #endif
