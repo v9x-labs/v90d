@@ -67,7 +67,8 @@ daemon's decision.
 | modem | `modulations` | comma list out of `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21` | all six |
 | modem | `max_downstream` | bit/s, 300..56000 | `56000` |
 | modem | `max_upstream` | bit/s, 300..48000; above 33600 is reached only with V.92 (`v92 = on`) | `33600` |
-| modem | `tx_level` | dBm0, -30..-6 | `-12` |
+| modem | `tx_level` | dBm0, -30..-6; the V.90 and V.92 downstream has `v90_level` instead | `-12` |
+| modem | `v90_level` | dBm0, -16..-6: the most power a V.90 or V.92 caller may choose for what we send it (V.90's INFO0d, bits 33 to 37). More power lets the caller space the levels wider, for a higher rate; too much overloads its receiver or the line circuit | `-12` |
 | modem | `v42` | `on`, `off` | `on` |
 | modem | `v42bis` | `on`, `off` (on needs `v42 = on`) | `on` |
 | modem | `v92` | `on`, `off`: offer V.92 PCM upstream to callers whose modem asks for it (has an effect only with `v90` in `modulations` and `v42 = on`; the upstream goes above 33333 bit/s only with `max_upstream` raised, up to 48000; a caller that does not ask gets V.90) | `on` |

@@ -1250,6 +1250,16 @@ static void test_port2(void)
     CHECK(strcmp(err, "[modem2] tx_level: -5 is out of range -30..-6") == 0);
     CHECK_EQ_I(apply(&c, "tx_level=-31", &out), SETTINGS_INVALID);
     CHECK_EQ_I(apply(&c, "tx_level=loud", &out), SETTINGS_INVALID);
+    /* V.90's and V.92's highest downstream power per port: -16 to -6 dBm0 */
+    CHECK_EQ_I(apply(&c, "port=2&v90_level=-9", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.port2.v90_level, -9); CHECK_EQ_I(out.v90_level, -12); CHECK_EQ_I(out.port2.tx_level, -12);
+    CHECK(settings_render_page(&out, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"v90_level\" size=\"6\" maxlength=\"5\" value=\"-9\">"));
+    CHECK_EQ_I(apply(&c, "v90_level=-16", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.v90_level, -16); CHECK_EQ_I(out.port2.v90_level, -12);
+    CHECK_EQ_I(apply(&c, "port=2&v90_level=-5", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[modem2] v90_level: -5 is out of range -16..-6") == 0);
+    CHECK_EQ_I(apply(&c, "v90_level=-17", &out), SETTINGS_INVALID);
 
     /* a post with port=2 changes port 2 and nothing of port 1 */
     CHECK_EQ_I(apply(&c, "port=2&number=777&rings=4&tones=us", &out), SETTINGS_OK);
@@ -1717,7 +1727,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, and tx_level */     /* service, v92, x2, k56, compression, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, compression, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1739,7 +1749,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4);     /* the three users; + the Modem page's seven, and tx_level */     /* + x2, k56, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6 */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 

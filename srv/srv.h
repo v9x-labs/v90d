@@ -162,7 +162,7 @@ void    srv_set_echo_delay(srv_t *s, int samples);
  * rx_linear: the line hands over linear samples (srv_tick_lin), so the V.92
  * upstream design need not allow for a G.711 quantiser. max_tx_code: the
  * maximum downstream power INFO0d announces, -0.5 dBm0 less 0.5 dB per step,
- * 1..31; 0 = the default 23 (-12 dBm0). */
+ * 1..31; 0 = the configuration's v90_level. */
 void    srv_set_rx_linear(srv_t *s, int on);
 void    srv_set_max_tx_code(srv_t *s, int code);
 /* The start-up recorder (diagcap.h) the port's calls use while its

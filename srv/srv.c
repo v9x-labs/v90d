@@ -1067,7 +1067,9 @@ static void call_modem_options(srv_t *s, dce_cfg_t *d, int bbs, int acts, int we
     }
     d->alaw = c->law == CFG_LAW_ALAW;
     d->echo_delay = s->echo_delay;
-    d->rx_linear = s->rx_linear; d->max_tx_code = s->max_tx_code;
+    d->rx_linear = s->rx_linear;
+    /* -0.5 dBm0 less 0.5 dB per step */
+    d->max_tx_code = s->max_tx_code ? s->max_tx_code : -1 - 2 * c->v90_level;
     d->max_down = c->max_down; d->max_up = c->max_up;
     if (s->originate) {
         /* what the calling side can do so far */

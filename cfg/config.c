@@ -82,6 +82,7 @@ const cfg_key_t cfg_keys[] = {
     INT(S_MODEM, "max_downstream", max_down, 300, 56000),
     INT(S_MODEM, "max_upstream", max_up, 300, 48000),
     INT(S_MODEM, "tx_level", tx_level, -30, -6),
+    INT(S_MODEM, "v90_level", v90_level, -16, -6),
     ONOFF(S_MODEM, "v42", v42), ONOFF(S_MODEM, "v42bis", v42bis), ONOFF(S_MODEM, "v92", v92),
     ONOFF(S_MODEM, "x2", x2), ONOFF(S_MODEM, "k56", k56), ONOFF(S_MODEM, "bell103", bell103),
     ONOFF(S_MODEM, "bell212a", bell212a), ONOFF(S_MODEM, "v23", v23), ONOFF(S_MODEM, "mnp", mnp),
@@ -162,7 +163,7 @@ static void port_take(cfg_port_t *p, const cfg_t *c)
     p->ppp_peer = c->ppp_peer;
     p->exact_mode = c->exact_mode;
     p->modulations = c->modulations; p->max_down = c->max_down; p->max_up = c->max_up;
-    p->tx_level = c->tx_level; p->v42 = c->v42; p->v42bis = c->v42bis; p->v92 = c->v92; p->x2 = c->x2; p->k56 = c->k56;
+    p->tx_level = c->tx_level; p->v90_level = c->v90_level; p->v42 = c->v42; p->v42bis = c->v42bis; p->v92 = c->v92; p->x2 = c->x2; p->k56 = c->k56;
     p->bell103 = c->bell103; p->bell212a = c->bell212a; p->v23 = c->v23; p->mnp = c->mnp; p->hst = c->hst; p->v8 = c->v8; p->opts = c->opts;
     p->rings = c->rings; p->law = c->law;
     memcpy(p->line_number, c->line_number, sizeof p->line_number);
@@ -177,7 +178,7 @@ static void port_give(const cfg_port_t *p, cfg_t *c)
     c->ppp_peer = p->ppp_peer;
     c->exact_mode = p->exact_mode;
     c->modulations = p->modulations; c->max_down = p->max_down; c->max_up = p->max_up;
-    c->tx_level = p->tx_level; c->v42 = p->v42; c->v42bis = p->v42bis; c->v92 = p->v92; c->x2 = p->x2; c->k56 = p->k56;
+    c->tx_level = p->tx_level; c->v90_level = p->v90_level; c->v42 = p->v42; c->v42bis = p->v42bis; c->v92 = p->v92; c->x2 = p->x2; c->k56 = p->k56;
     c->bell103 = p->bell103; c->bell212a = p->bell212a; c->v23 = p->v23; c->mnp = p->mnp; c->hst = p->hst; c->v8 = p->v8; c->opts = p->opts;
     c->rings = p->rings; c->law = p->law;
     memcpy(c->line_number, p->line_number, sizeof c->line_number);
@@ -229,6 +230,7 @@ void cfg_default(cfg_t *c)
     c->max_down      = 56000;
     c->max_up        = 33600;
     c->tx_level      = -12;
+    c->v90_level     = -12;
     c->v42           = 1;
     c->v42bis        = 1;
     c->v92           = 1;

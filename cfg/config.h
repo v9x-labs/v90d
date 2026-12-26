@@ -60,7 +60,10 @@
  *   max_downstream = 56000    bit/s, 300..56000
  *   max_upstream = 33600      bit/s, 300..48000; more than 33600 is only
  *                             reached with V.92 (v92 = on)
- *   tx_level = -12            transmit level in dBm0, -30..-6
+ *   tx_level = -12            transmit level in dBm0, -30..-6; V.90 and
+ *                             V.92 downstream has v90_level instead
+ *   v90_level = -12           the most power in dBm0, -16..-6, that a V.90
+ *                             or V.92 caller may choose for what we send it
  *   v42 = on                  on | off
  *   v42bis = on               on | off; on needs v42 = on
  *   v92 = on                  on | off: offer V.92 PCM upstream to callers
@@ -476,7 +479,7 @@ typedef struct {
     uint32_t   ppp_peer;
     int        exact_mode;      /* CFG_EXACT_* on incoming calls */
     unsigned   modulations;
-    int        max_down, max_up, tx_level, v42, v42bis, v92, x2, k56, rings, law;
+    int        max_down, max_up, tx_level, v90_level, v42, v42bis, v92, x2, k56, rings, law;
     int        bell103, bell212a, v23, mnp, hst, v8;
     unsigned   opts;
     char       line_number[CFG_NUMBER_MAX + 1];
@@ -520,6 +523,7 @@ typedef struct {
     int        max_down;        /* bit/s */
     int        max_up;          /* bit/s */
     int        tx_level;        /* dBm0 */
+    int        v90_level;       /* dBm0: the V.90 / V.92 downstream's highest power */
     int        v42;
     int        v42bis;
     int        v92;             /* 1 = offer V.92 PCM upstream to V.92 callers (needs v90 in modulations to matter) */
