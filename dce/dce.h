@@ -257,6 +257,18 @@ typedef struct {
                                   now (or the end), the rates after 0, cause the restart
                                   begun last */
 } dce_stop_t;
+/* The changes of speed of a call without a retrain (rate renegotiations),
+ * counted as they complete, by who began them: ours, or the far end's. Each
+ * counts once, by the sum of the two rates before and after it: higher is
+ * up, lower is down, equal is the same speed. One that turned into a retrain
+ * is not counted, nor is one the call ended in; of ours, both are in
+ * unfinished, unless it was the renegotiation that clears the call down. */
+enum { DCE_SHIFT_UP = 0, DCE_SHIFT_DOWN, DCE_SHIFT_SAME, DCE_SHIFT_KINDS };
+typedef struct {
+    unsigned ours[DCE_SHIFT_KINDS], far_[DCE_SHIFT_KINDS];
+    unsigned unfinished;       /* ours only */
+    unsigned retrain_ours, retrain_far;    /* retrains begun */
+} dce_shifts_t;
 #define DCE_STOP_LOG 4         /* the finished stops dce_stop_log keeps: the newest */
 
 /* The call object. Contents are private; it is defined here so the caller
@@ -317,6 +329,9 @@ typedef struct dce {
     dce_stop_t  stop;          /* the one under way, or the last */
     dce_stop_t  stop_log[DCE_STOP_LOG];    /* the finished ones, the newest at
                                               stop_log[(stops - 1) % DCE_STOP_LOG] */
+    dce_shifts_t shifts;       /* those completed; dce_get_shifts adds the rest */
+    unsigned    seen_ours, seen_far, seen_retrain;  /* v90m_restarts already counted */
+    uint32_t    moving_ms;     /* call_ms when data last began to move */
     int         retraining;    /* v90m_state.retraining at the last sample */
     unsigned    retrains;      /* the most v90m_stats.retrains read this call */
     ppp_end_t   ppp_end;
@@ -353,6 +368,11 @@ unsigned dce_last_stop(const dce_t *d, dce_stop_t *k);
  * most max in k[]; returns how many, and *total how many there were in
  * all (the finished ones and that open one). */
 unsigned dce_stop_log(const dce_t *d, dce_stop_t *k, unsigned max, unsigned *total);
+
+/* the call's speed shifts and retrains so far, or as it ended */
+void dce_get_shifts(const dce_t *d, dce_shifts_t *k);
+/* how long data has moved without a stop, ms; 0 while it does not */
+uint32_t dce_moving_ms(const dce_t *d);
 
 /* The modem's decisions about the line (libv90modem's link supervisor: a
  * renegotiation, a retrain, a slip mended, a rate up or down, giving up,

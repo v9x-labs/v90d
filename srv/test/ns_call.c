@@ -527,6 +527,20 @@ int main(int argc, char **argv)
     CHECK(http("GET /settings HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     CHECK(strstr(resp, "<select name=\"compression\">") != NULL);
 
+    /* the page's live values, with the levels of the received signal, and on
+     * request of the sent one; the log has the call's line at connect */
+    run_ms(3000);                                       /* the values at connect need seconds of data */
+    CHECK(http("GET /live.json?port=1 HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, "\"v\":{\"down\":\"") != NULL && strstr(resp, "\"resp\":[") != NULL);
+    CHECK(strstr(resp, "\"rx\":\"") != NULL && strstr(resp, "\"tx\":") == NULL);
+    CHECK(http("GET /live.json?port=1&tx=1 HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, "\"rx\":\"") != NULL && strstr(resp, "\"tx\":\"") != NULL && strstr(resp, "\"snr\":[") != NULL);
+    CHECK(http("GET /live.json?port=2 HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0 && strstr(resp, " 404 ") != NULL);
+    CHECK(http("GET /live.txt?port=1 HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0 && strstr(resp, "\n\nLink at connect\n  Speed: ") != NULL);
+    CHECK(http("GET /log HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, "connected: V.90 ") != NULL && strstr(resp, " dBm0, SNR ") != NULL);
+    run_ms(4000);                                       /* the last seconds of a call are not in its figures */
+
     /* 3. the settings form during the call: accepted, written once the line is free */
     body = "number=42&busy_chance=0&service=archive&compression=off";
     snprintf(post, sizeof post, "POST /settings HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
@@ -545,6 +559,8 @@ int main(int argc, char **argv)
     }
     hang_up();
     run_ms(500);
+    CHECK(http("GET /log HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, "line: level -") != NULL && strstr(resp, "(min/avg/max), shifts 0 requested 0 granted, retrains 0/0") != NULL);
     if (fw_nv) {
         /* 3b. with the lines free: checked, answered, written by the flash
          * tool, and the boot script is asked to restart */

@@ -4,6 +4,8 @@
 #include "test.h"
 #include "page.h"
 #include "status.h"
+#include "report.h"
+#include "rating.h"
 
 #define IP(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
@@ -325,19 +327,18 @@ static void test_values(void)
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<i class=led></i>Connected"));
     /* the line's box: its state in the title bar, then the call on it */
-    CHECK(has(html, "<th>State</th><td><i class=led></i>Connected"));
-    CHECK(has(html, "Downstream</th><td>52000 bit/s"));
+    CHECK(has(html, "<th>State</th><td>Connected<span class=dw hidden id=r-line "));
+    CHECK(has(html, "Downstream</th><td><span id=v-down>52000 bit/s</span><span class=dw "));
     CHECK(has(html, "<th>Error control</th><td>LAPM"));
     CHECK(has(html, "V.42bis (2048 codewords, max string 32 bytes)"));
     CHECK(has(html, "Peer name</th><td>alice"));
     CHECK(has(html, "Peer address</th><td>10.64.64.2"));
     CHECK(has(html, "<tr><th>Up time</th><td>2 days, 03:04:05</td></tr>"));
     CHECK(has(html, "<td>V.90</td>"));
-    CHECK(has(html, "<td>52000 bit/s</td>"));
-    CHECK(has(html, "<td>31200 bit/s</td>"));
-    CHECK(has(html, "<td>12 ms</td>"));
-    CHECK(has(html, "<td>-14.5 dBm0</td>"));
-    CHECK(has(html, "<td>38.2 dB</td>"));
+    CHECK(has(html, "<span id=v-up>31200 bit/s</span>"));
+    CHECK(has(html, "<span id=v-rtd>12 ms</span>"));
+    CHECK(has(html, "<span id=v-level>-14.5 dBm0</span>") && has(html, "<span class=mm id=m-level></span>"));
+    CHECK(has(html, "<span id=v-snr>38.2 dB</span>") && has(html, "<span class=mm id=m-snr></span>"));
     CHECK(has(html, "<td>LAPM</td>"));
     CHECK(has(html, "<td>alice</td>"));
     CHECK(has(html, "<td>10.64.64.2</td>"));
@@ -411,7 +412,7 @@ static void test_enums(void)
     status_init(&s); s.line = ST_LINE_CONNECTED; s.modulation = ST_MOD_V92; s.down_bps = 52000; s.up_bps = 44000;
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "<tr><th>Modulation</th><td>V.92</td></tr>"));
-    CHECK(has(html, "Upstream</th><td>44000 bit/s"));
+    CHECK(has(html, "Upstream</th><td><span id=v-up>44000 bit/s</span>"));
     s.modulation = (st_mod_t)ST_MOD_COUNT;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(has(json, "\"modulation\":\"unknown\""));
@@ -808,7 +809,7 @@ static void test_ports(void)
     CHECK(has(html, ">Line 1</a></td><td><i class=led></i>On hook"));
     CHECK(has(html, "<a href=/#statusDetails>Line 1</a><a class=sel>Line 2</a>"));
     CHECK(has(html, "<tr><th>Modulation</th><td>V.34</td></tr>"));
-    CHECK(has(html, "Downstream</th><td>28800 bit/s"));
+    CHECK(has(html, "Downstream</th><td><span id=v-down>28800 bit/s</span>"));
     CHECK(has(html, "<tr><th>Peer name</th><td>bob</td></tr>"));
 
     /* the largest page still fits */
@@ -919,6 +920,7 @@ static void test_history(void)
 }
 
 /* a call whose log is as full as it can be */
+static void worst_report(st_report_t *r);
 static void full_log(st_call_t *c)
 {
     unsigned i;
@@ -946,6 +948,216 @@ static void full_log(st_call_t *c)
         k->tx_before = k->rx_before = k->tx_after = k->rx_after = 65535;
         k->mod_before = k->mod_after = ST_MOD_V32TERBO;
     }
+    worst_report(&c->report);
+}
+
+/* a report as a V.34 call gives it */
+static void fill_report(st_report_t *r)
+{
+    static const int16_t lvl[ST_TONES] = { -145, -145, -145, -145, -145, ST_NO_FIGURE, -145, ST_NO_FIGURE, -145, -145, -145,
+        ST_NO_FIGURE, -145, -145, -145, ST_NO_FIGURE, -145, -145, -147, -151, -155, -162, -175, -205, -258 };
+    st_snap_t *p = &r->first;
+    int i;
+    memset(r, 0, sizeof *r);
+    r->valid = r->complete = r->steady = 1; r->tx_level = -9;
+    p->down_bps = 28800; p->up_bps = 33600; p->down_sym = p->up_sym = 3429;
+    p->down.carrier_x10 = p->up.carrier_x10 = 19592;
+    p->down.trellis = 16; p->down.nonlinear = 1; p->down.shaping = 0; p->down.precoding = p->down.preemph = ST_NO_FIGURE;
+    p->up.trellis = p->up.nonlinear = p->up.shaping = p->up.precoding = p->up.preemph = ST_NO_FIGURE;
+    p->pwr_red = ST_NO_FIGURE;
+    p->level_x10 = -103; p->snr_x10 = 397; p->rtd_ms = 33; p->near_x10 = 140; p->far_x10 = 533;
+    p->clock_x10 = -1040; p->carrier_off_x100 = -112;
+    for (i = 0; i < ST_TONES; i++) { p->tone_x10[i] = lvl[i]; r->tone_snr_x10[i] = lvl[i] == ST_NO_FIGURE ? ST_NO_FIGURE : 400; }
+    r->last = r->first;
+    r->level.min = -104; r->level.max = -102; r->level.sum = -1030; r->level.n = 10;
+    r->snr.min = 397; r->snr.max = 421; r->snr.sum = 4136; r->snr.n = 10;
+    r->down_min = 26400; r->down_max = 31200; r->up_min = r->up_max = 33600;
+    r->shift_far[ST_SHIFT_SAME] = 1;
+    r->protocol = ST_V42_LAPM; r->block_tx = r->block_rx = 128; r->window_tx = r->window_rx = 15;
+    r->blocks_tx = 132; r->blocks_rx = 268; r->blocks_dropped = 3; r->rej_tx = 1;
+    r->compressed = 1; r->comp_in = 26884; r->comp_out = 11646; r->decomp_in = 27524; r->decomp_out = 26772;
+}
+
+/* every member at the figure that takes the most characters */
+static void worst_report(st_report_t *r)
+{
+    int i;
+    fill_report(r);
+    memset(&r->shift_ours, 0xff, sizeof r->shift_ours); memset(&r->shift_far, 0xff, sizeof r->shift_far);
+    r->shift_unfinished = r->retrain_ours = r->retrain_far = 0xffffffffu;
+    r->blocks_tx = r->blocks_again = r->blocks_rx = r->blocks_dropped = r->rej_tx = r->rej_rx = r->timeouts = 0xffffffffu;
+    r->comp_in = r->comp_out = r->decomp_in = r->decomp_out = 0xffffffffu;
+    r->down_min = r->down_max = r->up_min = r->up_max = 4294967295u;
+    r->block_tx = r->window_tx = 65535; r->block_rx = r->window_rx = 65534;
+    r->first.down.precoding = r->first.down.preemph = -32767; r->first.pwr_red = 32767;
+    r->first.up = r->first.down;
+    r->first.clock_x10 = -2147483647; r->first.carrier_off_x100 = -32767;
+    r->first.level_x10 = r->first.snr_x10 = r->first.near_x10 = r->first.far_x10 = -32767;
+    for (i = 0; i < ST_TONES; i++) r->first.tone_x10[i] = (int16_t)(i ? -20000 - i : 0);
+    r->last = r->first; r->last.rtd_ms = -32767; r->last.down_sym = -32767; r->last.down.nonlinear = 0;
+    r->last.tone_x10[3] = -30000;
+    r->id_len = ST_REMOTE_ID_MAX + 1;
+    memset(r->id, 0x80, sizeof r->id);
+    memcpy(r->id, "HTS:", 4);
+}
+
+static void test_report(void)
+{
+    static status_t s;
+    const status_t *one[STATUS_PORTS] = { &s, NULL, NULL };
+    st_call_t c;
+    int n;
+
+    fill(&s); fill_report(&s.report);
+    memset(&c, 0, sizeof c);
+    c.tel_result = ST_TEL_ANSWERED; c.neg.valid = 1; c.report = s.report;
+    status_add_call(&s, &c);
+    CHECK(status_render_call_log(one, 1, 1, 0, html, sizeof html) > 0);
+    CHECK(has(html, "\n\nLink at connect\n"
+        "  Speed: 28800/33600 bit/s\n"
+        "  Symbol rate 3429/3429, carrier 1959/1959 Hz\n"
+        "  Sent signal: trellis 16 states, nonlinear on, shaping minimum\n"
+        "  Level: received -10.3 dBm0, sent -9 dBm0 (setting)\n"
+        "  SNR 39.7 dB, round trip 33 ms\n"
+        "  Error control: LAPM, 128-byte blocks, window 15\n"
+        "  Echo loss: near 14.0 dB, far 53.3 dB\n"
+        "  Response (dB): 150-2850 Hz flat, 3000 -0.6, 3150 -1.0, 3300 -1.7,\n"
+        "    3450 -3.0, 3600 -6.0, 3750 -11.3\n"));
+    CHECK(has(html, "\n\nLink at the end\n"
+        "  Speed: 28800/33600, lowest 26400/33600, highest 31200/33600 bit/s\n"
+        "  Level: min -10.4, average -10.3, max -10.2 dBm0\n"
+        "  SNR: min 39.7, average 41.4, max 42.1 dB\n"
+        "  Timing offset -104.0 ppm, carrier offset -1.1 Hz\n"
+        "  Retrains: 0 requested, 0 granted\n"
+        "  Speed shifts: 0 requested; 1 granted (0 up, 0 down, 1 same speed)\n"
+        "  Blocks: 132 sent, 0 again; 268 received, 3 dropped\n"
+        "  Block errors: REJ 1 sent, 0 received; 0 timeouts\n"
+        "  Compression: sent 26884 -> 11646, received 27524 -> 26772 bytes\n"));
+    CHECK(strstr(html, "Retrains: ") < strstr(html, "Link at connect") && strstr(html, "Link at the end") < strstr(html, "Timeline"));
+    CHECK(!has(html, "Remote ID") && !has(html, "good"));
+    CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"near_echo_loss_db\":14.0,\"far_echo_loss_db\":53.3,") && has(json, "\"shifts_granted\":{\"up\":0,\"down\":0,\"same\":1}"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"level_dbm0\":{\"min\":-10.4,\"average\":-10.3,\"max\":-10.2,\"seconds\":10}") && !has(json, "remote_id"));
+
+    /* the page: now, least and greatest; the live reply says the same */
+    s.rx_level_x10 = -103; s.snr_x10 = 390;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<span id=v-snr>39.0 dB</span>") && has(html, "<span class=mm id=m-snr>min 39.0, max 42.1</span>"));
+    CHECK(has(html, "<tr hidden><th>Remote ID</th>") && has(html, "data-call=2 data-live=1") && has(html, "<section id=spectrum hidden>"));
+    s.live.have_rx = s.live.have_tx = 1; memset(s.live.rx, 0xa1, ST_BANDS); memset(s.live.tx, 0x0b, ST_BANDS);
+    CHECK(status_render_live(&s, 0, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "{\"call\":2,\"line\":3,\"v\":{\"down\":\"28800 bit/s") || has(json, "{\"call\":2,\"line\":3,\"v\":{\"down\":\"52000 bit/s"));
+    CHECK(has(json, "\"m\":{\"level\":\"min -10.4, max -10.2\",\"snr\":\"min 39.0, max 42.1\"}"));
+    CHECK(has(json, "\"resp\":[0,0,0,0,0,null,") && has(json, "\"rx\":\"a1a1") && !has(json, "\"tx\"") && !has(json, "\"snr\":["));
+    CHECK(status_render_live(&s, 1, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"tx\":\"0b0b") && has(json, "\"snr\":[400,"));
+    CHECK(status_render_connect(&s, 2, html, sizeof html) > 0);
+    CHECK(!strncmp(html, "Port 2, call 2, in progress\n\nLink at connect\n", 45) && !has(html, "Link at the end"));
+    s.report.complete = 0;
+    CHECK_EQ_I(status_render_connect(&s, 2, html, sizeof html), STATUS_NO_CALL);
+
+    /* the ratings: in status.json, the live reply and the page's dots, not in the log */
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json) && has(json, "\"rating\":{}"));
+    s.modulation = ST_MOD_V34;
+    s.rating[RT_LINE] = s.rating[RT_SNR] = RATE_FAIR; s.rating[RT_LEVEL] = RATE_GOOD; s.rating[RT_ECHO] = RATE_POOR;
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"rating\":{\"line\":\"fair\",\"level\":\"good\",\"snr\":\"fair\",\"echo\":\"poor\",\"limit\":\"snr\"}"));
+    CHECK(status_render_live(&s, 0, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"r\":{\"line\":\"fair\",") && has(json, "\"l\":\"34 dB and up|25 to 34 dB|under 25 dB\""));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "Connected<span class=dw hidden id=r-line data-l=\"Line\" data-t=\"Follows "));
+    CHECK(has(html, "</span><span class=dw hidden id=r-snr data-l=\"Receive SNR\" data-t=\"How far ") && has(html, "|34 dB and up|"));
+    CHECK(has(html, "<span id=v-resp>3000 Hz -0.6 dB, 3300 Hz -1.7 dB</span><span class=dw hidden id=r-resp"));
+    c.report = s.report; status_add_call(&s, &c);
+    CHECK(status_render_call_log(one, 1, 1, 0, html, sizeof html) > 0 && !has(html, "good") && !has(html, "fair") && !has(html, "poor"));
+    CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0 && !has(json, "rating") && !has(json, "\"good\""));
+    s.line = ST_LINE_IDLE; memset(s.rating, 0, sizeof s.rating); s.report.valid = 0;
+    CHECK(status_render_html(&s, html, sizeof html) > 0 && !has(html, "class=dw"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && has(json, "\"rating\":null"));
+    s.line = ST_LINE_CONNECTED; s.report.valid = 1;
+
+    /* a call with nothing but its rates has no line for the rest */
+    fill_report(&s.report);
+    s.report.first.level_x10 = s.report.first.snr_x10 = s.report.first.rtd_ms = ST_NO_FIGURE;
+    s.report.first.near_x10 = s.report.first.far_x10 = s.report.first.down.trellis = ST_NO_FIGURE;
+    s.report.first.down_sym = s.report.first.up_sym = 0; s.report.protocol = ST_V42_OFF;
+    for (n = 0; n < ST_TONES; n++) s.report.first.tone_x10[n] = ST_NO_FIGURE;
+    CHECK(status_render_connect(&s, 1, html, sizeof html) > 0);
+    CHECK(has(html, "\n\nLink at connect\n  Speed: 28800/33600 bit/s\n  Level: sent -9 dBm0 (setting)\n  Error control: none\n"));
+    /* V.90 and V.92 choose their power within the setting */
+    s.report.tx_most = 1;
+    CHECK(status_render_connect(&s, 1, html, sizeof html) > 0);
+    CHECK(has(html, "\n  Level: sent up to -9 dBm0\n"));
+    CHECK(status_render_live(&s, 0, json, sizeof json) > 0 && has(json, "\"up to -9 dBm0\""));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && has(json, "\"sent_level_max_dbm0\":-9") && !has(json, "\"sent_level_dbm0\""));
+
+    /* an ID that would be markup, and one that is not text */
+    fill(&s); fill_report(&s.report);
+    strcpy((char *)s.report.id, "<b>\"&\\"); s.report.id_len = 7; s.report.id[6] = 0x07;
+    s.report.first.near_x10 = 140;
+    c.report = s.report; status_add_call(&s, &c);
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<span id=v-id>&lt;b&gt;&quot;&amp;\\&lt;0x07&gt;</span>") && !has(html, "<b>\""));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"remote_id\":\"\\u003cb\\u003e\\\"\\u0026\\\\\\u003c0x07\\u003e\""));
+    CHECK(status_render_live(&s, 0, json, sizeof json) > 0 && json_ok(json) && !has(json, "<b>"));
+    CHECK(status_render_call_log(one, 1, 1, 0, html, sizeof html) > 0);
+    CHECK(has(html, "\n  Remote ID: <b>\"&\\<0x07>\n"));
+    CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0 && json_ok(json) && !has(json, "<b>"));
+
+    /* who made the modem: every listed ID, and none for anything else */
+    {
+        static const char *const known[][2] = {
+            { "HST", "U.S. Robotics" }, { "USR", "U.S. Robotics" }, { "USR:ID_SDL", "U.S. Robotics" },
+            { "USR:ID_SDL (ver. 400 / 0000)", "U.S. Robotics" }, { "ZyXEL", "ZyXEL U-1496" }, { "Ztest", "ZyXEL U-1496" },
+            { "Flash", "ZyXEL V.34" }, { "IDC", "IDC 2814 or later" }, { "CODEX", "Motorola Codex" }, { "GVC", "GVC" },
+            { "SOFTART", "TaiNet or GVC" }, { "TELiNDUS", "Telindus Aster 4" }, { "DIGICOM", "Digicom or UMC" },
+            { "OMR", "Omron V.32bis" }, { "CIS", "Aiwa V.34" }, { "ANALYTIC-TS", "AnCom ST" }, { "HTS", "HT-Systems" },
+            { "HTS:A2CnIn4D01:7E43", "HT-Systems" } };
+        static const char *const other[] = { "HS", "HSTX", "HST ", "hst", "USR2", "USR:", "USR:ID", "USR:ID_SDLX", "Flash2", "Flash ",
+            "FLASH", "GVC 28800", "HTSX", "HTS-1", "ZyXEL:1", "00", "IDC2814", "x", "(ZyXEL)" };
+        char want[96];
+        size_t i;
+        for (i = 0; i < sizeof known / sizeof known[0]; i++) {
+            fill(&s); fill_report(&s.report);
+            s.report.id_len = (int)strlen(known[i][0]); memcpy(s.report.id, known[i][0], strlen(known[i][0]));
+            CHECK(report_id_name(&s.report) && !strcmp(report_id_name(&s.report), known[i][1]));
+            CHECK(status_render_connect(&s, 1, html, sizeof html) > 0);
+            snprintf(want, sizeof want, "\n  Remote ID: %s (%s)\n", known[i][0], known[i][1]); CHECK(has(html, want));
+            CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+            snprintf(want, sizeof want, "\"remote_id\":\"%s\",\"remote_id_name\":\"%s\"", known[i][0], known[i][1]); CHECK(has(json, want));
+        }
+        for (i = 0; i < sizeof other / sizeof other[0]; i++) {
+            s.report.id_len = (int)strlen(other[i]); memcpy(s.report.id, other[i], strlen(other[i]));
+            CHECK(!report_id_name(&s.report));
+            CHECK(status_render_connect(&s, 1, html, sizeof html) > 0);
+            snprintf(want, sizeof want, "\n  Remote ID: %s\n", other[i]); CHECK(has(html, want));
+            CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json) && !has(json, "remote_id_name"));
+        }
+        /* a known beginning, then octets that are not text or are markup */
+        memcpy(s.report.id, "HST\0", 4); s.report.id_len = 4; CHECK(!report_id_name(&s.report));
+        memcpy(s.report.id, "\x80\xff\n", 3); s.report.id_len = 3; CHECK(!report_id_name(&s.report));
+        memcpy(s.report.id, "HTS:<i>\n", 8); s.report.id_len = 8;
+        CHECK(status_render_html(&s, html, sizeof html) > 0 && !has(html, "<i>\n") && !has(html, "HTS:<i>"));
+        CHECK(has(html, "<span id=v-id>HTS:&lt;i&gt;&lt;0x0a&gt; (HT-Systems)</span>"));
+        CHECK(status_render_live(&s, 0, json, sizeof json) > 0 && json_ok(json) && !has(json, "<i>"));
+    }
+
+    /* the longest report still fits every renderer */
+    worst(&s); s.line = ST_LINE_CONNECTED; worst_report(&s.report); memset(s.rating, RATE_GOOD, sizeof s.rating);
+    memset(&s.live, 0xff, sizeof s.live);
+    memset(s.peer_name, '\x80', sizeof s.peer_name);
+    for (n = 0; n < STATUS_MAX_CALLS; n++) memset(s.calls[n].dialed, '<', sizeof s.calls[n].dialed);
+    n = status_render_html(&s, html, sizeof html);
+    CHECK(n > 0 && strlen(html) == (size_t)n);
+    printf("  longest report: page %d of %d octets", n, STATUS_HTML_MAX);
+    n = status_render_json(&s, json, sizeof json);
+    CHECK(n > 0 && json_ok(json));
+    printf(", status.json %d of %d", n, STATUS_JSON_MAX);
+    n = status_render_live(&s, 1, json, STATUS_LIVE_MAX);
+    CHECK(n > 0 && json_ok(json));
+    printf(", live.json %d of %d\n", n, STATUS_LIVE_MAX);
 }
 
 static void test_call_log(void)
@@ -1420,7 +1632,10 @@ static void test_call_log(void)
         CHECK(status_render_json(&pl, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, ",\"step_ms\":null,\"retraining\":true,\"retrains\":2,\"v42\":"));
         CHECK(status_render_html(&pl, html, sizeof html) > 0);
-        CHECK(has(html, "<tr><th>Retraining</th><td>yes: data stopped</td></tr>\n<tr><th>Retrains</th><td>2</td></tr>"));
+        CHECK(has(html, "<tr><th>Retraining</th><td>yes: data stopped</td></tr>\n"));
+        pl.report.valid = 1; pl.report.retrain_ours = 2; pl.report.retrain_far = 1;
+        CHECK(status_render_html(&pl, html, sizeof html) > 0);
+        CHECK(has(html, "<tr><th>Retrains</th><td><span id=v-retr>2 requested, 1 granted</span>"));
         {
             const status_t *two[2] = { &pl, &pl };
             CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
@@ -1666,6 +1881,7 @@ int main(void)
     test_hang_up();
     test_startup_rec();
     test_terbo_name();
+    test_report();
     test_call_log();
     test_ports();
     test_history();

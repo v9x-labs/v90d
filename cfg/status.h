@@ -25,7 +25,7 @@
 #define STATUS_HISTORY    20     /* calls on the page of both ports together */
 #define STATUS_DIALED_MAX 20
 #define STATUS_HTML_MAX   16384
-#define STATUS_JSON_MAX   10240
+#define STATUS_JSON_MAX   16384
 
 typedef enum {
     ST_LINE_IDLE = 0, ST_LINE_RINGING, ST_LINE_TRAINING, ST_LINE_CONNECTED,
@@ -253,6 +253,77 @@ typedef struct {
 } st_neg_t;
 #define ST_NO_FIGURE    (-32768)    /* a figure not measured (libv90modem's V90M_NA) */
 
+/* ---- the line report of a call (report.h writes it) -------------------------
+ * down is towards the caller (what we send), up what we receive. A figure the
+ * call does not have is ST_NO_FIGURE. */
+
+/* the V.34 coding of one direction */
+typedef struct {
+    int32_t carrier_x10;        /* 0.1 Hz */
+    int16_t trellis;            /* states of the trellis code */
+    int16_t nonlinear;          /* 1 on */
+    int16_t shaping;            /* 1 expanded, 0 minimum */
+    int16_t precoding;          /* 1 on */
+    int16_t preemph;            /* filter index, 0 to 10 */
+} st_coding_t;
+#define ST_TONES 25             /* the line probing's: tone k at 150 (k + 1) Hz */
+/* the link at one moment */
+typedef struct {
+    uint32_t    down_bps, up_bps;
+    int16_t     down_sym, up_sym;       /* symbols a second, 0 none */
+    st_coding_t down, up;
+    int16_t     pwr_red;        /* the reduction of our power the far end asked, dB */
+    int16_t     level_x10;      /* received, 0.1 dBm0 */
+    int16_t     snr_x10;        /* 0.1 dB */
+    int16_t     rtd_ms;
+    int16_t     near_x10, far_x10;      /* echo loss, 0.1 dB */
+    int16_t     carrier_off_x100;       /* 0.01 Hz */
+    int32_t     clock_x10;      /* the far end's symbol clock against ours, 0.1 ppm */
+    int16_t     tone_x10[ST_TONES];     /* received level of each probing tone, 0.1 dBm0 */
+} st_snap_t;
+/* a value taken once a second */
+typedef struct { int16_t min, max; int32_t sum; uint32_t n; } st_range_t;
+enum { ST_SHIFT_UP = 0, ST_SHIFT_DOWN, ST_SHIFT_SAME, ST_SHIFT_KINDS };
+#define ST_REMOTE_ID_MAX 64     /* octets of it kept */
+/* a signal's levels (libv90modem's v90m_levels_t): 64 bands of 62.5 Hz from
+ * 0 Hz, each 2 (dBm0 + 100) */
+#define ST_BANDS 64
+typedef struct {
+    int         valid;          /* 1: data has moved in this call */
+    int         complete;       /* 1: first is complete */
+    int         steady;         /* 1: the latest second was one of undisturbed data */
+    int         tx_level;       /* the setting that holds for this call, dBm0 */
+    int         tx_most;        /* 1: tx_level is the highest power of a V.90 or V.92 downstream */
+    st_snap_t   first, last;    /* at connect; the latest while data moved */
+    int16_t     tone_snr_x10[ST_TONES];     /* of last's probing, 0.1 dB */
+    st_range_t  level, snr;     /* since connect, the last seconds of a call left out */
+    uint32_t    down_min, down_max, up_min, up_max;     /* bit/s */
+    /* changes of speed without a retrain, by who began them, and those of
+     * ours that did not complete; retrains begun by us and by the far end */
+    uint32_t    shift_ours[ST_SHIFT_KINDS], shift_far[ST_SHIFT_KINDS], shift_unfinished;
+    uint32_t    retrain_ours, retrain_far;
+    /* error control: blocks (I frames), and compression in octets */
+    st_v42_t    protocol;
+    uint16_t    block_tx, block_rx, window_tx, window_rx;
+    uint32_t    blocks_tx, blocks_again, blocks_rx, blocks_dropped;
+    uint32_t    rej_tx, rej_rx, timeouts;
+    int         compressed;
+    uint32_t    comp_in, comp_out, decomp_in, decomp_out;
+    /* the manufacturer ID of the far end's V.42 XID: its whole length, and
+     * the octets as received, not to be trusted */
+    int         id_len;
+    uint8_t     id[ST_REMOTE_ID_MAX];
+    /* the spectrum in data mode, levels as in st_live_t: the received signal's
+     * least, greatest and average and its last, and the last of the sent one;
+     * the last seconds of a call are left out */
+    int         have_bands;
+    uint8_t     rx_lo[ST_BANDS], rx_hi[ST_BANDS], rx_avg[ST_BANDS], rx_last[ST_BANDS], tx_last[ST_BANDS];
+} st_report_t;
+/* the average of a value with n above 0, rounded */
+int status_average(const st_range_t *v);
+/* the levels of the signals now, measured once a second in data mode */
+typedef struct { uint8_t have_rx, have_tx, rx[ST_BANDS], tx[ST_BANDS]; } st_live_t;
+
 typedef struct {
     uint32_t number;        /* set by status_add_call: 1, 2, ... since start-up */
     uint32_t start_time;    /* UTC seconds since 1970, 0 = clock not set */
@@ -270,6 +341,7 @@ typedef struct {
                                end's, and down is what came from the far end */
     int      login;         /* how its PPP login went: ST_LOGIN_* */
     st_neg_t neg;
+    st_report_t report;
 } st_call_t;
 
 /* How a call's PPP login went, and who decided ([radius], srv/radius.h):
@@ -307,6 +379,10 @@ typedef struct {
      * page catches few of them), and the retrains begun in this call */
     int       retraining;
     uint32_t  retrains;
+    st_report_t report;         /* of the call in progress; valid 0 without one */
+    st_live_t live;             /* only in data mode */
+#define ST_RATINGS 10
+    uint8_t   rating[ST_RATINGS];   /* the call's values, good, fair or poor (rating.h) */
     /* error control */
     st_link_t link;
     st_v42_t  v42;
@@ -398,6 +474,14 @@ int status_render_json(const status_t *s, char *buf, size_t cap);
 #define STATUS_NO_CALL (-2)
 int status_render_call_log(const status_t *const ports[STATUS_PORTS], int port, uint32_t number, int json,
                            char *buf, size_t cap);
+/* The live reply of a line's page: the values of its Connection table as text,
+ * with the levels of the received signal, the response and, when tx is set,
+ * the sent signal. At most STATUS_LIVE_MAX octets. */
+#define STATUS_LIVE_MAX 4096
+int status_render_live(const status_t *s, int tx, char *buf, size_t cap);
+/* the values at connect of the call in progress as its log will have them;
+ * STATUS_NO_CALL before they are complete */
+int status_render_connect(const status_t *s, int port, char *buf, size_t cap);
 /* The same JSON object of call *c of port `port`, for the start-up
  * recording's diagnostics (srv/diagjson.h): every member but the number
  * the caller dialed, without the line end. Returns the length, or -1 if it

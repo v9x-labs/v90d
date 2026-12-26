@@ -31,6 +31,7 @@
 #include "bbs.h"
 #include "callspec.h"
 #include "diagcap.h"
+#include "linerep.h"
 
 typedef void (*srv_ip_fn)(void *ctx, const uint8_t *pkt, size_t len);
 typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
@@ -100,6 +101,8 @@ typedef struct srv {
     int        ppp_up_once;     /* this call's PPP has had its network up (the login deadline is over) */
     uint32_t   ppp_from_s;      /* call_s when its PPP began (after the terminal menu: later than 0) */
     dce_status_t ds;            /* scratch */
+    linerep_t  linerep;         /* the line report being taken, and the report */
+    st_report_t report;
 #ifdef V90M_HAS_V32_START
     struct { uint32_t sample; v90m_v32_start state; } v32_log[16];
     unsigned v32_count, v32_dropped;
@@ -162,7 +165,7 @@ void    srv_set_echo_delay(srv_t *s, int samples);
  * rx_linear: the line hands over linear samples (srv_tick_lin), so the V.92
  * upstream design need not allow for a G.711 quantiser. max_tx_code: the
  * maximum downstream power INFO0d announces, -0.5 dBm0 less 0.5 dB per step,
- * 1..31; 0 = the default 23 (-12 dBm0). */
+ * 1..31; 0 = the configuration's v90_level. */
 void    srv_set_rx_linear(srv_t *s, int on);
 void    srv_set_max_tx_code(srv_t *s, int code);
 /* The start-up recorder (diagcap.h) the port's calls use while its
@@ -347,6 +350,7 @@ uint32_t srv_login_pending(const srv_t *s);
 /* how the call in progress (or the last one) logged in, ST_LOGIN_*
  * (status.h), from its PPP's counters */
 int     srv_login_how(const srv_t *s);
+
 
 /* The start-up picture (callspec.h) of the newest call in s->status's
  * history: 1 and it in *p, or 0 when that call has none (it was not

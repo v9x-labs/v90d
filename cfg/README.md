@@ -67,7 +67,8 @@ daemon's decision.
 | modem | `modulations` | comma list out of `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21` | all six |
 | modem | `max_downstream` | bit/s, 300..56000 | `56000` |
 | modem | `max_upstream` | bit/s, 300..48000; above 33600 is reached only with V.92 (`v92 = on`) | `33600` |
-| modem | `tx_level` | dBm0, -30..-6 | `-12` |
+| modem | `tx_level` | dBm0, -30..-6; the V.90 and V.92 downstream has `v90_level` instead | `-12` |
+| modem | `v90_level` | dBm0, -16..-6: the most power a V.90 or V.92 caller may choose for what we send it (V.90's INFO0d, bits 33 to 37). More power lets the caller space the levels wider, for a higher rate; too much overloads its receiver or the line circuit | `-12` |
 | modem | `v42` | `on`, `off` | `on` |
 | modem | `v42bis` | `on`, `off` (on needs `v42 = on`) | `on` |
 | modem | `v92` | `on`, `off`: offer V.92 PCM upstream to callers whose modem asks for it (has an effect only with `v90` in `modulations` and `v42 = on`; the upstream goes above 33333 bit/s only with `max_upstream` raised, up to 48000; a caller that does not ask gets V.90) | `on` |
@@ -771,6 +772,162 @@ the same as JSON (404 when the history no longer has the call, or it has no
 log). `M` is the call's `number` in the port's `status.json`, counted from 1
 since start-up, so it begins again after a restart.
 
+### The line report
+
+Between the header and the timeline, the log of a call that moved data has
+the values of its line in two blocks. Pairs of figures are towards the
+caller / from the caller. A value that the modulation or the call does not
+have gets no line.
+
+    Link at connect
+      Speed: 28800/33600 bit/s
+      Symbol rate 3429/3429, carrier 1959/1959 Hz
+      Sent signal: trellis 16 states, nonlinear on, shaping minimum
+      Level: received -10.3 dBm0, sent -9 dBm0 (setting)
+      SNR 39.7 dB, round trip 33 ms
+      Error control: LAPM, 128-byte blocks, window 15
+      Echo loss: near 14.0 dB, far 53.3 dB
+      Response (dB): 150-2850 Hz flat, 3000 -0.6, 3150 -1.0, 3300 -1.7,
+        3450 -3.0, 3600 -6.0, 3750 -11.3
+
+    Link at the end
+      Speed: 28800/33600, lowest 26400/33600, highest 31200/33600 bit/s
+      Level: min -10.4, average -10.3, max -10.2 dBm0
+      SNR: min 39.7, average 41.4, max 42.1 dB
+      Timing offset -3.0 ppm, carrier offset 0.1 Hz
+      Retrains: 0 requested, 0 granted
+      Speed shifts: 0 requested; 1 granted (0 up, 0 down, 1 same speed)
+      Blocks: 132 sent, 0 again; 268 received, 3 dropped
+      Block errors: REJ 1 sent, 0 received; 0 timeouts
+      Compression: sent 26884 -> 11646, received 27524 -> 26772 bytes
+
+- *At connect* is the first second of undisturbed data after error control
+  and PPP have begun, or the last seen when the call ended before that.
+- *Sent* is the port's `tx_level`. In V.90 and V.92 the modem chooses the
+  power itself within `v90_level`, and the line then says "sent up to -9
+  dBm0". The speeds "lowest" and "highest" include those that held for less
+  than a second.
+- *Response* is the received level of the tones that a V.34 or V.90 start-up
+  sends to probe the line, against the strongest of them. Neighbouring tones
+  within 0.5 dB of it are one range, "flat". There are no tones at 900, 1200,
+  1800 and 2400 Hz. It covers the line and the codec from the caller to us.
+- *Remote ID* is the manufacturer ID that the caller's modem put into its
+  V.42 XID frame, if any. It is whatever that modem sent: printable ASCII is
+  shown as it is, any other octet as `<0xNN>`, and at most 64 octets are kept.
+  When the ID is a known one, who made the modem stands behind it in
+  brackets, as in `Remote ID: Flash (ZyXEL V.34)`; any other ID stands alone.
+  The table (`known_id` in `report.c`) comes from one third-party manual, the
+  documentation of the ID_SDL 4.03 Courier firmware, appendix 1, and "HST"
+  from U.S. Robotics' own firmware. It therefore names the maker and at most
+  the family, not the model. An ID must be equal to the listed one; only
+  after `USR:ID_SDL ` and `HTS:` may other text follow. Open: the manual also
+  lists `00` and `00'MIC'00`, whose octets it does not make clear, so they
+  are left out; nor does it say whether the quotation marks it prints around
+  parts of the longer USR and HTS forms are sent, and an ID with them has no
+  name here.
+- *Level* and *SNR* at the end are taken once a second while data moves. The
+  first second after a start, a retrain or a change of speed is left out, and
+  so are the second before a stop and the last three seconds of the call,
+  which can hold the end of the caller's signal. A call with less than four
+  such seconds has no such line.
+- *Requested* is what we began, *granted* what the caller began and we
+  followed. A *speed shift* is a stop of the data for a change of rate
+  without a retrain. It counts once, by the sum of the two rates before and
+  after it: higher is up, lower is down, equal is the same speed. A shift
+  that turns into a retrain is not a shift, nor is one that the call ends in;
+  of our own requests, those are counted as "not completed".
+- *Blocks* are LAPM I frames or MNP LT frames; *again* are those we sent a
+  second time, *dropped* those received that could not be used. *Timeouts*
+  are expiries of the acknowledgement timer (T401).
+- When a retrain changed the symbol rate, the coding, the round trip or the
+  response (by 0.5 dB or more), the end block has the new values too.
+
+The system log has one line at connect and one at the end:
+
+    port 1: connected: V.34 28800/33600 bit/s, sym 3429/3429, level -10.3 dBm0, SNR 39.7 dB, round trip 33 ms
+    port 1: line: level -10.4/-10.3/-10.2 dBm0, SNR 39.7/41.4/42.1 dB (min/avg/max), shifts 0 requested 1 granted, retrains 0/0
+
+The status page shows the values of a call in progress in its Connection
+table, with the lowest and highest level and SNR since connect, and a graph:
+the spectrum of the received signal now, and over it the response of the
+line. The two are different things: the first moves with what the modem
+sends, the second is the line as last measured. Enlarge opens the graph with
+the sent signal, the lowest and highest of the received one since the window
+was opened (kept by the browser), and the figures of each tone. "Connect report" opens the first block while the call is up (`/live.txt?port=N`).
+
+The page's script asks for `/live.json?port=N` once a second while the page
+is visible, and changes the cells in place. The reply has `call` and `line`
+(the page is loaded again when either has changed), the texts of the cells
+(`v`, `m`), the response as `resp` (0.1 dB), and the levels of the received
+signal as `rx`: 64 bands of 62.5 Hz, two hexadecimal digits each, 2 (dBm0 +
+100). With `&tx=1` it has those of the sent signal (`tx`) and the SNR of
+each tone (`snr`, 0.1 dB). Both signals are measured once a second in the
+data mode of every call, whether or not a page is open.
+
+`status.json` has the report of the call in progress as `report` (`null`
+without one), and `/calls/log.json` that of the logged call: `connect` and
+`last` (the two moments), the ranges `level_dbm0` and `snr_db`, the counts,
+and `remote_id`, with `remote_id_name` for a known one. The start-up
+recording's JSON has it without both.
+
+`/calls/log.json` also has `spectrum`, for a call with at least four seconds
+of undisturbed data: `bands` (64), and as `rx` in the live reply `rx` and
+`tx`, the received and the sent signal in the last second that counted, and
+`rx_min`, `rx_max` and `rx_avg`, the lowest, the highest and the average of
+the received one in the call. The seconds that count are those of *Level* above. The start-up
+recording's JSON does not have it.
+
+### The ratings
+
+On the status page a coloured dot stands after each value that is rated:
+green for good, amber for fair, red for poor. It is a button; a click, a tap
+or the keyboard opens a popup with the rating in words, what the value means,
+and the three limits with the one in force marked. The dot beside the state
+is the line's own rating. `status.json` has the ratings as `rating`: each
+rated value by its key, `line`, and `limit`, the value that holds the line
+down; a value that is not rated is absent. The live reply has them as `r`,
+and the limits of the SNR as `l`. The call log has no ratings.
+
+| Value | Key | Good | Fair | Poor | Source of the limits |
+|---|---|---|---|---|---|
+| Downstream, V.90, V.92, x2, K56flex | `down` | 40000 bit/s and up | less | - | simulation: 40000 is reached with noise at -65 dBm0, 37333 at -59, 34666 at -56 |
+| Round trip | `rtd` | up to 50 ms | to 300 | over | provisional |
+| Receive level | `level` | -9 to -25 dBm0 | to -35, or louder than -9 | under -35 | simulation with noise at -65 dBm0: V.34 has 28800 at -26, 21600 at -35 and does not start at -44. "Louder than -9" is provisional |
+| SNR, V.34 and the upstream of V.90, x2, K56flex | `snr` | 34 dB and up | from 25 | under 25 | simulation: 28800 needs 35 dB, 26400 33, 19200 26, 16800 23 |
+| SNR, V.22bis, V.22, Bell 212A | `snr` | 6 dB over the need | 3 to 6 | under 3 | need at 2400: 20 dB, simulation (no errors at 20.0, first at 19.1); at 1200: 13 dB, from theory (4 points instead of 16 need 7 dB less). The margins are provisional |
+| Echo loss | `echo` | near 12, far 30 dB and up | near 6, far 20 | below | near: simulation with a caller at -29 dBm0: no loss of speed at 15, up to two steps in V.90 at 12 and 9, no start at 3. Far: provisional |
+| Line response at 3000 Hz | `resp` | up to 5 dB down | to 8 | over 8 | simulation: at 5 dB 28800 or more upstream, at 8 dB 21600 to 26400, at 9 dB 16800 to 21600, at 12 dB 9600 to 12000 |
+| Blocks sent again or dropped in the last minute | `blocks` | up to 1 % | to 5 % | over 5 % | provisional |
+| Retrains | `retr` | none | 1 in 10 minutes | more | provisional |
+| Speed shifts down | `shift` | none | 1 or 2 in 10 minutes | more | provisional |
+
+"Provisional" is a rule of thumb that no simulation or bad line has confirmed
+yet. The simulation is this library's modem answering its own caller; every
+recorded call so far is on a very good line, so those calls can show a limit
+to be too strict but not that it is right.
+
+- The line's rating is the worst of SNR, response, blocks, retrains, speed
+  shifts and downstream speed. Echo, level and round trip do not lower it:
+  the modem corrects for them.
+- Level, SNR and echo loss are averages over the last ten seconds of
+  undisturbed data, rated from five on; retrains and shifts are rated ten
+  seconds after data began, blocks from 100 blocks in the last minute on. In a call shorter than
+  ten minutes the counts are held against the limit of ten minutes.
+- A rating changes once the new one has held for five seconds.
+- V.34 and the V.34 upstream of the PCM modulations take their speed from the
+  SNR, so its margin over the speed is always small and the SNR itself is
+  rated. V.22bis has a fixed speed, so there the margin counts.
+- The SNR is not rated in V.32 and V.32bis (the receiver gives none), HST
+  (the receiver's own error hides the margin at 14400), V.FC and V.92 (in
+  simulation the V.92 upstream has 48 dB or more, or does not start).
+- The downstream speed is not rated when the port's own setting allows less
+  than 40000 bit/s.
+- Above 3400 Hz every phone port filters, so that part of the response is
+  shown and never rated.
+- A shift to the same speed does not count, nor does a retrain before data
+  first moved, as when a V.92 start-up falls back to V.34. The Retrains row
+  and the log show the call's total, with those of the start-up.
+
 An answered V.FC call's text ends with its start-up as our receiver saw
 it (libv90modem's `v90m_get_vfc_start`): the start-up's error ("none" for
 a call that reached data mode, however it ended), the caller's switch, R,
@@ -901,6 +1058,13 @@ log is open, or without script by a `meta refresh`.
 The newest four pictures per port appear as thumbnails. Clicking one
 opens the enlarged Start-up picture tab. The Log link opens the text
 tab with Copy log. Use the arrow keys to switch tabs.
+
+The third tab, Line response, is there for a call whose report has the
+response or whose log has a spectrum. It draws both in one graph, as the
+status page does for a call in progress: the modem's signal as the average
+of the call, its lowest to highest in the call, the last of the sent signal,
+and the response with a mark at each measured frequency. The figures of the
+response stand in a table below the graph.
 
 Every call a modem ran for keeps a spectrogram of its first seconds, both ways: what
 we heard and what we sent, in 64 bands of 62.5 Hz (0 to 4000 Hz) 50 times a
@@ -1137,10 +1301,11 @@ included.
 |---|---|
 | `GET` or `HEAD` on `/`, `/calls`, `/status.json`, `/config` (query string ignored) | 200 |
 | `GET` or `HEAD` on `/calls/log`, `/calls/log.json` with `port=N&call=M` | 200, or 404 when there is no such log |
+| `GET` or `HEAD` on `/live.json`, `/live.txt` with `port=N` | 200, or 404 when there is no such line; `/live.txt` also 404 while no call has its values |
 | `GET` or `HEAD` on `/calls/spec` with `port=N&call=M` | 200 with the call's start-up picture, 404 when none is kept, 400 when the address names no call |
 | `GET` or `HEAD` on `/settings` | 200, or 401 (below) |
 | `POST` on `/settings` | 303, or one of the refusals below |
-| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/calls/log.json`, `/calls/spec` and for posts |
+| any view, an admin password is set, no session cookie and no `Authorization` header | 303 to `/login` for the pages, 401 for `/status.json`, `/live.json`, `/calls/log.json`, `/calls/spec` and for posts |
 | `POST /login` with the user name `admin` and the admin password | 303 to `/` with the session cookie; wrong: 401 with the page again, then 429 (with `Retry-After`) for that client address, a second at first and twice as long after each further wrong login, up to a minute |
 | `GET /logout` from a page of the box (an `Origin` or `Referer` naming the host in `Host`, as the Logout link sends) | 303 to `/`, the session of that cookie is over |
 | `GET /logout` otherwise (another site's link, or no `Referer`) | 200, a page with a Log Out button that posts to `/logout`; the session goes on |

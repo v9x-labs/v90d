@@ -184,7 +184,7 @@ static void test_port2(void)
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
     CHECK(strstr(text, "\nppp_peer = 10.64.64.2\nppp_peer2 = 10.64.64.9\n") != NULL);
     CHECK(strstr(text, "\n[modem2]\nmodulations = v22bis\nmax_downstream = 2400\nmax_upstream = 1200\n"
-                       "tx_level = -15\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 3\nlaw = alaw\n") != NULL);
+                       "tx_level = -15\nv90_level = -12\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 3\nlaw = alaw\n") != NULL);
     CHECK(strstr(text, "\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 2\n") != NULL);          /* port 1 */
     CHECK(strstr(text, "\ncompression = on\nuser = ") != NULL);          /* no encryption keys (0.14) */
     CHECK(strstr(text, "\n[line2]\nnumber = 5559999\ntones = eu\nbusy_chance = 10\ndrop_mean = 5\n"
@@ -457,6 +457,8 @@ static const struct { const char *text; int line; const char *what; } bad[] = {
     { "[modem]\ntx_level = -31\n", 2, "tx_level: -31 is out of range -30..-6" },
     { "[modem]\ntx_level = -5\n", 2, "tx_level: -5 is out of range -30..-6" },
     { "[modem]\ntx_level = 12\n", 2, "out of range -30..-6" },
+    { "[modem]\nv90_level = -17\n", 2, "v90_level: -17 is out of range -16..-6" },
+    { "[modem]\nv90_level = -5\n", 2, "v90_level: -5 is out of range -16..-6" },
     { "[modem]\nrings = 0\n", 2, "rings: 0 is out of range 1..10" },
     { "[modem]\nrings = 11\n", 2, "out of range 1..10" },
     { "[status]\nport = 0\n", 2, "port: 0 is out of range 1..65535" },
@@ -821,9 +823,9 @@ static void test_write(void)
     CHECK(strstr(a, "modulations = v90, v34, v32bis, v22bis, v22, v21\n") != NULL);
     CHECK(strstr(a, "tx_level = -12\n") != NULL);
     CHECK(strstr(a, "\n[modem]\nmodulations = v90, v34, v32bis, v22bis, v22, v21\nmax_downstream = 56000\n"
-                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
+                    "max_upstream = 33600\ntx_level = -12\nv90_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
     CHECK(strstr(a, "\n[modem2]\nmodulations = v90, v34, v32bis, v22bis, v22, v21\nmax_downstream = 56000\n"
-                    "max_upstream = 33600\ntx_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
+                    "max_upstream = 33600\ntx_level = -12\nv90_level = -12\nv42 = on\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 1\n") != NULL);
     CHECK(strstr(a, "\n[log]\nlevel = info\n") != NULL);
     CHECK(strstr(a, "\n[line]\nnumber = any\ntones = us\nbusy_chance = 0\ndrop_mean = 0\n"
                     "session_limit = 0\nidle_timeout = 0\nservice = internet\ndreamcast_now = off\ndreamcast_lan = off\ndreamcast_upnp = off\ndreamcast_iwango = off\nsaturn_matchmaking = off\n\n[modem2]\n") != NULL);

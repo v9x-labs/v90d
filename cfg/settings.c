@@ -22,7 +22,7 @@ enum {
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8, F_EXACT,    /* the Modem page: error control, the older modulations, V.8 */
-    F_TXLEVEL,                      /* the Modem page: the transmit level */
+    F_TXLEVEL, F_V90LEVEL,          /* the Modem page: the transmit level, and V.90's and V.92's highest */
     F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* manual uploads */
     F_AUTO, F_FULL, F_DIAGFORM, F_REC2, F_DAILY, F_DAILYFORM, F_LNS, F_TUNNEL, F_TUNCLEAR, F_REALM,
     F_OPT, F_OPT_LAST = F_OPT + CFG_OPT_COUNT - 1,     /* the Modem page: the further switches, CFG_OPT_* (names: cfg_opt_key) */
@@ -64,7 +64,7 @@ static const field_t fields[F_COUNT] = {
     FK("radius_require_message_authenticator", K_RAD_REQMA),
     FK("v42", K_V42), FK("v42bis", K_V42BIS), FS("mod_bell103", "modem"), FS("mod_bell212a", "modem"),
     FS("mod_v23", "modem"), FK("mnp", K_MNP), FS("mod_hst", "modem"), FK("v8", K_V8), FK("exact_mode", K_EXACT),
-    FK("tx_level", K_TXLEVEL),
+    FK("tx_level", K_TXLEVEL), FK("v90_level", K_V90LEVEL),
     FS("diag_upload_url", "diag"), FS("diag_token_header", "diag"), FS("diag_upload_token", "diag"),
     FS("diag_token_clear", "diag"), FS("diag_auto", "diag"), FS("diag_full", "diag"), FS("diag_form", "diag"),
     FS("startup_recording2", "modem2"), FS("daily", "system"), FS("daily_form", "system"),
@@ -722,8 +722,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     sb_puts(&b, "</div>");
     row_close(&b, "");
     in_int(&b, "Max downstream", F_DOWN, c->max_down, "bit/s");
-    in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s");
+    in_int(&b, "Max upstream", F_UP, c->max_up, "bit/s, above 33600 with V.92 only");
     in_int(&b, "Transmit level", F_TXLEVEL, c->tx_level, "dBm0");
+    in_int(&b, "V.90/V.92 power limit", F_V90LEVEL, c->v90_level, "dBm0, -16 to -6");
     in_select(&b, "V.8", F_V8, c->v8, cfg_n_onoff, t_v8, 2);
     in_select(&b, "V.42", F_V42, c->v42, cfg_n_onoff, t_v42, 2);
     in_select(&b, "MNP", F_MNP, c->mnp, cfg_n_onoff, t_mnp, 2);

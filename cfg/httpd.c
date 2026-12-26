@@ -34,7 +34,7 @@
 #include "vpn.h"
 
 enum { HC_FREE = 0, HC_RECV, HC_BODY, HC_SEND, HC_LINGER, HC_WAIT /* held for the owner: dcnow_wait */ };
-enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_SPEC };
+enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_SPEC, V_LIVE, V_LIVE_LOG };
 enum { M_GET, M_HEAD, M_POST, M_OTHER };
 
 #define CRED_MAX (6 + CFG_SECRET_MAX)   /* "admin:" and the longest password */
@@ -370,6 +370,23 @@ static void respond(httpd_t *h, httpd_conn_t *c, int code, int view, int head_on
         finish(h, c, code, "application/json", NULL,
                status_render_json(view == V_JSON2 ? h->status2 : h->status, body, HTTPD_BODY_MAX), head_only, now);
         break;
+    case V_LIVE:
+    case V_LIVE_LOG: {
+        /* "port=1" or "port=2", and for the graph's window "&tx=1" behind it */
+        const char *q = h->query;
+        int tx = h->query_len == 11 && !memcmp(q + 6, "&tx=1", 5);
+        int p = q && (h->query_len == 6 || tx) && !memcmp(q, "port=", 5) ? q[5] - '1' : -1, n;
+        const status_t *s = p == 0 ? h->status : p == 1 ? h->status2 : NULL;
+        if (!s) { respond_text(h, c, 404, NULL, "No such line.", head_only, now); break; }
+        if (view == V_LIVE) {
+            finish(h, c, code, "application/json", NULL, status_render_live(s, tx, body, HTTPD_BODY_MAX), head_only, now);
+            break;
+        }
+        n = status_render_connect(s, p + 1, body, HTTPD_BODY_MAX);
+        if (n == STATUS_NO_CALL) respond_text(h, c, 404, NULL, "The values at connect are not complete yet.", head_only, now);
+        else finish(h, c, code, CT_TEXT, NULL, n, head_only, now);
+        break;
+    }
     case V_CONFIG:
         finish(h, c, code, CT_TEXT, NULL, cfg_write(h->cfg, 0, body, HTTPD_BODY_MAX), head_only, now);
         break;
@@ -1467,6 +1484,10 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     else if (h->status2 && plen == 6 && memcmp(uri, "/port2", 6) == 0) view = V_HTML2;
     else if (h->status2 && plen == 13 && memcmp(uri, "/status2.json", 13) == 0) view = V_JSON2;
     else if (plen == 6 && memcmp(uri, "/calls", 6) == 0) view = V_CALLS;
+    else if ((plen == 10 && memcmp(uri, "/live.json", 10) == 0) || (plen == 9 && memcmp(uri, "/live.txt", 9) == 0)) {
+        view = plen == 10 ? V_LIVE : V_LIVE_LOG;
+        h->query = q ? q + 1 : NULL; h->query_len = q ? ulen - plen - 1 : 0;
+    }
     else if ((plen == 10 && memcmp(uri, "/calls/log", 10) == 0) ||
              (plen == 15 && memcmp(uri, "/calls/log.json", 15) == 0) ||
              (plen == 11 && memcmp(uri, "/calls/spec", 11) == 0)) {
@@ -1516,7 +1537,7 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     }
     {
         int a = authorised(h, c, n, now);
-        if (a != 1) { refuse(h, c, a, view != V_JSON && view != V_JSON2 && view != V_CALL_JSON && view != V_CALL_SPEC, head_only, now); return; }
+        if (a != 1) { refuse(h, c, a, view != V_JSON && view != V_JSON2 && view != V_LIVE && view != V_CALL_JSON && view != V_CALL_SPEC, head_only, now); return; }
     }
     respond(h, c, 200, view, head_only, now);
     return;

@@ -17,6 +17,9 @@
  *                     the daemon keeps (srv/callspec.h), as
  *                     application/octet-stream: 400 without a port 1..3
  *                     and a call number, 404 when there is none
+ *   GET /live.json?port=N[&tx=1]  the values of line N's page as they are
+ *                     now, for its script once a second (status_render_live);
+ *                     /live.txt?port=N the values at connect of its call
  *   GET /ui.js        the pages' one script (page.h), the same for anyone;
  *                     /ui.css their style sheet; both gzipped (page_gz.h)
  *   GET, POST /settings   all of them on one page (no tab leads here)

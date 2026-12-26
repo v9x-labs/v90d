@@ -1067,7 +1067,9 @@ static void call_modem_options(srv_t *s, dce_cfg_t *d, int bbs, int acts, int we
     }
     d->alaw = c->law == CFG_LAW_ALAW;
     d->echo_delay = s->echo_delay;
-    d->rx_linear = s->rx_linear; d->max_tx_code = s->max_tx_code;
+    d->rx_linear = s->rx_linear;
+    /* -0.5 dBm0 less 0.5 dB per step */
+    d->max_tx_code = s->max_tx_code ? s->max_tx_code : -1 - 2 * c->v90_level;
     d->max_down = c->max_down; d->max_up = c->max_up;
     if (s->originate) {
         /* what the calling side can do so far */
@@ -1188,7 +1190,19 @@ static void call_init(srv_t *s, const dce_cfg_t *d)
         s->rec->automatic = !s->rec->full_limit && c->diag_auto;
     }
     dce_get_status(&s->dce, &s->ds);
+    linerep_start(&s->linerep, &s->report, &s->status, c->tx_level, c->v90_level, c->max_down);
     s->in_call = 1; s->hangup_sent = 0;
+}
+
+
+/* the call object has stopped, for whatever reason: what is kept of it */
+static void call_over(srv_t *s)
+{
+    dce_get_status(&s->dce, &s->ds);
+    linerep_end(&s->linerep, &s->report, &s->status, &s->dce, &s->ds);
+    heavy_release(s);
+    callspec_end(&s->spec);
+    s->in_call = 0;
 }
 
 static void call_start(srv_t *s)
@@ -1336,8 +1350,10 @@ static void refresh(srv_t *s)
         st->rtd_ms = 0; st->rx_level_x10 = 0; st->snr_x10 = 0;
         st->step = ST_MOD_NONE; st->step_ms = -1;
         st->retraining = 0; st->retrains = 0;
+        memset(&st->report, 0, sizeof st->report);
         return;
     }
+    st->report = s->report;
     st->modulation = d->modem_connected ? srv_mod_of(d->conn) : ST_MOD_NONE;
     /* (libv90modem 0.8.15) a retrain under way, this call's retrains */
     st->retraining = d->modem_connected && d->retraining;
@@ -1412,7 +1428,7 @@ static void episode_end(srv_t *s)
     callspec_end(&s->spec);
     s->spec_last = s->tel.answered_this && s->spec.kept;
     if (s->tel.answered_this) {
-        if (s->neg_offered) srv_neg_record(&s->dce, s->neg_offered, &h.neg);
+        if (s->neg_offered) { srv_neg_record(&s->dce, s->neg_offered, &h.neg); h.report = s->report; }
         if (s->neg_offered) h.login = srv_login_how(s);
         h.start_time = s->call_start;
         h.duration_s = s->call_s;
@@ -1464,10 +1480,7 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         else if (s->last_tel == TEL_ANSWERED && s->in_call) {
             /* dropped, or the caller hung up: the call object is abandoned as it is */
             rec_stop(s, DIAGCAP_CUT_END);
-            dce_get_status(&s->dce, &s->ds);
-            heavy_release(s);
-            callspec_end(&s->spec);
-            s->in_call = 0;
+            call_over(s);
         }
         if (ts != TEL_ONHOOK && !s->episode) {
             /* off hook again: the last call's log has been read, the next
@@ -1529,15 +1542,13 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             }
         }
         if (!alive) {
-            dce_get_status(&s->dce, &s->ds);
-            heavy_release(s);
-            callspec_end(&s->spec);
-            s->in_call = 0;
+            call_over(s);
             tel_call_ended(&s->tel);
             s->last_tel = s->tel.state;
             refresh(s);
         }
         callspec_watch(&s->spec, s->dce.state);
+        linerep_sample(&s->linerep, lin, out, alaw);
     } else {
         out = tone ? v90m_g711_encode(alaw, tone) : silence(s);
         if (s->prep) prep_step(s);
@@ -1551,6 +1562,9 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (s->clock) s->clock++;
         if (s->in_call) {
             s->call_s++; dce_get_status(&s->dce, &s->ds);
+            linerep_second(&s->linerep, &s->report, &s->status, &s->dce, &s->ds,
+                           s->rx_pow_last > 0 ? db10(s->rx_pow_last, (int64_t)RMS_0DBM0 * RMS_0DBM0) : ST_NO_FIGURE,
+                           srv_mod_of(s->ds.conn));
             /* A PPP caller has SRV_LOGIN_MAX_S from the answer to be logged
              * in and have its network up, once: renegotiating LCP or
              * answering every request with a Nak does not hold a port. */

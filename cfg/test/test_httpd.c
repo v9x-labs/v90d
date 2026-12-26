@@ -1961,6 +1961,21 @@ static void test_two_ports(void)
     len = exchange("GET /status.json HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "\"line\":\"connected\"") != NULL);
     CHECK_EQ_I(code_of("POST /port2 HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
+    /* the live values of either line; the owner is told which was asked for */
+    len = exchange("GET /live.json?port=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "\"line\":3,\"v\":{") != NULL);
+    len = exchange("GET /live.json?port=2&tx=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "{\"call\":4,\"line\":2,") != NULL);
+    CHECK_EQ_I(code_of("GET /live.json HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /live.json?port=3 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /live.json?port=0 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /live.json?port=1&tx=2 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /live.json?port=12 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /live.txt?port=2 HTTP/1.0\r\n\r\n"), 404);     /* no call has its values yet */
+    CHECK_EQ_I(code_of("POST /live.json?port=1 HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
+    S2.report.valid = S2.report.complete = 1;
+    len = exchange("GET /live.txt?port=2 HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "Port 2, call 4, in progress\n\nLink at connect\n") != NULL);
     /* the calls of both ports on one page */
     len = exchange("GET /calls HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200);
@@ -2036,6 +2051,8 @@ static void test_two_ports(void)
     strcpy(C.admin_password, "pw");
     CHECK_EQ_I(code_of("GET /calls/log?port=2&call=4 HTTP/1.0\r\n\r\n"), 303);
     CHECK_EQ_I(code_of("GET /calls/log.json?port=2&call=4 HTTP/1.0\r\n\r\n"), 401);
+    CHECK_EQ_I(code_of("GET /live.json?port=2 HTTP/1.0\r\n\r\n"), 401);
+    CHECK_EQ_I(code_of("GET /live.txt?port=2 HTTP/1.0\r\n\r\n"), 303);
     CHECK_EQ_I(code_of("GET /port2 HTTP/1.0\r\n\r\n"), 303);
     CHECK_EQ_I(code_of("GET /calls HTTP/1.0\r\n\r\n"), 303);
     CHECK_EQ_I(code_of("GET /status2.json HTTP/1.0\r\n\r\n"), 401);

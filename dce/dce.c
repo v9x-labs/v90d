@@ -492,6 +492,42 @@ unsigned dce_stop_log(const dce_t *d, dce_stop_t *k, unsigned max, unsigned *tot
     return n;
 }
 
+/* With data moving at tx + rx bit/s: what the modem has renegotiated since it
+ * was last asked. d->bitrate and d->rx_bitrate are still the rates before. */
+static void note_shifts(dce_t *d, int tx, int rx)
+{
+    v90m_restarts rs;
+    unsigned ours, far_, retrains;
+    v90m_get_restarts(d->modem, &rs);
+    ours = rs.reneg_ours - d->seen_ours; far_ = rs.reneg_far - d->seen_far;
+    retrains = rs.retrain_ours + rs.retrain_far;
+    if (!ours && !far_) { d->seen_retrain = retrains; return; }
+    if (retrains != d->seen_retrain) d->shifts.unfinished += ours;
+    else {
+        int before = d->bitrate + d->rx_bitrate, after = tx + rx;
+        int kind = after > before ? DCE_SHIFT_UP : after < before ? DCE_SHIFT_DOWN : DCE_SHIFT_SAME;
+        if (ours) d->shifts.ours[kind] += ours;
+        else d->shifts.far_[kind] += far_;
+    }
+    d->seen_ours = rs.reneg_ours; d->seen_far = rs.reneg_far; d->seen_retrain = retrains;
+}
+
+void dce_get_shifts(const dce_t *d, dce_shifts_t *k)
+{
+    v90m_restarts rs;
+    *k = d->shifts;
+    if (!d->modem) return;
+    v90m_get_restarts(d->modem, &rs);
+    k->retrain_ours = rs.retrain_ours; k->retrain_far = rs.retrain_far;
+    if (d->end_reason == DCE_END_RETRAIN_FAILED || d->end_reason == DCE_END_CARRIER_LOST)
+        k->unfinished += rs.reneg_ours - d->seen_ours;
+}
+
+uint32_t dce_moving_ms(const dce_t *d)
+{
+    return d->moving && d->state != DCE_TRAINING && d->state != DCE_ENDED ? d->call_ms - d->moving_ms : 0;
+}
+
 /* v90m_stats.retrains, kept at its most: calling, V.22bis and V.32bis read
  * 0 once the call has ended */
 static void note_retrains(dce_t *d)
@@ -898,7 +934,9 @@ static int modem_state(dce_t *d)
                 note_retrains(d);
             }
         }
+        if (ms.moving && !d->moving) d->moving_ms = d->call_ms;
         d->moving = ms.moving;
+        if (ms.moving && d->state != DCE_TRAINING) note_shifts(d, ms.tx_bps, ms.rx_bps);
     }
     if (d->state != DCE_TRAINING && ms.connected
         && (ms.tx_bps != d->bitrate

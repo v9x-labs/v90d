@@ -2871,6 +2871,136 @@ static void test_v34_call(void)
 }
 
 /* a V.32bis caller (no V.8: AA during the answer tone): V.42 and PPP over it */
+/* waits for a stop of the data and its end, then for `ms` of data */
+static int data_again(int ms)
+{
+    long i;
+    for (i = 0; i < 2L * FS && S.dce.moving; i++) step(0);
+    if (S.dce.moving) return 0;
+    for (i = 0; i < 25L * FS && S.in_call && !S.dce.moving; i++) step(0);
+    if (!S.dce.moving) return 0;
+    run_ms(ms);
+    return S.in_call;
+}
+
+/* A V.90 call whose speed is shifted up and down by each side, and retrained
+ * by each side: the counts of the line report, and what a stop, an open page
+ * and the end of the call do to its figures. */
+static void test_line_report(void)
+{
+    static char text[STATUS_HTML_MAX];
+    const status_t *one[STATUS_PORTS] = { &S.status, NULL, NULL };
+    const st_report_t *r = &S.report;
+    const st_call_t *h;
+    cfg_t c;
+    st_range_t before;
+    base_cfg(&c); c.modulations = CFG_MOD_ALL; c.rings = 0;
+    line_init();
+    srv_init(&S, &c, 41, lan_rx, NULL);
+    place_call("5551234", 6000);
+    start_modem(1, "alice", "wonderland");
+    CHECK(wait_ip(30000) > 0);
+    run_ms(8000);
+    CHECK(r->valid && r->complete && r->steady);
+    CHECK(r->first.level_x10 > -400 && r->first.level_x10 < 0 && r->first.snr_x10 > 200 && r->first.rtd_ms >= 0);
+    CHECK(r->level.n >= 3 && r->level.min <= r->level.max && r->snr.n == r->level.n);
+    CHECK_EQ_I(r->protocol, ST_V42_LAPM); CHECK_EQ_I(r->block_tx, 128); CHECK_EQ_I(r->id_len, 0);
+    /* the levels of both signals, and what the call keeps of them */
+    CHECK(S.status.live.have_rx && S.status.live.have_tx);
+    CHECK(S.status.live.rx[30] > 60 && S.status.live.tx[30] > 60);
+    CHECK(r->have_bands && r->rx_last[30] > 60 && r->tx_last[30] > 60);
+    CHECK(r->rx_lo[30] <= r->rx_last[30] && r->rx_last[30] <= r->rx_hi[30]);
+    CHECK(r->rx_lo[30] <= r->rx_avg[30] && r->rx_avg[30] <= r->rx_hi[30]);
+    CHECK_EQ_I(r->tx_most, 1); CHECK_EQ_I(r->tx_level, c.v90_level);
+    CHECK_EQ_I((int)(r->shift_far[0] + r->shift_far[1] + r->shift_far[2] + r->shift_ours[0] + r->shift_ours[1] + r->shift_ours[2]), 0);
+    /* a clean simulated line is good in what the call has */
+    CHECK_EQ_I(S.status.rating[RT_LINE], RATE_GOOD); CHECK_EQ_I(S.status.rating[RT_SNR], RATE_GOOD);
+    CHECK_EQ_I(S.status.rating[RT_RESP], RATE_GOOD); CHECK_EQ_I(S.status.rating[RT_LEVEL], RATE_GOOD);
+    CHECK_EQ_I(S.status.rating[RT_DOWN], RATE_GOOD); CHECK_EQ_I(S.linerep.down_max, 56000);
+
+    /* the caller shifts down, then up, then to the same speed */
+    before = r->snr;
+    CHECK_EQ_I(p34a_renegotiate(&C.p34, C.p34.cfg.Kd - 3, 0), 0);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_far[ST_SHIFT_DOWN], 1);
+    CHECK(r->snr.n >= before.n);                                /* a shift does not begin the figures again */
+    CHECK(r->down_min < r->first.down_bps && r->last.down_bps == r->down_min);
+    CHECK_EQ_I(p34a_renegotiate(&C.p34, C.p34.cfg.Kd, 0), 0);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_far[ST_SHIFT_UP], 1);
+    /* (in this one our receiver asks for less from the caller: down) */
+    CHECK_EQ_I(p34a_renegotiate(&C.p34, 0, 0), 0);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_far[ST_SHIFT_DOWN], 2); CHECK(r->last.up_bps < r->first.up_bps);
+    CHECK_EQ_I(p34a_renegotiate(&C.p34, 0, 0), 0);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_far[ST_SHIFT_SAME], 1);
+
+    /* we ask, and the caller answers with a lower rate, then a higher one */
+    C.p34.cp.drn -= 3;
+    CHECK_EQ_I(v90m_renegotiate(S.dce.modem), V90M_OK);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_ours[ST_SHIFT_DOWN], 1);
+    C.p34.cp.drn += 3;
+    CHECK_EQ_I(v90m_renegotiate(S.dce.modem), V90M_OK);
+    CHECK(data_again(3000));
+    CHECK_EQ_I((int)r->shift_ours[ST_SHIFT_UP], 1);
+
+    /* a retrain by each side */
+    before = r->level;
+    caller_retrain(&C);
+    CHECK(data_again(8000));
+    CHECK_EQ_I((int)r->retrain_far, 1); CHECK_EQ_I((int)r->retrain_ours, 0);
+    CHECK(r->level.n > before.n && r->level.min <= before.min && r->level.max >= before.max);
+    CHECK_EQ_I(v90m_retrain(S.dce.modem), V90M_OK);
+    CHECK(data_again(5000));
+    CHECK_EQ_I((int)r->retrain_ours, 1); CHECK_EQ_I((int)r->retrain_far, 1);
+    CHECK_EQ_I((int)(r->shift_far[ST_SHIFT_UP] + r->shift_far[ST_SHIFT_DOWN] + r->shift_far[ST_SHIFT_SAME]), 4);
+    CHECK(r->snr.min > 300);                                    /* the silence that begins a retrain is not in it */
+    CHECK_EQ_I((int)r->shift_ours[ST_SHIFT_SAME], 0); CHECK_EQ_I((int)r->shift_unfinished, 0);
+    exchange(10);
+    run_ms(1000);
+    /* two retrains and three shifts down */
+    CHECK_EQ_I(S.status.rating[RT_RETRAINS], RATE_POOR); CHECK_EQ_I(S.status.rating[RT_SHIFTS], RATE_POOR);
+    CHECK_EQ_I(S.status.rating[RT_LINE], RATE_POOR); CHECK_EQ_I(rating_worst(S.status.rating), RT_RETRAINS);
+    {
+        /* a report that begins now has the two retrains before its first data: shown, not rated */
+        static linerep_t l; static status_t st; static st_report_t rep;
+        int i;
+        linerep_start(&l, &rep, &st, -12, -9, 56000);
+        for (i = 0; i < 15; i++) linerep_second(&l, &rep, &st, &S.dce, &S.ds, -100, ST_MOD_V90);
+        CHECK_EQ_I(rep.tx_level, -9); CHECK_EQ_I(rep.tx_most, 1);
+        linerep_second(&l, &rep, &st, &S.dce, &S.ds, -100, ST_MOD_V34);
+        CHECK_EQ_I(rep.tx_level, -12); CHECK_EQ_I(rep.tx_most, 0);
+        {
+            /* a speed that held between two seconds is in the call's highest */
+            dce_stop_t *k = &S.dce.stop_log[(S.dce.stops - 1) % DCE_STOP_LOG], was = *k;
+            CHECK(S.dce.stops > 0 && rep.down_max < 57333);
+            k->tx_after = 57333;
+            linerep_second(&l, &rep, &st, &S.dce, &S.ds, -100, ST_MOD_V90);
+            CHECK_EQ_I((int)rep.down_max, 57333); CHECK((int)rep.last.down_bps < 57333);
+            *k = was;
+        }
+        CHECK_EQ_I((int)(rep.retrain_ours + rep.retrain_far), 2); CHECK_EQ_I(st.rating[RT_RETRAINS], RATE_GOOD);
+    }
+
+    /* the caller's signal goes: the report keeps the figures of the data */
+    before = r->level;
+    hang_up();
+    h = status_call(&S.status, 0);
+    CHECK(h != NULL && h->report.valid);
+    CHECK_EQ_I(h->report.level.min, before.min); CHECK_EQ_I(h->report.level.max, before.max);
+    CHECK_EQ_I((int)h->report.retrain_ours, 1); CHECK_EQ_I((int)h->report.shift_far[ST_SHIFT_DOWN], 2);
+    CHECK(!S.status.report.valid && !S.status.live.have_rx && S.status.rating[RT_LINE] == RATE_NONE);
+    CHECK(status_render_call_log(one, 1, 1, 0, text, sizeof text) > 0);
+    CHECK(strstr(text, "\n  Speed shifts: 2 requested (1 up, 1 down, 0 same speed); 4 granted (1 up, 2 down, 1 same speed)\n") != NULL);
+    CHECK(strstr(text, "\n  Retrains: 1 requested, 1 granted\n") != NULL);
+    {
+        const char *a = strstr(text, "Link at connect"), *z = strstr(text, "\n\nTimeline");
+        printf("  the line report of a V.90 call:\n%.*s\n", a && z ? (int)(z - a) : 0, a ? a : "");
+    }
+}
+
 static void test_v32bis_call(void)
 {
     cfg_t c; int ms; const st_call_t *h;
@@ -4466,6 +4596,7 @@ int main(void)
     test_bbsdial();
     test_bbsdial_self();
     test_bbsdial6();
+    test_line_report();
     test_v34_call();
     test_v32bis_call();
     test_heavy_guard();

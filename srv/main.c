@@ -860,6 +860,57 @@ static void log_b1u(int port)
                 fit >= min ? "passed" : "failed, retraining");
 }
 
+/* a tenths figure after its label, nothing for one the call does not have */
+static void put_x10(char *b, size_t n, const char *label, int v, const char *unit)
+{
+    char t[16];
+    if (v == ST_NO_FIGURE) b[0] = 0;
+    else snprintf(b, n, "%s%s%s", label, db10(t, sizeof t, v), unit);
+}
+
+/* one line once a call's values at connect are complete */
+static void log_connect(int port)
+{
+    static int said[PORTS];
+    const st_report_t *r = &S[port].report;
+    const st_snap_t *p = &r->first;
+    char who[12] = "", sym[24] = "", lvl[40], snr[40], rtd[32] = "";
+    int now = S[port].in_call && r->complete;
+    if (now == said[port]) return;
+    said[port] = now;
+    if (!now) return;
+    if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
+    if (p->down_sym || p->up_sym) snprintf(sym, sizeof sym, ", sym %d/%d", p->down_sym, p->up_sym);
+    put_x10(lvl, sizeof lvl, ", level ", p->level_x10, " dBm0");
+    put_x10(snr, sizeof snr, ", SNR ", p->snr_x10, " dB");
+    if (p->rtd_ms != ST_NO_FIGURE) snprintf(rtd, sizeof rtd, ", round trip %d ms", p->rtd_ms);
+    modem_event(port, CFG_LOG_INFO, "%sconnected: %s %u/%u bit/s%s%s%s%s", who,
+                status_mod_name(srv_mod_of(S[port].ds.conn), p->down_bps), (unsigned)p->down_bps, (unsigned)p->up_bps, sym, lvl, snr, rtd);
+}
+
+static void put_range(char *b, size_t n, const char *label, const st_range_t *v, const char *unit)
+{
+    char lo[16], av[16], hi[16];
+    b[0] = 0;
+    if (!v->n) return;
+    snprintf(b, n, "%s%s/%s/%s%s", label, db10(lo, sizeof lo, v->min), db10(av, sizeof av, status_average(v)),
+             db10(hi, sizeof hi, v->max), unit);
+}
+
+/* one line of the line's values over a call that has ended */
+static void log_line_values(int port, const char *who, const st_report_t *r)
+{
+    char lvl[64], snr[64];
+    unsigned ours = r->shift_unfinished, far_ = 0;
+    int i;
+    if (!r->valid) return;
+    for (i = 0; i < ST_SHIFT_KINDS; i++) { ours += r->shift_ours[i]; far_ += r->shift_far[i]; }
+    put_range(lvl, sizeof lvl, "level ", &r->level, " dBm0, ");
+    put_range(snr, sizeof snr, "SNR ", &r->snr, " dB (min/avg/max), ");
+    modem_event(port, CFG_LOG_INFO, "%sline: %s%sshifts %u requested %u granted, retrains %u/%u",
+                who, lvl, snr, ours, far_, (unsigned)r->retrain_ours, (unsigned)r->retrain_far);
+}
+
 static void log_last_call(int port)
 {
     const st_call_t *h = status_call(&S[port].status, 0);
@@ -925,6 +976,7 @@ static void log_last_call(int port)
         v90m_get_qc(S[port].dce.modem, &qc);
         if (srv_qc_text(&qc, t, sizeof t)) logf_(CFG_LOG_INFO, "%s  %s", who, t);
     }
+    log_line_values(port, who, &h->report);
 }
 
 /* fresh randomness for port p's next call (its PPP challenges and magic
@@ -1348,6 +1400,7 @@ int main(int argc, char **argv)
             log_stops(p);
             log_decisions(p);
             log_b1u(p);
+            log_connect(p);
             if (p == cap_port && cap_path) {
                 /* 80 codewords heard, then the 80 sent in answer, per block; 8 MB at most */
                 if (offhook && cap_fd < 0 && cap_n == 0) {
