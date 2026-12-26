@@ -995,6 +995,7 @@ static void call_modem_options(srv_t *s, dce_cfg_t *d, int bbs, int acts, int we
     int hst;
     dce_cfg_default(d);
     d->tx_level = srv_level_rms(c->tx_level);
+    d->v34_precoding = c->v34_precoding;
     d->modulations = 0;
     if (c->modulations & CFG_MOD_V90) d->modulations |= V90M_MOD_V90;
     /* V.92 rides on the V.90 offer. Only with error control: a V.92 caller

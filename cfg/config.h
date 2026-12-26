@@ -471,10 +471,15 @@ enum {
 };
 extern const char *const cfg_exact_names[CFG_EXACT_COUNT];
 
+/* v34_precoding, in the order of v90m_v34_precoding (v90modem.h) */
+enum { CFG_V34PRE_ON, CFG_V34PRE_OFF, CFG_V34PRE_28800, CFG_V34PRE_COUNT };
+extern const char *const cfg_v34pre_names[CFG_V34PRE_COUNT];
+
 /* what port 2 has of its own: [modem2], [line2] and ppp_peer2 */
 typedef struct {
     uint32_t   ppp_peer;
     int        exact_mode;      /* CFG_EXACT_* on incoming calls */
+    int        v34_precoding;   /* CFG_V34PRE_*: V.34's precoding for a caller that asks for it */
     unsigned   modulations;
     int        max_down, max_up, tx_level, v42, v42bis, v92, x2, k56, rings, law;
     int        bell103, bell212a, v23, mnp, hst, v8;
@@ -516,6 +521,7 @@ typedef struct {
     cfg_user_t users[CFG_MAX_USERS];
     /* [modem] */
     int        exact_mode;      /* CFG_EXACT_* on incoming calls */
+    int        v34_precoding;   /* CFG_V34PRE_*: V.34's precoding for a caller that asks for it */
     unsigned   modulations;     /* CFG_MOD_* bits */
     int        max_down;        /* bit/s */
     int        max_up;          /* bit/s */

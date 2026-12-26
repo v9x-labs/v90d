@@ -173,6 +173,7 @@ static void setup(jw_t *w, const srv_t *s)
     open_(w, "modem_setup", '{');
     j_str(w, "role", c->originate ? "calling" : "answering");
     if (c->exact_conn) j_str(w, "exact_mode", v90m_conn_name((v90m_conn)c->exact_conn));
+    if (c->v34_precoding && !c->originate) j_str(w, "v34_precoding", cfg_v34pre_names[c->v34_precoding]);
     j_hex(w, "modulations", c->modulations, 8);
     j_hex(w, "options", c->options, 8);
     j_int(w, "tx_level_rms", c->tx_level);

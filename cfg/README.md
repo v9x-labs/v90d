@@ -64,6 +64,7 @@ daemon's decision.
 | ppp | `encryption2` | the same for port 2. Encryption is set per port (unlike the rest of `[ppp]`); the `user` list is shared | `off` |
 | ppp | `user` | `NAME SECRET`, up to 16 lines | none |
 | modem | `exact_mode` | `auto`, `v90`, `v92`, `x2`, `k56`, `v34`, `vfc`, `terbo`, `v32bis`, `v32`, `v22bis`, `v22`, `bell212a`, `v23`, `v21`, `bell103` or `hst`. See Answer mode below. | `auto` |
+| modem | `v34_precoding` | `on`, `off`, `28800`: what V.34 does, answering, for a caller whose modem asks us to precode what we send. `on` is what V.34 asks. `off` ignores the request, which V.34 does not allow; for a caller that fails with precoding. `28800` precodes, but sends such a caller at 3429 baud at most 28800 bit/s; for the Trust Communicator 28K8, which decodes nothing at a faster start. Needs a libv90modem with `v90m_set_v34_precoding` | `on` |
 | modem | `modulations` | comma list out of `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21` | all six |
 | modem | `max_downstream` | bit/s, 300..56000 | `56000` |
 | modem | `max_upstream` | bit/s, 300..48000; above 33600 is reached only with V.92 (`v92 = on`) | `33600` |

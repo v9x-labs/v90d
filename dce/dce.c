@@ -245,6 +245,10 @@ void dce_init_zeroed(dce_t *d, const dce_cfg_t *cfg)
         d->end_reason = DCE_END_NO_CARRIER;
         return;
     }
+#ifdef V90M_HAS_V34_PRECODING
+    if (cfg->v34_precoding && !cfg->originate)
+        (void)v90m_set_v34_precoding(d->modem, (v90m_v34_precoding)cfg->v34_precoding);
+#endif
     /* HST, either role: the modem offers it only to an MNP endpoint linked
      * before the first sample (libv90modem docs/error-control.md). A link
      * the library refuses (MNP off) leaves the call as without HST

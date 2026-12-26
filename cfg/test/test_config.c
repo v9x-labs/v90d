@@ -39,6 +39,24 @@ static void test_exact_modes(void)
     CHECK_EQ_I(parse(&c, "[modem2]\nexact_mode=k56\nmax_upstream=1200\n"), CFG_ERR);
 }
 
+static void test_v34_precoding(void)
+{
+    static char text[CFG_TEXT_MAX];
+    cfg_t c, d;
+    cfg_default(&c);
+    CHECK_EQ_I(c.v34_precoding, CFG_V34PRE_ON);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "v34_precoding") == NULL);      /* the default is not written */
+    for (int i = 0; i < CFG_V34PRE_COUNT; i++) {
+        c.v34_precoding = i; c.port2.v34_precoding = CFG_V34PRE_COUNT - 1 - i;
+        CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+        CHECK_EQ_I(parse(&d, text), CFG_OK);
+        CHECK_EQ_I(d.v34_precoding, i);
+        CHECK_EQ_I(d.port2.v34_precoding, c.port2.v34_precoding);
+    }
+    CHECK_EQ_I(parse(&c, "[modem]\nv34_precoding=31200\n"), CFG_ERR);
+}
+
 static void test_dc_servers(void)
 {
     static char text[CFG_TEXT_MAX];
@@ -1618,6 +1636,7 @@ int main(void)
     test_radius();
     test_dialout();
     test_exact_modes();
+    test_v34_precoding();
     test_dc_servers();
     test_gateway();
     test_more_mods();

@@ -89,6 +89,7 @@ typedef enum {
 typedef struct {
     /* modem */
     int      tx_level;         /* transmit RMS, 16-bit sample units */
+    int v34_precoding;        /* v90m_v34_precoding, answering (0 = as V.34 asks) */
     int exact_conn;           /* required initial V90M_CONN_* (zero negotiates) */
     int force_v22;             /* exact V.22, skip V.22bis negotiation */
     unsigned modulations;      /* what we offer: V90M_MOD_* */

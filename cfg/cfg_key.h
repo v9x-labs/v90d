@@ -23,7 +23,7 @@ enum {
     K_NAT, K_DNS_RELAY, K_IPV6,                                 /* [network] */
     K_AUTH, K_MRU, K_ECHO, K_COMPRESSION,                       /* [ppp] */
     /* [modem] and [line]: what each port has of its own */
-    K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8, K_EXACT,
+    K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8, K_EXACT, K_V34PRE,
     K_OPT, K_OPT_LAST = K_OPT + CFG_OPT_COUNT - 1,     /* the further switches, CFG_OPT_* */
     K_RINGS, K_LAW,
     K_NUMBER, K_TONES, K_BUSY, K_DROP, K_SESSION, K_IDLE, K_SERVICE, K_DCSERVER, K_DCPORT, K_DCPREFIX, K_DCHOST,

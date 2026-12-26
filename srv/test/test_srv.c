@@ -3767,7 +3767,10 @@ static void test_webtv(void)
     CHECK_EQ_I(slot, 0);
 
     /* any other number, the port's own, a board's: still the box's */
+    c.v34_precoding = CFG_V34PRE_28800;
     webtv_call(&c, NULL, "5550000");
+    CHECK_EQ_I(S.dce.cfg.v34_precoding, V90M_V34_PRECODING_28800);
+    c.v34_precoding = CFG_V34PRE_ON;
     CHECK_EQ_I(S.tel.state, TEL_ANSWERED); CHECK_EQ_I(srv_webtv(&S), 1);
     hang_up();
     webtv_call(&c, NULL, "5551234");

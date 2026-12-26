@@ -21,7 +21,7 @@ enum {
     F_SVCNET, F_ADD, F_SVCMENU, F_DNSRELAY, F_IPV6, F_WTV, F_WTVADDR,
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA,   /* the RADIUS page */
-    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8, F_EXACT,    /* the Modem page: error control, the older modulations, V.8 */
+    F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8, F_EXACT, F_V34PRE,    /* the Modem page: error control, the older modulations, V.8 */
     F_TXLEVEL,                      /* the Modem page: the transmit level */
     F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* manual uploads */
     F_AUTO, F_FULL, F_DIAGFORM, F_REC2, F_DAILY, F_DAILYFORM, F_LNS, F_TUNNEL, F_TUNCLEAR, F_REALM,
@@ -63,7 +63,7 @@ static const field_t fields[F_COUNT] = {
     FS("radius_secret", "radius"), FK("radius_timeout", K_RAD_TIMEOUT), FK("radius_tries", K_RAD_TRIES),
     FK("radius_require_message_authenticator", K_RAD_REQMA),
     FK("v42", K_V42), FK("v42bis", K_V42BIS), FS("mod_bell103", "modem"), FS("mod_bell212a", "modem"),
-    FS("mod_v23", "modem"), FK("mnp", K_MNP), FS("mod_hst", "modem"), FK("v8", K_V8), FK("exact_mode", K_EXACT),
+    FS("mod_v23", "modem"), FK("mnp", K_MNP), FS("mod_hst", "modem"), FK("v8", K_V8), FK("exact_mode", K_EXACT), FK("v34_precoding", K_V34PRE),
     FK("tx_level", K_TXLEVEL),
     FS("diag_upload_url", "diag"), FS("diag_token_header", "diag"), FS("diag_upload_token", "diag"),
     FS("diag_token_clear", "diag"), FS("diag_auto", "diag"), FS("diag_full", "diag"), FS("diag_form", "diag"),
@@ -82,6 +82,7 @@ static const char *const t_dcupnp[] = { "Off", "On: ask the router to send the g
 static const char *const t_dciwango[] = { "Off", "On: reach the IWANGO games' servers through the VPN (needs a profile, below)" };
 static const char *const t_satmatch[] = { "Off: direct only (dial 0 to wait, #a*b*c*d# to call an address)",
                                           "On: pair players through saturn.dreampipe.net (dial #0NN# and #NN)" };
+static const char *const t_v34pre[CFG_V34PRE_COUNT] = { "On, as V.34 asks", "Off (not V.34): for a caller that fails with it", "On, at most 28800 at 3429 baud: for a caller that fails faster" };
 static const char *const t_v8[] = { "Off", "Automatic negotiation" };
 static const char *const t_v42[] = { "Off", "LAPM when supported" };
 static const char *const t_mnp[] = { "Off", "On" };
@@ -737,6 +738,9 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
         in_select(&b, "Modulation", F_EXACT, c->exact_mode, cfg_exact_names, modes, CFG_EXACT_COUNT);
         sb_puts(&b, "</table><p>Automatic uses the Basic choices. Selecting one mode overrides those choices for incoming calls "
                     "and rejects a different initial connection. Rates still negotiate. Number profiles and fixed services take priority.</p></section>");
+        sb_puts(&b, "<section><h2>V.34</h2><table>");
+        in_select(&b, "Precoding", F_V34PRE, c->v34_precoding, cfg_v34pre_names, t_v34pre, CFG_V34PRE_COUNT);
+        sb_puts(&b, "</table><p>What we send to a caller whose modem asks for precoding.</p></section>");
         opt_section(&b, c, "Advanced", opt_56k, sizeof opt_56k / sizeof opt_56k[0], "</section>");
         opt_section(&b, c, "HST and V.23", opt_hst, sizeof opt_hst / sizeof opt_hst[0], "</section>");
         opt_section(&b, c, "WebTV adaptations", opt_vfc, 1, "</section>");

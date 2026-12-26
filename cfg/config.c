@@ -29,13 +29,14 @@ static const char *const n_listen[] = { "off", "lan" };
 const char *const cfg_exact_names[CFG_EXACT_COUNT] = {
     "auto", "v90", "v92", "x2", "k56", "v34", "vfc", "terbo", "v32bis", "v32", "v22bis", "v22", "bell212a", "v23", "v21", "bell103", "hst"
 };
+const char *const cfg_v34pre_names[CFG_V34PRE_COUNT] = { "on", "off", "28800" };
 static const char *const n_level[]  = { "error", "warn", "info", "debug" };
 static const char *const n_mods[]   = { "v90", "v34", "v32bis", "v22bis", "v22", "v21" };  /* bit i */
 /* the same lists in the order the messages and the docs give them */
 static const char l_onoff[]  = "on, off";
 static const char l_mods[]   = "v90, v34, v32bis, v22bis, v22, v21";
 /* the value names of the T_ENUM keys (cfg_key.h) */
-enum { E_ONOFF, E_LAN, E_AUTH, E_LAW, E_TONES, E_SERVICE, E_DC, E_LISTEN, E_LEVEL, E_EXACT };
+enum { E_ONOFF, E_LAN, E_AUTH, E_LAW, E_TONES, E_SERVICE, E_DC, E_LISTEN, E_LEVEL, E_EXACT, E_V34PRE };
 const cfg_names_t cfg_enums[] = {
     { cfg_n_onoff, 2, l_onoff }, { cfg_n_lan, 2, "dhcp, static" }, { cfg_n_auth, 3, "none, pap, chap" },
     { n_law, 2, "ulaw, alaw" }, { cfg_n_tones, 2, "us, eu" },
@@ -43,6 +44,7 @@ const cfg_names_t cfg_enums[] = {
     { cfg_dc_servers, CFG_DC_COUNT, "live, dcnet, other" }, { n_listen, 2, "lan, off" },
     { n_level, 4, "error, warn, info, debug" },
     { cfg_exact_names, CFG_EXACT_COUNT, "auto or a supported answer mode" },
+    { cfg_v34pre_names, CFG_V34PRE_COUNT, "on, off, 28800" },
 };
 
 /* the rows of cfg_keys[]: KEY(section, name, type, field, lo, hi), or
@@ -87,6 +89,7 @@ const cfg_key_t cfg_keys[] = {
     ONOFF(S_MODEM, "bell212a", bell212a), ONOFF(S_MODEM, "v23", v23), ONOFF(S_MODEM, "mnp", mnp),
     ONOFF(S_MODEM, "hst", hst), ONOFF(S_MODEM, "v8", v8),
     ENUM(S_MODEM, "exact_mode", exact_mode, E_EXACT),
+    ENUM(S_MODEM, "v34_precoding", v34_precoding, E_V34PRE),
     OPT_KEYS(S_MODEM),
     INT(S_MODEM, "rings", rings, 1, 10),
     ENUM(S_MODEM, "law", law, E_LAW),
@@ -160,7 +163,7 @@ const char *cfg_key_sec(int k)
 static void port_take(cfg_port_t *p, const cfg_t *c)
 {
     p->ppp_peer = c->ppp_peer;
-    p->exact_mode = c->exact_mode;
+    p->exact_mode = c->exact_mode; p->v34_precoding = c->v34_precoding;
     p->modulations = c->modulations; p->max_down = c->max_down; p->max_up = c->max_up;
     p->tx_level = c->tx_level; p->v42 = c->v42; p->v42bis = c->v42bis; p->v92 = c->v92; p->x2 = c->x2; p->k56 = c->k56;
     p->bell103 = c->bell103; p->bell212a = c->bell212a; p->v23 = c->v23; p->mnp = c->mnp; p->hst = c->hst; p->v8 = c->v8; p->opts = c->opts;
@@ -175,7 +178,7 @@ static void port_take(cfg_port_t *p, const cfg_t *c)
 static void port_give(const cfg_port_t *p, cfg_t *c)
 {
     c->ppp_peer = p->ppp_peer;
-    c->exact_mode = p->exact_mode;
+    c->exact_mode = p->exact_mode; c->v34_precoding = p->v34_precoding;
     c->modulations = p->modulations; c->max_down = p->max_down; c->max_up = p->max_up;
     c->tx_level = p->tx_level; c->v42 = p->v42; c->v42bis = p->v42bis; c->v92 = p->v92; c->x2 = p->x2; c->k56 = p->k56;
     c->bell103 = p->bell103; c->bell212a = p->bell212a; c->v23 = p->v23; c->mnp = p->mnp; c->hst = p->hst; c->v8 = p->v8; c->opts = p->opts;
@@ -1545,6 +1548,7 @@ static void w_port(sbuf_t *s, const cfg_t *c, int o)
     sb_putc(s, '\n');
     w_values(s, c, K_MAXDOWN, K_V8, o);
     if (c->exact_mode) w_values(s, c, K_EXACT, K_EXACT, o);
+    if (c->v34_precoding) w_values(s, c, K_V34PRE, K_V34PRE, o);
     w_values(s, c, K_RINGS, K_LAW, o);
     w_values(s, c, K_OPT, K_OPT_LAST, o);
 

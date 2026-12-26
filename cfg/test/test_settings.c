@@ -827,6 +827,12 @@ static void test_modem_switches(void)
     submit(html, body, sizeof body);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK_EQ_I(out.port2.exact_mode, CFG_EXACT_BELL212A);
+    CHECK_EQ_I(apply(&c, "port=2&v34_precoding=28800", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.v34_precoding, CFG_V34PRE_ON);
+    CHECK_EQ_I(out.port2.v34_precoding, CFG_V34PRE_28800);
+    CHECK(settings_render_page(&out, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"v34_precoding\""));
+    CHECK_EQ_I(apply(&c, "v34_precoding=1", &out), SETTINGS_INVALID);
     CHECK_EQ_I(apply(&c, "port=2&hst_adapt=on&mod_vfc=1", &out), SETTINGS_OK);
     CHECK_EQ_I(out.opts, c.opts);
     CHECK_EQ_I(out.port2.opts, c.port2.opts | CFG_OPT(CFG_OPT_HST_ADAPT) | CFG_OPT(CFG_OPT_VFC));
