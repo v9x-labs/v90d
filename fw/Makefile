@@ -291,10 +291,6 @@ release-ht812: tools/v90nv-ht812.host
 	@ls -l $(REL_FILE812)
 	@tools/roomleft.sh $(REL_UIMAGE812)
 
-.PHONY: ht8xxv2
-ht8xxv2:
-	$(MAKE) -C ht8xxv2 CROSS=$(CROSS) VERSION=$(VERSION)
-
 # the running system's flash tool: the plain commands, and what it does to a
 # box (where, confirm, to-stock, upgrade, settings, the web page's two
 # actions, power cuts), for the host and for the box's processor under qemu

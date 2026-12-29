@@ -7,9 +7,6 @@ CC      ?= cc
 CFLAGS  ?= -std=c99 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L
 LDLIBS  ?= -lm
 BUILD   := build
-ifdef HT8XXV2
-BUILD   := build-ht8xxv2
-endif
 ARM_CC  ?= $(wildcard $(CURDIR)/../toolchain/*/bin/arm-linux-gcc)
 QEMU    ?= qemu-arm-static
 
@@ -163,7 +160,7 @@ $(BUILD)/v90d-nstest: $(DAEMON_SRC) $(HDRS) test/bbskeys_test.h ../fw/VERSION $(
 # carry one section per function), for room in the HT802's base partition.
 $(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) $(CAPUP_DEPS) $(MB_ARM)/.built $(PAGE_GZ)
 	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(if $(HT8XXV2),-DV90D_HT8XXV2) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
 	$(dir $(ARM_CC))arm-linux-strip $@
 # the daemon for the Obihai OBi200 (fw/obi): the same, with the shims for its
 # Linux 2.6.30 (fw/obi/compat26.c)
