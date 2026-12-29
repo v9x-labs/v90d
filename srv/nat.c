@@ -328,6 +328,9 @@ static void dnat_msg(nlbuf *mp, uint32_t src, const char *ifn, uint32_t dst, uin
  * of its own and never turns into iptables rules. */
 static int ipt_kernel(void)
 {
+    #ifdef V90D_HT8XXV2
+    return 1; // this function crashes HT8xxV2, return for now.
+    #endif
     static int known = -1;
     struct utsname u;
     if (known < 0) {

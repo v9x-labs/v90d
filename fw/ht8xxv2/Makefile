@@ -1,0 +1,26 @@
+ARM_CC ?= arm-linux-gnueabihf-gcc
+TINYALSA_SRC ?= ../../../tinyalsa
+CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra -Werror
+
+DRV := ../drv
+BUILD := build
+TINYALSA_A := $(TINYALSA_SRC)/src/libtinyalsa.a
+
+.PHONY: all clean
+all: $(BUILD)/ht8xxv2line
+
+$(BUILD):
+	mkdir -p $@
+
+$(TINYALSA_A):
+	$(MAKE) -C $(TINYALSA_SRC)/src \
+	  CROSS_COMPILE=arm-linux-gnueabihf- libtinyalsa.a
+
+$(BUILD)/ht8xxv2line: ht8xxv2line.c $(DRV)/pump.c $(DRV)/pump.h $(TINYALSA_A) | $(BUILD)
+	$(ARM_CC) $(CFLAGS) \
+	  -I$(DRV) -I$(TINYALSA_SRC)/include \
+	  -static -o $@ ht8xxv2line.c $(DRV)/pump.c \
+	  $(TINYALSA_A) -pthread -ldl
+
+clean:
+	rm -rf $(BUILD)
