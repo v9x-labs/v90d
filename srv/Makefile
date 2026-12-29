@@ -7,6 +7,9 @@ CC      ?= cc
 CFLAGS  ?= -std=c99 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L
 LDLIBS  ?= -lm
 BUILD   := build
+ifdef HT8XXV2
+BUILD   := build-ht8xxv2
+endif
 ARM_CC  ?= $(wildcard $(CURDIR)/../toolchain/*/bin/arm-linux-gcc)
 QEMU    ?= qemu-arm-static
 

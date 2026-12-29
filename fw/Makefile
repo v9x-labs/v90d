@@ -106,6 +106,14 @@ parts: tools/v90nv$(if $(HT812),-ht812).arm build/v90d.bbs.gz
 	$(MAKE) -s -C ../srv v90d-arm
 	$(MAKE) -s -C ../arch v90arch-arm
 
+# compile HT8xxV2 specifics
+ifdef HT8XXV2
+.PHONY: ht8xxv2
+parts: ht8xxv2
+ht8xxv2:
+	$(MAKE) -C ht8xxv2 CROSS=$(CROSS) VERSION=$(VERSION)
+endif
+
 # the list of boards in the image, gzipped (the initramfs is RAM; the daemon
 # reads it through zcat): -9 -n, no name and no time, the same octets from
 # every build of the same list
@@ -282,6 +290,10 @@ release-ht812: tools/v90nv-ht812.host
 	V90NV=$(CURDIR)/tools/v90nv-ht812.host python3 tools/test_ht812.py $(REL_FILE812) $(REL_UIMAGE812)
 	@ls -l $(REL_FILE812)
 	@tools/roomleft.sh $(REL_UIMAGE812)
+
+.PHONY: ht8xxv2
+ht8xxv2:
+	$(MAKE) -C ht8xxv2 CROSS=$(CROSS) VERSION=$(VERSION)
 
 # the running system's flash tool: the plain commands, and what it does to a
 # box (where, confirm, to-stock, upgrade, settings, the web page's two
