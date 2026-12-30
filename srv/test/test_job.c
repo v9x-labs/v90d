@@ -256,6 +256,27 @@ int main(void)
     for (i = 0; i < 100; i++) { job_reap(); nap_ms(2); }
     CHECK(waitpid(-1, NULL, WNOHANG) == -1);            /* no child is left */
 
+    /* JOB_WITH_US: the program ends when the process that started it does,
+     * though it holds a pipe that nobody reads; without the flag it goes on */
+    for (i = 0; i < 2; i++) {
+        int pp[2], k;
+        pid_t us, it = 0;
+        CHECK_EQ_I(pipe(pp), 0);
+        if ((us = fork()) == 0) {
+            const char *const argv[] = { "sleep", "20", NULL };
+            job_t c = { 0, 0 };
+            if (job_spawn(&c, "sleep", argv, NULL, NULL, 0, JOB_PATH | JOB_CLOSE_REST | (i ? JOB_WITH_US : 0)) < 0) c.pid = 0;
+            if (write(pp[1], &c.pid, sizeof c.pid) < 0) { }
+            nap_ms(50);
+            _exit(0);
+        }
+        CHECK(read(pp[0], &it, sizeof it) == (ssize_t)sizeof it && it > 1);
+        CHECK(waitpid(us, NULL, 0) == us);
+        close(pp[0]); close(pp[1]);
+        for (k = 0; i && k < 200 && it > 1 && kill(it, 0) == 0; k++) nap_ms(5);
+        if (it > 1) { CHECK_EQ_I(kill(it, 0), i ? -1 : 0); if (!i) (void)kill(it, SIGKILL); }
+    }
+
     fflush(stdout);
     if ((i = (int)fork()) == 0) { r = realtime(); fflush(stdout); _exit(r); }
     CHECK(waitpid((pid_t)i, &r, 0) == (pid_t)i && WIFEXITED(r));

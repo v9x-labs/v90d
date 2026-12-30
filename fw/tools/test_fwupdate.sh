@@ -66,8 +66,8 @@ for b in ht obi; do
 done
 
 # the HT80x: v90nv upgrade reads at most NV_FILE_MAX (fw/tools/nv.h)
-max=4194304
-grep -q "define NV_FILE_MAX *0x400000ul" "$fw/tools/nv.h" || { echo "  FAIL NV_FILE_MAX is no longer 4 MiB"; fail=1; }
+max=7340032
+grep -q "define NV_FILE_MAX *0x700000ul" "$fw/tools/nv.h" || { echo "  FAIL NV_FILE_MAX is no longer 7 MiB"; fail=1; }
 echo ht802 > "$d/model"
 big $max v90d-ht802fw.bin
 if run ht; then echo "  FAIL the stand-in v90nv refused, yet success"; fail=1; fi

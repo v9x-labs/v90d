@@ -69,7 +69,7 @@ KBUILD_BUILD_VERSION ?= 1
 export KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION
 # loader/boot.c: v90nv judges the flash by the loader's own tests (it needs
 # drv/qspi.c only to link; nothing of it is called)
-NV_SRC   := tools/v90nv.c tools/nvflash.c tools/nvimage.c tools/nvboot.c tools/nvhttp.c loader/boot.c drv/qspi.c ../cfg/sbuf.c ../cfg/pagetop.c
+NV_SRC   := tools/v90nv.c tools/nvflash.c tools/nvimage.c tools/nvboot.c tools/nvprog.c tools/nvhttp.c loader/boot.c drv/qspi.c ../cfg/sbuf.c ../cfg/pagetop.c
 NV_FLAGS := -std=gnu99 -Wall -Wextra -Werror -Iloader -Idrv -I../cfg -DV90D_VERSION='"$(VERSION)"' \
             -ffunction-sections -fdata-sections -Wl,--gc-sections
 
@@ -78,8 +78,8 @@ all: build/v90d.zimage
 
 NV_DEP := $(NV_SRC) tools/nv.h tools/fwserve.h loader/boot.h drv/qspi.h ../cfg/page.h ../cfg/sbuf.h VERSION
 # v90nv's CRC-32 against the loader's
-tools/test_nvcrc.host: tools/test_nvcrc.c tools/nvimage.c loader/boot.c drv/qspi.c tools/nv.h loader/boot.h drv/qspi.h
-	cc -std=c99 -O2 -Wall -Wextra -Werror -I../test -Itools -Iloader -Idrv -o $@ tools/test_nvcrc.c tools/nvimage.c loader/boot.c drv/qspi.c
+tools/test_nvcrc.host: tools/test_nvcrc.c $(NV_DEP)
+	cc $(NV_FLAGS) -O2 -I../test -o $@ tools/test_nvcrc.c $(filter-out tools/v90nv.c,$(NV_SRC))
 tools/v90nv.host: $(NV_DEP)
 	cc $(NV_FLAGS) -O2 -o $@ $(NV_SRC)
 tools/v90nv.arm: $(NV_DEP)
@@ -112,10 +112,16 @@ ht8xxv2-server:
 ht8xxv2-archive:
 	$(MAKE) -C ../arch HT8XXV2=1 v90arch-arm
 else
-parts: tools/v90nv$(if $(HT812),-ht812).arm build/v90d.bbs.gz
+parts: tools/v90nv$(if $(HT812),-ht812).arm build/v90d.bbs.gz build/prog/id
 	$(MAKE) -s -C ../srv v90d-arm
 	$(MAKE) -s -C ../arch v90arch-arm
 endif
+
+# the programs that go into the flash partition "prog" and not into the image
+# (tools/mkprog.py, prog.sh); the image carries the ID of its own pack
+build/prog/id: build/vpn/openvpn tools/mkprog.py
+	@mkdir -p build/prog
+	python3 tools/mkprog.py build/prog/prog.bin $@ openvpn=build/vpn/openvpn
 
 # the list of boards in the image, gzipped (the initramfs is RAM; the daemon
 # reads it through zcat): -9 -n, no name and no time, the same octets from
@@ -236,21 +242,20 @@ release: loader tools/v90nv.host $(if $(ALLOW_DEBUG),,release-image)
 	$(if $(DVF9919),$(MAKE) -C loader SOC=dvf9919 DTB=$(DTB9919))
 	$(if $(DVF9919),tools/test_dvf9919_tree.sh $(KOUT)/scripts/dtc/dtc $(DTB) $(DTB9919))
 	@mkdir -p $(REL)
-	@printf 'v90d: this partition is not used. It is here because the stock boot\nloader only starts a set whose third part names the other two.\n' > $(REL)/prog.txt
 	python3 tools/mkuimage.py $(REL_ZIMAGE) $(REL_UIMAGE802) $(VERSION) ht802
 	python3 tools/mkuimage.py $(REL_ZIMAGE801) $(REL_UIMAGE801) $(VERSION) ht801
 	python3 tools/mkuimage.py $(REL_ZIMAGE813) $(REL_UIMAGE813) $(VERSION) ht813
 	python3 tools/mkgsfw.py build -o $(REL_FILE) --version $(REL_VERSION) --bits $(REL_BITS) \
-	    --core loader/build/loader.uimage --base $(REL_UIMAGE802) --prog $(REL)/prog.txt \
+	    --core loader/build/loader.uimage --base $(REL_UIMAGE802) --prog build/prog/prog.bin \
 	    $(if $(DVF9919),--core-dvf9919 $(LOADER9919))
 	python3 tools/mkgsfw.py verify $(REL_FILE)
 	$(if $(DVF9919),python3 tools/mkgsfw.py verify $(REL_FILE) --cpu dvf9919)
 	$(if $(DVF9919),python3 tools/mkgsfw.py verify $(REL_FILE) --cpu dvf9919 --generation 0 --required-bits 0000:0000:0000:03ff)
 	python3 tools/mkgsfw.py build -o $(REL_FILE801) --model ht801 --version $(REL_VERSION) \
-	    --core loader/build/loader.uimage --base $(REL_UIMAGE801) --prog $(REL)/prog.txt
+	    --core loader/build/loader.uimage --base $(REL_UIMAGE801) --prog build/prog/prog.bin
 	python3 tools/mkgsfw.py verify $(REL_FILE801) --model ht801
 	python3 tools/mkgsfw.py build -o $(REL_FILE813) --model ht813 --version $(REL_VERSION) \
-	    --core loader/build/loader.uimage --base $(REL_UIMAGE813) --prog $(REL)/prog.txt
+	    --core loader/build/loader.uimage --base $(REL_UIMAGE813) --prog build/prog/prog.bin
 	python3 tools/mkgsfw.py verify $(REL_FILE813) --model ht813
 	@python3 tools/mkgsfw.py extract $(REL_FILE) $(REL)/flash > /dev/null
 	$(MAKE) -s -C loader release-test CORE=$(CURDIR)/$(REL)/flash/ht802core.bin BASE=$(CURDIR)/$(REL)/flash/ht802base.bin ZIMAGE=$(CURDIR)/$(REL_ZIMAGE)
@@ -259,6 +264,7 @@ release: loader tools/v90nv.host $(if $(ALLOW_DEBUG),,release-image)
 	  tools/v90nv.host -f $(REL)/box.bin check $(REL_FILE) && tools/v90nv.host -f $(REL)/box.bin check $(REL_UIMAGE802); \
 	  r=$$?; rm -f $(REL)/box.bin $(REL)/box.uimage; exit $$r
 	@ls -l $(REL_FILE) $(REL_FILE801) $(REL_FILE813)
+	@tools/roomleft.sh -f $(REL_FILE) $(REL_FILE801) $(REL_FILE813)
 	@tools/roomleft.sh $(REL_UIMAGE802) $(REL_UIMAGE801) $(REL_UIMAGE813)
 
 # The HT812 (boards 9610005015A and 9610005015B, DVF9919; BOARDS.md). Its
@@ -279,10 +285,9 @@ release-ht812: tools/v90nv-ht812.host
 	tools/test_ht812_tree.sh $(KOUT)/scripts/dtc/dtc $(DTB9919) $(DTB812) $(DTB812GMII)
 	cat $(KOUT)/arch/arm/boot/zImage $(DTB812) > $(REL_ZIMAGE812)
 	$(MK812) DTB=$(DTB812) DTB_RGMII=$(DTB812GMII)
-	@printf 'v90d: this partition is not used. It is here because the stock boot\nloader only starts a set whose third part names the other two.\n' > $(REL)/prog.txt
 	python3 tools/mkuimage.py $(REL_ZIMAGE812) $(REL_UIMAGE812) $(VERSION) ht812
 	python3 tools/mkgsfw.py build -o $(REL_FILE812) --model ht81x --version $(REL_VERSION) \
-	    --core loader/build/ht812/loader.uimage --base $(REL_UIMAGE812) --prog $(REL)/prog.txt
+	    --core loader/build/ht812/loader.uimage --base $(REL_UIMAGE812) --prog build/prog/prog.bin
 	python3 tools/mkgsfw.py verify $(REL_FILE812) --model ht81x
 	python3 tools/mkgsfw.py verify $(REL_FILE812) --model ht81x --cpu '' --generation 0 --required-bits 0000:0000:0000:000f
 	@python3 tools/mkgsfw.py extract $(REL_FILE812) $(REL)/flash-ht812 > /dev/null
@@ -292,6 +297,7 @@ release-ht812: tools/v90nv-ht812.host
 	$(MAKE) -s -C loader build/flash_decide_ht812
 	V90NV=$(CURDIR)/tools/v90nv-ht812.host python3 tools/test_ht812.py $(REL_FILE812) $(REL_UIMAGE812)
 	@ls -l $(REL_FILE812)
+	@tools/roomleft.sh -f $(REL_FILE812)
 	@tools/roomleft.sh $(REL_UIMAGE812)
 
 # the running system's flash tool: the plain commands, and what it does to a
@@ -303,9 +309,11 @@ test-v90nv-host: tools/v90nv.host tools/test_nvcrc.host
 	tools/test_v90nv.sh tools/v90nv.host
 	@$(MAKE) -s -C loader build/flash_decide build/flash_decide_dvf9919
 	python3 tools/test_v90nv_boot.py
+	python3 tools/test_v90nv_prog.py
 test-v90nv: test-v90nv-host tools/v90nv.arm
 	tools/test_v90nv.sh tools/v90nv.arm $(QEMU)
 	V90NV="$(QEMU) $(CURDIR)/tools/v90nv.arm" python3 tools/test_v90nv_boot.py
+	V90NV="$(QEMU) $(CURDIR)/tools/v90nv.arm" python3 tools/test_v90nv_prog.py
 
 # what of the release can be tested on the build machine alone: the flash
 # tool built for it, the firmware file, the box's scripts (loader/ and drv/
@@ -317,7 +325,8 @@ test-host: test-v90nv-host
 	tools/test_quiet.sh
 	tools/test_bbsfetch.sh
 	tools/test_fwupdate.sh
-	tools/test_ntpsync.sh
+	tools/test_prog.sh
+	tools/test_udhcpc.sh
 	python3 tools/test_mkgsfw.py
 	python3 tools/test_release.py
 

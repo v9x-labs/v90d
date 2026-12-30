@@ -1,7 +1,7 @@
 /* See faxlog.h. Ours; written for this project. */
 #include <string.h>
 #include "faxlog.h"
-#include "sbuf.h"
+#include "zone.h"
 
 #define COUNT(a) (sizeof (a) / sizeof *(a))
 #define OURS 0x80u                      /* in fax_event_t.what */
@@ -382,7 +382,7 @@ int faxlog_text(const faxstore_t *s, const fax_t *f, char *buf, size_t cap)
     sb_init(&b, buf, cap);
     sb_puts(&b, "Fax"); if (f->id) put_n(&b, " ", f->id);
     put_n(&b, ", line ", f->port);
-    if (f->time) { sb_puts(&b, ", "); sb_time(&b, f->time, ' ', " UTC"); }
+    if (f->time) { sb_puts(&b, ", "); sb_local(&b, f->time, ' ', 1); }
     sb_puts(&b, "\nFrom (TSI): "); if (r->tsi.n) put_id(&b, &r->tsi); else sb_puts(&b, "no number given");
     if (r->sub.n) { sb_puts(&b, "\nSubaddress (SUB): "); put_id(&b, &r->sub); }
     if (r->sid.n) { sb_puts(&b, "\nSender's identity (SID): "); put_id(&b, &r->sid); }

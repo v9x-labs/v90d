@@ -8,7 +8,7 @@ static rfc2217_t T;
 static uint8_t data[256], rep[1024];
 static size_t dn, rn;
 
-static void feed(const uint8_t *in, size_t n) { rfc2217_rx(&T, in, n, data, &dn, rep, &rn, sizeof rep); }
+static void feed(const uint8_t *in, size_t n) { T.purge = 0; rfc2217_rx(&T, in, n, data, &dn, rep, &rn, sizeof rep); }
 #define FEED(...) do { static const uint8_t m_[] = { __VA_ARGS__ }; feed(m_, sizeof m_); } while (0)
 #define SAME(p, n, ...) do { static const uint8_t w_[] = { __VA_ARGS__ }; CHECK_EQ_I((int)(n), (int)sizeof w_); \
     CHECK((n) == sizeof w_ && memcmp((p), w_, sizeof w_) == 0); } while (0)
@@ -61,10 +61,50 @@ static void test_tx(void)
 {
     static const uint8_t in[] = { 1, 255, 2 };
     uint8_t out[8]; size_t taken, n;
-    n = rfc2217_tx(in, 3, out, sizeof out, &taken);
+    rfc2217_init(&T);
+    n = rfc2217_tx(&T, in, 3, out, sizeof out, &taken);
     SAME(out, n, 1, 255, 255, 2); CHECK_EQ_I((int)taken, 3);
-    n = rfc2217_tx(in, 3, out, 2, &taken);         /* no room for the doubled IAC: it waits */
+    n = rfc2217_tx(&T, in, 3, out, 2, &taken);         /* no room for the doubled IAC: it waits */
     SAME(out, n, 1); CHECK_EQ_I((int)taken, 1);
+    /* RFC 854: a CR is followed by LF or NUL, also when the next octet comes later */
+    n = rfc2217_tx(&T, (const uint8_t *)"a\r\nb\r", 5, out, sizeof out, &taken);
+    SAME(out, n, 'a', '\r', '\n', 'b', '\r');
+    n = rfc2217_tx(&T, (const uint8_t *)"c", 1, out, sizeof out, &taken);
+    SAME(out, n, 0, 'c');
+    /* binary (RFC 856): as it is */
+    FEED(255, 253, 0);
+    n = rfc2217_tx(&T, (const uint8_t *)"\rd", 2, out, sizeof out, &taken);
+    SAME(out, n, '\r', 'd');
+}
+
+/* a value no serial port has: the answer is the one in force */
+static void test_values(void)
+{
+    uint8_t o[16]; size_t n;
+    static const uint8_t in[] = { 'a', 255, 250, 44, 12, 2, 255, 240, 'b' };
+    rfc2217_init(&T);
+    FEED(255, 251, 44);
+    FEED(255, 250, 44, 2, 9, 255, 240);  SAME(rep, rn, 255, 250, 44, 102, 8, 255, 240);
+    FEED(255, 250, 44, 3, 6, 255, 240);  SAME(rep, rn, 255, 250, 44, 103, 1, 255, 240);
+    FEED(255, 250, 44, 3, 3, 255, 240);  SAME(rep, rn, 255, 250, 44, 103, 3, 255, 240);
+    FEED(255, 250, 44, 4, 4, 255, 240);  SAME(rep, rn, 255, 250, 44, 104, 1, 255, 240);
+    /* break on, the query, off */
+    FEED(255, 250, 44, 5, 5, 255, 240);  SAME(rep, rn, 255, 250, 44, 105, 5, 255, 240);
+    FEED(255, 250, 44, 5, 4, 255, 240);  SAME(rep, rn, 255, 250, 44, 105, 5, 255, 240);
+    FEED(255, 250, 44, 5, 6, 255, 240);  SAME(rep, rn, 255, 250, 44, 105, 6, 255, 240);
+    /* are you there */
+    FEED(255, 246); SAME(rep, rn, '\r', '\n', '[', 'y', 'e', 's', ']', '\r', '\n');
+    /* octets lost: told only if the mask has it */
+    CHECK_EQ_I((int)rfc2217_overrun(&T, o, sizeof o), 0);
+    FEED(255, 250, 44, 10, 2, 255, 240); SAME(rep, rn, 255, 250, 44, 110, 2, 255, 240);
+    n = rfc2217_overrun(&T, o, sizeof o); SAME(o, n, 255, 250, 44, 106, 2, 255, 240);
+    /* a purge stops the reading until the owner has done it */
+    n = rfc2217_rx(&T, in, sizeof in, data, &dn, rep, &rn, sizeof rep);
+    CHECK_EQ_I((int)n, 8); CHECK_EQ_I(T.purge, 2); SAME(data, dn, 'a');
+    CHECK_EQ_I((int)rfc2217_rx(&T, in + 8, 1, data, &dn, rep, &rn, sizeof rep), 0);
+    T.purge = 0;
+    n = rfc2217_rx(&T, in + 8, 1, data, &dn, rep, &rn, sizeof rep);
+    CHECK_EQ_I((int)n, 1); SAME(data, dn, 'b');
 }
 
 static void test_comport(void)
@@ -96,6 +136,14 @@ static void test_comport(void)
     /* a baud rate with an IAC in it comes doubled, and goes back doubled */
     FEED(255, 250, 44, 1, 0, 0, 255, 255, 0, 255, 240);
     SAME(rep, rn, 255, 250, 44, 101, 0, 0, 255, 255, 0, 255, 240);
+    /* flow control: both directions, the inbound one alone, the queries, a value that is none */
+    FEED(255, 250, 44, 5, 13, 255, 240); SAME(rep, rn, 255, 250, 44, 105, 14, 255, 240);
+    FEED(255, 250, 44, 5, 3, 255, 240);  SAME(rep, rn, 255, 250, 44, 105, 3, 255, 240);
+    FEED(255, 250, 44, 5, 13, 255, 240); SAME(rep, rn, 255, 250, 44, 105, 16, 255, 240);
+    FEED(255, 250, 44, 5, 15, 255, 240); SAME(rep, rn, 255, 250, 44, 105, 15, 255, 240);
+    FEED(255, 250, 44, 5, 13, 255, 240); SAME(rep, rn, 255, 250, 44, 105, 15, 255, 240);
+    FEED(255, 250, 44, 5, 0, 255, 240);  SAME(rep, rn, 255, 250, 44, 105, 3, 255, 240);
+    FEED(255, 250, 44, 5, 99, 255, 240); SAME(rep, rn, 255, 250, 44, 105, 3, 255, 240);
     /* suspend and resume: no answer */
     FEED(255, 250, 44, 8, 255, 240);
     CHECK_EQ_I(T.suspended, 1); CHECK_EQ_I((int)rn, 0);
@@ -107,7 +155,7 @@ static void test_comport(void)
     FEED(255, 250, 44, 0, 255, 240);
     CHECK((int)rn > 6 && rep[3] == 100 && memcmp(rep + 4, "v90d", 4) == 0);
     /* data around a subnegotiation is data */
-    FEED('x', 255, 250, 44, 12, 1, 255, 240, 'y');
+    FEED('x', 255, 250, 44, 5, 8, 255, 240, 'y');
     SAME(data, dn, 'x', 'y');
 }
 
@@ -141,6 +189,7 @@ int main(void)
     test_hello_and_negotiation();
     test_data();
     test_tx();
+    test_values();
     test_comport();
     test_modemstate();
     T_REPORT("rfc2217");

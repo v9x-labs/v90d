@@ -521,12 +521,12 @@ int main(int argc, char **argv)
     /* What pppd 2.5.1 does by itself (first call) was read off its log and
      * is pinned here; the other calls turn its options one way and another. */
     static const call_t calls[] = {
-        { "with its own defaults", "", 300000, 40000, 60000, "deflate", "deflate", "Deflate (15) compression enabled" },
+        { "with its own defaults", "", 300000, 40000, 60000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
         { "deflate 12,10 (it decompresses with 4 KiB, compresses with 1 KiB)", "deflate 12,10", 80000, 0, 30000, "deflate", "deflate", "Deflate (12/10) compression enabled" },
         { "nodeflate (BSD-Compress is all it offers)", "nodeflate", 40000, 0, 10000, "none", "none", "rcvd [CCP ConfRej id=0x1 <bsd v1 15>]" },
-        { "nobsdcomp nodeflatedraft (RFC 1979 number only)", "nobsdcomp nodeflatedraft", 80000, 0, 30000, "deflate", "deflate", "Deflate (15) compression enabled" },
+        { "nobsdcomp nodeflatedraft (RFC 1979 number only)", "nobsdcomp nodeflatedraft", 80000, 0, 30000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
         { "noccp", "noccp", 40000, 0, 10000, "none", "none", "sent [LCP ProtRej" },
-        { "novj (no Van Jacobson header compression either way)", "novj", 40000, 0, 10000, "deflate", "deflate", "Deflate (15) compression enabled" },
+        { "novj (no Van Jacobson header compression either way)", "novj", 40000, 0, 10000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
     };
     static const double one[1] = { 1.0 };
     static char conf[300], log[300], err[CFG_ERR_MAX];
@@ -558,9 +558,9 @@ int main(int argc, char **argv)
 
     cfg_default(&c);
     strcpy(c.line_number, "5551234"); c.rings = 1;
-    c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+    c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
     c.status_port = 8080;
-    CHECK_EQ_I(c.compression, 1);
+    CHECK(c.deflate == 1 && c.mppc == 1);
     CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
 
     CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);

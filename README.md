@@ -20,7 +20,7 @@ the stock firmware stays in the box, one click away.
 
 - Answers a modem on either phone port: V.92, V.90, V.34, V.32bis, V.22bis,
   V.22, V.21, Bell 212A and Bell 103, with V.42 error correction and V.42bis / V.44
-  compression.
+  compression, or MNP with class 5 compression (`mnp`, off by default).
 - Can also offer the two pre-V.90 56k schemes to a modem that speaks one:
   x2 (U.S. Robotics, 1997) and K56flex (1996, experimental). Both are
   answering only, off by default, and share one call at a time; see "Modems".
@@ -28,7 +28,7 @@ the stock firmware stays in the box, one click away.
   Van Jacobson TCP/IP header compression (RFC 1144: Windows' "Use IP
   header compression", classic Mac OS, BinModem), which makes typing in a
   remote session much quicker at modem speeds;
-  MPPE encryption for any caller that asks for it, with no setting (MS-CHAPv2
+  MPPE encryption for a client that asks for it, or required of all (MS-CHAPv2
   is offered first; 128-bit keys, or 40/56-bit for Windows 9x/ME without
   the 128-bit upgrade), compressed first when the caller asks for both, NAT to the
   network on the Ethernet port, DNS handed to the
@@ -241,6 +241,19 @@ seconds. The number is fixed. Netstalgia answers the same number the same
 way. The marker is within about 5 ms of its time: the box works in 10 ms
 blocks.
 
+## Multilink
+
+A client with two modems can use both lines at once as one connection
+(Multilink PPP, RFC 1990). It is off by default. Turn it on on Internet / PPP,
+and set **Links** to 2 for the user on Users. The computer dials both lines
+and logs in on each with the same name. The two lines then have one address,
+and carry parts of the same packets, each by its speed. When one line ends,
+the connection goes on with the other, and the line can be dialled again.
+
+With Links at 1 a second line of the same computer is hung up, and also when
+there is no memory left for it; the first one goes on. Another computer that
+logs in with the same name gets a connection of its own.
+
 ## Fax
 
 Set a **fax number** on Status > Fax and a fax machine that dials it, on
@@ -309,11 +322,11 @@ Neverwinter Nights dials **1 696 738 4825** (NWN-REV-IVAL) and reaches the reviv
 **Telnet** says `Calling` and the name, then joins a board or text service.
 The call ends when the service hangs up.
 
-Put up to 16 numbers of your own under **Services**, on the **Numbers** page (number, host,
+Put up to 16 numbers of your own on the **Dialplan** page (number, host,
 port, raw or telnet, a name); a host on your own network is fine. The box
 also answers the numbers in [Netstalgia](https://netstalgia.online)'s
 signed list of services, which it fetches once a day (switch it off on the
-same tab and it never asks). Your numbers come first. The list as it was
+same page and it never asks). Your numbers come first. The list as it was
 at the release ([lists/services.txt](lists/services.txt)) is in the image.
 
 ## The callers' names
@@ -348,7 +361,7 @@ has IPv4 the callers' IPv4 goes out as IPv4 as before.
 
 ## The terminal menu
 
-With **Terminal menu** on (Services, Numbers page), a caller who dials a
+With **Terminal menu** on (Dialplan page), a caller who dials a
 port's Internet number with a terminal program (HyperTerminal, Telix,
 minicom) gets Netstalgia's main menu instead of silence: the planet and
 the wordmark in ANSI art, "ANSI colour? Y/n" (n: plain ASCII), then a
@@ -412,6 +425,27 @@ names itself `v90d` (NAS-Identifier) and sends its LAN address, the port
 the number dialled (Called-Station-Id). A WebTV box's built-in login is
 never sent.
 
+An accept can limit the call: its length (Session-Timeout), the time without
+traffic (Idle-Timeout) and the user's calls at a time (Port-Limit). An
+address for the client (Framed-IP-Address) must be the one the port gives its
+client; any other counts as a reject, and the log says so. With multilink on,
+a Port-Limit of 2 or more lets the user join both lines; without one the user
+has one line to a connection.
+
+**Accounting** (RFC 2866) is a switch of its own on the same page, off until
+you turn it on, with its own port (1813). Each client's call is then reported
+when its IP comes up and when it ends, with the user, the address, the length,
+the octets and packets each way and the reason for the end; and in between as
+often as the RADIUS server asks for the user (Acct-Interim-Interval) or as the
+page says. Each line of a multilink connection has a report of its own, with
+the octets of that line, framing included, and the packets of the whole
+connection on one of them; Acct-Multi-Session-Id is the same for all its lines
+and Acct-Link-Count says how many it has had. The Class of the accept goes back
+unchanged. Session names (Acct-Session-Id) begin with 64 random bits drawn at
+each start of the daemon, so they do not repeat after a restart. A report
+without an answer is sent again for several minutes and then given up, with a
+line in the log; calls never wait for it.
+
 The daemon's log has a line for each login that went to the server, such as
 `login "alice" (PAP): RADIUS rejected, local list accepted`, and each call's
 log says the same ("Login:").
@@ -472,7 +506,13 @@ The commands:
 | `ATA` | answer a ringing line (`RING` is shown; `ATS0=n` answers after n rings) |
 | `ATH` | hang up |
 | `+++` | back to commands during a call, with S12 of silence either side; `ATO` goes back to it |
-| `AT+MS=V90` | the modulations offered: `V90`, `V34` (the default), `V32B`, `V22B`, `V22`, `V21`, each with those below it; `AT+MS?` shows it |
+| `AT+MS=V90` | the modulations offered: `V92`, `V90`, `V34` (the default when dialling), `V32B`, `V32`, `V22B`, `V22`, `V21`, each with those below it; `AT+MS=V34,1,0,28800,0,28800` also caps the rates sent and received; `AT+MS?` shows it. The settings of the box stay the limit |
+| `AT+ES=3,0,2` | V.250's error control: when we call `1` none, `3,0` if the far end has it (the default), `3,2` or hang up, `3,3` V.42 or hang up; the third number the same for a call we answer: `1`, `2` (the default), `4`, `5`. `AT\N0`, `\N3`, `\N2`, `\N4` do both at once |
+| `AT+DS=3`, `AT+DS44=3` | V.42bis and V.44 compression: `0` off, `1` sent only, `2` received only, `3` both; `AT%C0` and `AT%C1` switch both kinds. MNP 5 is taken only with `AT+DS=3` |
+| `AT+MR=1`, `AT+ER=1`, `AT+DR=1` | report the modulation and rates, the error control and the compression before `CONNECT` |
+| `AT+GMI`, `+GMM`, `+GMR`, `+GCAP` | who we are and what we have; several extended commands on a line have `;` between them |
+| `AT&W` | keep the settings until the box restarts: `ATZ` and the next connection bring them back, `AT&F` the defaults |
+| `ATX0`, `AT&C0` | `CONNECT` without its text; DCD always on |
 | `ATE`, `ATV`, `ATQ`, `ATZ`, `AT&F`, `AT&D`, `ATI`, `A/` | as on any Hayes modem |
 | `ATSn=v`, `ATSn?` | S0 rings to answer, S7 seconds to connect (50), S8 the comma (2), S12 the guard time |
 | `ATI6` | the call, this one or the last, as a US Robotics modem's link diagnostics: characters, octets and V.42 blocks each way, blocks resent, retrains, the modulation, protocol and compression, both rates (`Speed 49333/31200`, from / to the far end), SNR, how long, and why it ended |
@@ -481,9 +521,60 @@ The commands:
 V.42 and V.42bis are used when the far end has them. `CONNECT` gives the
 rate from the far end, then (with `\V1`) `/ARQ` when V.42 is up, the
 modulation (`V90`, `V34`, `V32`, `V22BIS`, ...), and `/LAPM` with
-`/V42BIS` or `/V44` when compression is on; a call without error
+`/V42BIS` or `/V44` when compression is on (an MNP caller of a phone port:
+`/MNP`, with `/MNP5` when class 5 is on; `+DR: MNP5`); a call without error
 control reads `CONNECT 19200/V34`. Results so far are in [BOARDS.md](BOARDS.md) (the HT813): V.90
 at about 40 000 bit/s down when dialling v90d on another box.
+
+## A phone port as a modem for your computer
+
+A program that answers calls through a modem on a serial port (a bulletin
+board, a terminal program, a PPP server of your own) can have a phone port of
+the box for that modem. It is **off until you turn it on**: under Phone Lines,
+give the port a TCP port (Serial port (RFC 2217); each phone port has its own,
+`serial_port` in `[line]` and `[line2]`). Connect to it as to the dial-out
+modem's telnet port above: with a virtual COM port driver that speaks RFC 2217,
+with `rfc2217://192.168.1.2:2301` in pyserial, or with `telnet` to type the
+commands yourself.
+
+While a computer is connected, a call to the port's number rings there: `RING`
+and RI. The box does not answer it; the computer does, with `ATA`, or by itself
+after `ATS0=1`. Then come `CONNECT`, DCD and the call's data. `+++` and `ATH`
+or DTR off hang up, and so does closing the connection. The commands are those
+of the dial-out modem but for `ATD`, which is an error: the box cannot ring its
+phone ports. The port's settings are the most a call may have, and the
+commands can only take from them.
+**A computer that is connected and does not answer leaves the caller ringing.**
+
+To keep the port's number for the box and give the computer numbers of its
+own, list them under Numbers to answer, as the caller dials them: up to 16
+numbers or patterns with commas between them,
+`serial_numbers = 5551234, _555[2-5]XXX, _77.` (the patterns of the Numbers page:
+`X` any digit, `Z` 1 to 9, `N` 2 to 9, `[2-5]` a range, a last dot one or more
+digits). Then only those are the computer's. A listed number is never answered
+by the box: with no computer connected it rings until the caller gives up, as
+with a modem that is switched off. Every other number, the port's own too, is
+answered as without a serial port; list the port's own number to give it to the
+computer. Faxes, boards, services, the time service and the other port's number go before
+a pattern, and one of those listed itself is refused. With the TCP port at 0
+the list is kept and has no effect.
+
+With nobody connected and no numbers listed the port works as without this setting. Boards, services
+and numbers with a service of their own are answered by the box as before,
+and so is every call on a port whose service is Saturn. One computer at a
+time on each port, only on the box's Ethernet, **with no password and not
+encrypted**: anyone on your network can connect, unless you give the
+Allowed IPs: up to 16 addresses or subnets,
+`serial_allow = 192.168.1.20, 192.168.2.0/24`. The box looks at the IP the
+connection comes from. An empty list is the box's own network: the subnet of its
+LAN address at that moment, so not an outside address that your router passes
+on, and nobody without a LAN address. A list that is not empty is all there is:
+name your own network too if it is to connect. Any other IP gets no answer at
+all and is not logged. A change counts for the next connection, and an IP that
+is no longer allowed (also because the box's address has changed) is
+disconnected when it has no call. The Status page shows which IP is connected
+and for how long, the line settings, the control lines as lights (RI is lit for
+as long as the line is ringing, pauses included) and the octets.
 
 ## What it is made of
 

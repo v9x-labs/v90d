@@ -333,7 +333,8 @@ from RAM; nothing was written to the flash.
     32,756 octets; a larger file is still kept as one copy).
   - `base` of the same set (0x2E0000 or 0x5E0000): stock header, at + 0x200
     the system image.
-  - `prog` of the same set: stock header and a few octets of text.
+  - `prog` of the same set: stock header, a stub of text, and behind it our
+    extra programs (DESIGN.md, "The extra programs in prog").
   The stock boot loader reads only the length each header names, so the
   count and the settings inside `core` do not enter its checksum.
 - **What the stock upgrade erases**: the whole target partition of every

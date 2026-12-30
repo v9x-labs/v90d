@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
@@ -169,6 +170,19 @@ int tun_set_mtu(const char *name, int mtu)
     return r < 0 ? -1 : 0;
 }
 
+/* A client gets IPv4 only (there is no IPV6CP), so its device has no IPv6. A
+ * kernel without IPv6 has no such file. */
+static void no_ipv6(const char *name)
+{
+    char path[64];
+    int fd;
+    snprintf(path, sizeof path, "/proc/sys/net/ipv6/conf/%s/disable_ipv6", name);
+    fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    if (write(fd, "1", 1) < 0) { }
+    close(fd);
+}
+
 int tun_open(const char *name, uint32_t local, uint32_t peer, int mtu)
 {
     struct ifreq ifr;
@@ -183,13 +197,15 @@ int tun_open(const char *name, uint32_t local, uint32_t peer, int mtu)
     memset(&ifr, 0, sizeof ifr);
     ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
     strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
-    if (ioctl(fd, TUNSETIFF, &ifr) < 0 || if_setup(name, local, peer, mtu) < 0) {
-        err = errno;
-        close(fd);
-        errno = err;
-        return -1;
-    }
+    if (ioctl(fd, TUNSETIFF, &ifr) < 0) goto fail;
+    no_ipv6(name);
+    if (if_setup(name, local, peer, mtu) < 0) goto fail;
     return fd;
+fail:
+    err = errno;
+    close(fd);
+    errno = err;
+    return -1;
 }
 
 int tun_open6(const char *name, int mtu, const uint8_t prefix[16], int plen)

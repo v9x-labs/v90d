@@ -73,7 +73,8 @@ static void report(pppcall_t *c)
         s->ip_up != o->ip_up || s->v42_state != o->v42_state) {
         snprintf(line, sizeof line, "%s: V.42 %s%s, PPP %s%s%s%s", state_name[s->state],
                  s->error_control ? (s->ec_protocol == V90M_EC_PROTO_MNP ? "MNP" : "LAPM") : s->v42_state == V90M_EC_ASYNC ? "none (start-stop)" : "detecting",
-                 !(s->comp_tx || s->comp_rx) ? "" : s->comp_alg == V90M_EC_COMP_V44 ? " + V.44" : " + V.42bis",
+                 !(s->comp_tx || s->comp_rx) ? "" : s->comp_alg == V90M_EC_COMP_V44 ? " + V.44" :
+                 s->comp_alg == V90M_EC_COMP_MNP5 ? " + MNP 5" : " + V.42bis",
                  (unsigned)s->ppp_phase < 5 ? phase_name[s->ppp_phase] : "?",
                  s->ip_up ? ", IP up" : "", s->peer_name[0] ? ", user " : "", s->peer_name);
         c->cfg.log(line);

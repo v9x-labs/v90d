@@ -8,7 +8,7 @@
  *
  * Plain HTML: a few tables of text inputs, selects and checkboxes, a Save
  * button below the settings (and one out of sight first, for Enter), the Add
- * buttons of the Users and Numbers tables (/ui.js adds a row at once; without
+ * buttons of the Users and Dialplan tables (/ui.js adds a row at once; without
  * it Add posts), nothing from elsewhere. It posts application/x-www-form-urlencoded with these
  * fields:
  *
@@ -35,7 +35,7 @@
  *   compression       on | off (PPP compression, [ppp])
  *   admin_password    new password of this page, empty = keep
  *   admin_clear       1 = remove the password of this page
- *   add               the Add button of the Users and Numbers pages (any
+ *   add               the Add button of the Users and Dialplan pages (any
  *                     value): saved as ever, then the page with an empty row
  *   netstalgia        on | off: answer the numbers of Netstalgia's list of
  *                     services too ([services])
@@ -95,8 +95,8 @@
 #include "config.h"
 #include "dcprof.h"
 
-#define SETTINGS_HTML_MAX  36864  /* settings_render_html never needs more */
-#define SETTINGS_BODY_MAX  8192   /* a browser's post of the whole form with
+#define SETTINGS_HTML_MAX  39936  /* settings_render_html never needs more */
+#define SETTINGS_BODY_MAX  9216   /* a browser's post of the whole form with
                                      every field at its longest fits */
 #define SETTINGS_MSG_MAX   160    /* messages of settings_apply fit */
 
@@ -124,7 +124,7 @@ enum { SETTINGS_ALL, SETTINGS_LINE, SETTINGS_MODEM, SETTINGS_USERS, SETTINGS_NET
        /* the Consoles page (/dreamcast, /dreamcast2): the dreamcast switches
         * and the saturn matchmaking switch, per port */
        SETTINGS_CONSOLES, SETTINGS_CONSOLES2,
-       /* the Numbers page (/services, under Services): the owner's numbers that connect
+       /* the Dialplan page (/services): the owner's numbers that connect
         * straight to a service, the switch for Netstalgia's, and
         * Netstalgia's list as it is (settings_set_svc_rows). Not on the
         * page of all settings. */
@@ -140,7 +140,7 @@ enum { SETTINGS_ALL, SETTINGS_LINE, SETTINGS_MODEM, SETTINGS_USERS, SETTINGS_NET
         * (settings_set_fax) and the settings of [fax] */
        SETTINGS_FAX, SETTINGS_PAGES };
 int settings_render_page(const cfg_t *c, int page, int saved, const char *error, char *buf, size_t cap);
-/* The same with add: one more empty row on the Users and Numbers pages (the
+/* The same with add: one more empty row on the Users and Dialplan pages (the
  * Add button: the page saved, then shown again with a row to fill in). Those
  * pages show their entries, and one empty row while there is none. */
 int settings_render_page_add(const cfg_t *c, int page, int saved, int add, const char *error, char *buf, size_t cap);
@@ -181,12 +181,65 @@ void settings_set_two_ports(int two);
  * ports' Modem page is called Modem (FXS); without, /dialout does not
  * resolve and no page shows the dial-out settings. The default is none. */
 void settings_set_fxo(int fxo);
-/* Netstalgia's numbers for the Numbers page: fn writes them as <tr> rows
+/* Netstalgia's numbers for the Dialplan page of the settings c: fn writes them as <tr> rows
  * of four cells (number, name, mode, host:port) into buf[0..cap) and
  * returns how many octets, *left the number of entries that did not fit
  * or were not shown. NULL (the default): no list. */
-typedef size_t (*settings_svc_rows_fn)(char *buf, size_t cap, int *shown, int *left);
+typedef size_t (*settings_svc_rows_fn)(const cfg_t *c, char *buf, size_t cap, int *shown, int *left);
 void settings_set_svc_rows(settings_svc_rows_fn fn);
+/* The numbers the daemon answers by itself, for the table "Built-in numbers"
+ * of the Dialplan page, after the lines' and the fax number: fn fills *n with
+ * entry i for the settings c, or returns 0 when there are no more. The row is
+ * at /services#id. NULL (the default): none. */
+typedef struct {
+    const char *id, *number, *name;
+    const char *href;           /* the page where it is set or shown */
+    int lines;                  /* bit 0: line 1 takes it, bit 1: line 2 */
+    const char *off;            /* why it does not answer now, NULL when it does */
+} settings_number_t;
+typedef int (*settings_numbers_fn)(const cfg_t *c, int i, settings_number_t *n);
+void settings_set_numbers(settings_numbers_fn fn);
+/* What keeps the number of a row on the Dialplan page from being reached,
+ * asked from the daemon, which works it out with the rules of a call. */
+enum { SETTINGS_ROW_OWN,        /* c->services[i] */
+       SETTINGS_ROW_LINE,       /* the number of line i + 1 */
+       SETTINGS_ROW_FAX,
+       SETTINGS_ROW_FIXED,      /* entry i of settings_numbers_fn */
+       SETTINGS_ROW_LIST,       /* entry i of Netstalgia's list */
+       SETTINGS_ROW_LISTS };    /* that list as a whole */
+enum { SETTINGS_BY_OWN, SETTINGS_BY_LINE, SETTINGS_BY_FAX, SETTINGS_BY_BBS, SETTINGS_BY_BOARD, SETTINGS_BY_PROTOWEB,
+       SETTINGS_BY_TIME, SETTINGS_BY_LIST,
+       SETTINGS_BY_SERIAL };    /* entry index % CFG_NUMS_MAX of serial_numbers of line index / CFG_NUMS_MAX + 1 */
+enum { SETTINGS_MARK_NEVER,     /* no dialling reaches it */
+       SETTINGS_MARK_WEBTV,     /* no line but WebTV ones, which take every call */
+       SETTINGS_MARK_WITH1,     /* reached only with the long distance 1 in front */
+       SETTINGS_MARK_WITHOUT1,  /* reached only without it */
+       SETTINGS_MARK_PREFIX,    /* reached only with *68 or *69 in front */
+       SETTINGS_MARK_CUT,       /* a pattern: some of its numbers end early */
+       SETTINGS_MARK_SATURN,    /* a pattern that a Saturn line does not use */
+       SETTINGS_MARK_UNKNOWN,   /* too many cases to go through */
+       SETTINGS_MARK_SUM,       /* of a list: more of its index numbers are never reached */
+       SETTINGS_MARK_BEING };   /* not worked out yet */
+typedef struct {
+    int kind;                   /* SETTINGS_MARK_*, the first one is the strongest */
+    int line;                   /* 0 = on every line, 1 or 2 = on that line only */
+    int by, index;              /* SETTINGS_BY_* and which one: what connects instead */
+    int cuts;                   /* 1 = it connects before the number is complete, 0 = it takes the whole number */
+    int more;                   /* how many others do so too */
+    int many;                   /* 1 = the row stands for many numbers */
+    const char *number;         /* the number of what connects instead */
+} settings_mark_t;
+#define SETTINGS_MARKS 2
+/* fn puts the marks of a row into m, the strongest first, and returns how
+ * many. NULL (the default): none are shown.
+ * begin is called when a page begins. */
+typedef int (*settings_marks_fn)(const cfg_t *c, int row, int i, settings_mark_t m[SETTINGS_MARKS]);
+void settings_set_marks(settings_marks_fn fn, void (*begin)(const cfg_t *c));
+/* 1 while the page being written shows settings in use, whose rows get marks */
+int settings_marks_on(void);
+/* a mark as HTML, for the rows of settings_svc_rows_fn: how many octets, 0 if
+ * it does not fit */
+size_t settings_mark_html(char *buf, size_t cap, const settings_mark_t *m);
 /* The received faxes for the Fax page: fn writes them as HTML into
  * buf[0..cap) and returns how many octets. NULL (the default): none. */
 typedef size_t (*settings_fax_fn)(char *buf, size_t cap);

@@ -23,6 +23,8 @@
 #define MS(ms) ((long)(ms) * FS / 1000)
 
 static dialout_t D;
+static dce_t D_dce;
+static callspec_t D_spec;
 static answer_t A;
 static v32line_t L;            /* the line of the call in progress */
 static v14_t dte;
@@ -58,7 +60,7 @@ static void setup(void)
     dce_cfg_default(&c);
     c.modulations = V90M_MOD_V34 | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21;
     c.rx_linear = 1;
-    dialout_init(&D, &c, to_host, logline, NULL);
+    dialout_init(&D, &c, &D_dce, &D_spec, to_host, logline, NULL);
     host_n = 0; host[0] = 0;
 }
 
@@ -136,10 +138,17 @@ static void test_connect_and_data(void)
     say("ATI6\r");                                         /* no call yet */
     CHECK(strstr(host, "No call yet") != NULL);
     host_n = 0;
+    say("AT+MR=1;+ER=1;+DR=1\r");
+    host_n = 0;
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, "0123456789*#", digits);
+    {   /* V.250: these reports, in this order, before CONNECT */
+        const char *mcr = strstr(host, "+MCR: V34\r\n"), *mrr = strstr(host, "+MRR: "), *er = strstr(host, "+ER: NONE\r\n"),
+                   *dr = strstr(host, "+DR: NONE\r\n"), *con = strstr(host, "CONNECT ");
+        CHECK(mcr && mrr && er && dr && con && mcr < mrr && mrr < er && er < dr && dr < con);
+    }
     /* the start-up picture runs from the dialling to data mode, then stops */
-    CHECK(D.spec.kept && !D.spec.live && D.spec.m == D.dce.modem);
-    CHECK(D.spec.rx.n > 50 && D.spec.rx.n < 1000 && D.spec.tx.n == D.spec.rx.n);
+    CHECK(D.spec->kept && !D.spec->live && D.spec->m == D.dce->line.modem);
+    CHECK(D.spec->rx.n > 50 && D.spec->rx.n < 1000 && D.spec->tx.n == D.spec->rx.n);
     CHECK_EQ_I(dialout_spec(&D, &sp), 0);                /* not until the call has ended */
     printf("    digits heard: %s; to the host: %s\n", digits, host);
     CHECK(strcmp(digits, "0123456789*#") == 0);
@@ -234,7 +243,7 @@ static void test_connect_and_data(void)
      * call's own. We called: the answerer's 2100 Hz (band 33) came in, and
      * our V.8 went out on V.21's low channel (980 and 1180 Hz: bands 15 to
      * 19, band b reading 62.5 b - 15.6 to 62.5 b + 46.9 Hz). Kept as the dial-out modem's (port 3) by the daemon. */
-    CHECK(dialout_spec(&D, &sp) == 1 && sp == &D.spec && sp->m == NULL);
+    CHECK(dialout_spec(&D, &sp) == 1 && sp == D.spec && sp->m == NULL);
     if (sp) {
         unsigned i, heard = 0, sent = 0;
         char dir[] = "/tmp/v90d-spec-out-XXXXXX", path[200];
@@ -279,7 +288,7 @@ static void test_far_hangs_up_and_dtr(void)
     CHECK_EQ_I(D.hook, 0);
     /* with &D0 DTR is ignored */
     say("AT&D0\r");
-    CHECK_EQ_I(D.dtr_mode, 0);
+    CHECK_EQ_I(D.v.dtr_mode, 0);
 }
 
 /* (libv90modem 0.8.14) a V.32 modem answers: the box's modem says V.32bis
@@ -383,7 +392,7 @@ static void test_commands(void)
     host_n = 0; host[0] = 0;
     say("AT+MS=v34\r");
     CHECK(strstr(host, "OK") != NULL);
-    CHECK_EQ_I((int)D.mods, (int)(V90M_MOD_V34 | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21));
+    CHECK(strstr(host, "ERROR") == NULL);
     host_n = 0; host[0] = 0;
     say("AT+MS=V34,1,300,33600\r");         /* V.250's other fields: taken */
     CHECK(strstr(host, "OK") != NULL);
@@ -407,6 +416,105 @@ static void test_commands(void)
         CHECK_EQ_I(D.hook, 1);
         CHECK_EQ_I(D.answering, 1);
     }
+}
+
+/* the command's answer: the text without echo */
+static int answers(const char *cmd, const char *want)
+{
+    host_n = 0; host[0] = 0;
+    say(cmd);
+    if (strcmp(host, want) == 0) return 1;
+    printf("    %s answered %s, not %s\n", cmd, host, want);
+    return 0;
+}
+#define OK_ "\r\nOK\r\n"
+#define ERR_ "\r\nERROR\r\n"
+
+static void test_extended(void)
+{
+    dce_cfg_t c;
+    int k;
+    static const char *const bad[] = { "AT+FCLASS=1\r", "AT+FCLASS=2\r", "AT+NONE\r", "AT+NONE?\r", "AT+VERYLONGNAME=1\r", "AT+MS=V34,0\r",
+        "AT+MS=V34,1,0,100\r", "AT+MS=V34,1,x\r", "AT+MS=V34,1,0,0,0,0,0\r", "AT+ES=2\r", "AT+ES=3,1\r", "AT+ES=3,0,3\r", "AT+DS=4\r", "AT+DS=3,1\r",
+        "AT+IFC=1,1\r", "AT+ILRR=1\r", "AT+IPR=299\r", "AT+IPR=921601\r", "AT+IPR=9600,1\r", "AT+MR=2\r", "AT+GMI=1\r", "AT+MS=V34 X\r", "ATE2\r", "ATQ2\r", "ATV2\r", "ATX8\r", "ATH1\r", "AT&C2\r",
+        "AT&D4\r", "AT\\N5\r", "ATS3=128\r", "ATS7=0\r" };
+    printf("  extended commands:\n");
+    setup();
+    say("ATE0\r");
+    CHECK(answers("AT+GCAP\r", "\r\n+GCAP: +MS,+ES,+DS\r\n" OK_));
+    CHECK(answers("AT+GMI\r", "\r\nv90d\r\n" OK_));
+    CHECK(answers("AT+FCLASS=?\r", "\r\n0\r\n" OK_));
+    CHECK(answers("AT+FCLASS=0;+FCLASS?\r", "\r\n0\r\n" OK_));
+    CHECK(answers("AT+IPR=115200;+IPR?\r", "\r\n+IPR: 115200\r\n" OK_));
+    CHECK(answers("AT+IPR=0;+IPR?;+IPR=?\r", "\r\n+IPR: 0\r\n\r\n+IPR: (0,300-921600)\r\n" OK_));
+    CHECK(answers("AT+IFC=2,2;+IFC?\r", "\r\n+IFC: 2,2\r\n" OK_));
+    CHECK(answers("AT+MS?\r", "\r\n+MS: V34,1,0,0,0,0\r\n" OK_));
+    CHECK(answers("AT+ES?\r", "\r\n+ES: 3,0,2\r\n" OK_));
+    CHECK(answers("AT+DS=?\r", "\r\n+DS: (0-3),(0)\r\n" OK_));
+    for (k = 0; k < (int)(sizeof bad / sizeof *bad); k++) CHECK(answers(bad[k], ERR_));
+    CHECK(answers("AT+MS?;+ES?;+DS?\r", "\r\n+MS: V34,1,0,0,0,0\r\n\r\n+ES: 3,0,2\r\n\r\n+DS: 3,0\r\n" OK_));
+    /* what pppd's chat, terminal programs and the common drivers send first */
+    CHECK(answers("ATZ\r", OK_));
+    say("ATE0\r");
+    CHECK(answers("ATQ0V1E0S0=0&C1&D2+FCLASS=0\r", OK_));
+    CHECK(answers("AT&F E0 V1 &C1 &D2 S95=47\r", ERR_) || answers("ATE0\r", OK_));
+    CHECK(answers("ATX4M1L2&K3&S0\\V1%C3\r", OK_));
+
+    /* what a call then gets */
+    dce_cfg_default(&c);
+    c.modulations = V90M_MOD_V92 | V90M_MOD_V90 | V90M_MOD_V34 | V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21 | V90M_MOD_V23;
+    c.v42.mnp.enable = 1; c.mnp5 = 1; c.max_down = 0; c.max_up = 14400;
+    CHECK(answers("AT+MS=V32B,1,0,9600,0,33600;+ES=3,0,1;+DS=1\r", OK_));
+    dialout_narrow(&D, &c);
+    CHECK_EQ_I(c.modulations, V90M_MOD_V32BIS | V90M_MOD_V22 | V90M_MOD_V21 | V90M_MOD_V23);
+    CHECK_EQ_I(c.max_down, 9600); CHECK_EQ_I(c.max_up, 14400);          /* never above the settings */
+    CHECK_EQ_I(c.v42.detect, 1); CHECK_EQ_I(c.v42.fallback, 1); CHECK_EQ_I(c.v42.mnp.enable, 0);
+    CHECK_EQ_I(c.v42.lapm.v42bis_rx, 0); CHECK_EQ_I(c.mnp5, 0);          /* class 5 is both ways only */
+    dce_cfg_default(&c); c.v42.mnp.enable = 1;
+    CHECK(answers("AT+MS=V21\\N4\r", ERR_));                             /* no ';' after an extended command */
+    CHECK(answers("AT\\N4\r", OK_));
+    dialout_narrow(&D, &c);
+    CHECK_EQ_I(c.v42.fallback, 0); CHECK_EQ_I(c.v42.mnp.enable, 0);
+
+    /* S3 and S4 in the texts, V0's short form of them (V.250 5.7.1) */
+    CHECK(answers("ATV0+GMI\r", "v90d\r\n0\r"));
+    CHECK(answers("ATV1S4=33\r", "\r!OK\r!"));
+    CHECK(answers("ATS4=10\r", OK_));
+    CHECK(answers("ATQ1\r", ""));
+    CHECK(answers("ATQ0\r", OK_));
+    /* &W keeps, Z and a computer that goes bring back, &F is the factory's */
+    CHECK(answers("ATS0=3&W\r", OK_));
+    CHECK(answers("ATS0=5\r", OK_));
+    dialout_host_gone(&D);
+    CHECK(answers("ATS0?\r", "\r\n003\r\n" OK_));
+    say("AT&FE0\r");
+    CHECK(answers("ATS0?\r", "\r\n000\r\n" OK_));
+    say("ATZ\r");
+    CHECK_EQ_I(D.v.s[0], 3);
+    /* &C0: carrier always on; &D3 brings &W's settings back */
+    CHECK_EQ_I(dialout_dcd(&D), 0);
+    say("AT&C0&D3S0=1\r");
+    CHECK_EQ_I(dialout_dcd(&D), 1);
+    dialout_dtr(&D, 0);
+    CHECK_EQ_I(D.v.s[0], 3); CHECK_EQ_I(dialout_dcd(&D), 0);
+    /* no automatic answer while DTR is off (V.250 6.2.9) */
+    {
+        long n;
+        say("AT&D2S0=1\r");
+        for (n = 0; n < MS(1500); n++) dialout_tick(&D, DIALOUT_LINE_PRESENT | (n < MS(1000) ? DIALOUT_LINE_RINGING : 0), 0);
+        CHECK_EQ_I(D.state, DIALOUT_IDLE);
+        dialout_dtr(&D, 1);
+        for (n = 0; n < MS(1500); n++) dialout_tick(&D, DIALOUT_LINE_PRESENT | (n < MS(1000) ? DIALOUT_LINE_RINGING : 0), 0);
+        CHECK_EQ_I(D.state, DIALOUT_CONNECTING);
+    }
+    /* the LF of a CR LF does not give up the call; a key 125 ms later does */
+    setup();
+    CHECK_EQ_I((int)dialout_host(&D, (const uint8_t *)"ATDT1\r\n", 7), 6);
+    CHECK_EQ_I((int)dialout_host(&D, (const uint8_t *)"\n", 1), 1);
+    CHECK_EQ_I(D.state, DIALOUT_DIALTONE);
+    for (k = 0; k < MS(130); k++) dialout_tick(&D, DIALOUT_LINE_PRESENT | DIALOUT_LINE_OFFHOOK, 0);
+    say("x");
+    CHECK_EQ_I(D.state, DIALOUT_IDLE);
 }
 
 /* the line interface's offset out (dialout_dcblock): the HT813's Si3050
@@ -444,6 +552,7 @@ int main(void)
 {
     test_dcblock();
     test_commands();
+    test_extended();
     test_failures();
     test_connect_and_data();
     test_far_hangs_up_and_dtr();

@@ -60,7 +60,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     if (radius_reply(pkt, n, req, secret, sl, methods[opt & 3], 7, !(opt & 4), &r) == 0) {
         sink += (unsigned)r.verdict + (unsigned)r.code + r.lns + (unsigned)r.no_success;
         for (i = 0; i < sizeof r.password && r.password[i]; i++) sink += (unsigned char)r.password[i];
+        for (i = 0; i < r.clen; i++) sink += r.cls[i];
+        for (i = 0; i < r.ulen; i++) sink += r.user[i];
     }
+    sink += (unsigned)radius_acct_reply(pkt, n, req, secret, sl);
     /* the hidden strings on their own: RFC 2865 5.2 and RFC 2548 2.4.2 */
     k = radius_unhide(d, n > 256 ? 256 : n, secret, sl, req + 4, pkt);
     sink += (unsigned)k;

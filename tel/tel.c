@@ -124,7 +124,7 @@ int tel_dtmf_rx(tel_dtmf *d, int16_t x)
 }
 
 /* ---- the line ---- */
-static void go(tel_t *t, tel_state s) { t->state = s; t->t = 0; t->ph[0] = t->ph[1] = 0; }
+static void go(tel_t *t, tel_state s) { t->state = s; t->t = 0; t->ph[0] = t->ph[1] = 0; t->hand = TEL_HAND_NONE; t->ring = 0; }
 
 void tel_init(tel_t *t, const tel_cfg *cfg)
 {
@@ -148,6 +148,17 @@ void tel_reconfigure(tel_t *t, const tel_cfg *cfg)
 }
 
 void tel_activity(tel_t *t) { t->idle_s = 0; }
+
+void tel_limits(tel_t *t, uint32_t session_s, uint32_t idle_s)
+{
+    if (t->state != TEL_ANSWERED) return;
+    if (session_s) {
+        uint32_t at = session_s > UINT32_MAX - t->call_s ? UINT32_MAX : t->call_s + session_s;
+        if (!t->until_s || at < t->until_s) t->until_s = at;
+    }
+    t->idle_max_s = idle_s;
+    t->idle_s = 0;
+}
 
 void tel_call_ended(tel_t *t)
 {
@@ -175,32 +186,33 @@ static void accept_number(tel_t *t)
     go(t, TEL_CONNECTING);
 }
 
-/* what has been dialled so far and the numbers that connect: 2 = it is one
- * of them, 1 = it begins one, 0 = it can be none */
-static int dialed_is(const tel_t *t)
+int tel_dialed(const tel_cfg *cfg, const char *dialed)
 {
     /* the port's own number, when it has the ten digits of a North American
      * one, is taken with the long distance 1 in front as well (what Windows
      * dials unless told otherwise) */
     char one[TEL_NUMBER_MAX + 2];
+    size_t n = strlen(dialed);
     int i, best = 0;
+    /* any number: one the owner knows (cfg.more) is over at once */
+    if (!cfg->number[0]) return cfg->more && cfg->more(cfg->more_ctx, dialed) == 2 ? 2 : 3;
     one[0] = 0;
-    if (strlen(t->cfg.number) == 10 && t->cfg.number[0] != '1' && TEL_NUMBER_MAX >= 11) {
-        one[0] = '1'; strcpy(one + 1, t->cfg.number);
+    if (strlen(cfg->number) == 10 && cfg->number[0] != '1' && TEL_NUMBER_MAX >= 11) {
+        one[0] = '1'; strcpy(one + 1, cfg->number);
     }
     for (i = -2; i < TEL_ALSO; i++) {
-        const char *num = i == -2 ? one : i < 0 ? t->cfg.number : t->cfg.also[i];
+        const char *num = i == -2 ? one : i < 0 ? cfg->number : cfg->also[i];
         size_t want = strlen(num);
         size_t k;
-        if (!want || (size_t)t->ndialed > want) continue;
-        for (k = 0; k < (size_t)t->ndialed; k++)        /* in also[], '?' is any digit */
-            if (t->dialed[k] != num[k] && !(i >= 0 && num[k] == '?' && t->dialed[k] >= '0' && t->dialed[k] <= '9')) break;
-        if (k < (size_t)t->ndialed) continue;
-        if ((size_t)t->ndialed == want) return 2;
+        if (!want || n > want) continue;
+        for (k = 0; k < n; k++)        /* in also[], '?' is any digit */
+            if (dialed[k] != num[k] && !(i >= 0 && num[k] == '?' && dialed[k] >= '0' && dialed[k] <= '9')) break;
+        if (k < n) continue;
+        if (n == want) return 2;
         best = 1;
     }
-    if (t->cfg.more) {
-        int m = t->cfg.more(t->cfg.more_ctx, t->dialed);
+    if (cfg->more) {
+        int m = cfg->more(cfg->more_ctx, dialed);
         if (m == 2 || m == 3) return m;
         if (m == 1) best = 1;
     }
@@ -220,9 +232,7 @@ static void digit(tel_t *t, char k)
     /* once per digit: the answer changes with nothing else while dialling
      * (the settings are taken on hook), and the owner's question (cfg.more)
      * may look through a long list */
-    t->match = want ? dialed_is(t) : 0;
-    /* any number: one the owner knows (cfg.more) is over at once */
-    if (!want && t->cfg.more && t->cfg.more(t->cfg.more_ctx, t->dialed) == 2) t->match = 2;
+    t->match = tel_dialed(&t->cfg, t->dialed);
     if (t->match == 2) accept_number(t);
 }
 
@@ -287,9 +297,11 @@ static void call_second(tel_t *t)
         }
     }
     if (t->want_hangup) return;
-    if (t->cfg.session_limit_min > 0 && t->call_s >= (uint32_t)t->cfg.session_limit_min * 60u) {
+    if ((t->cfg.session_limit_min > 0 && t->call_s >= (uint32_t)t->cfg.session_limit_min * 60u) ||
+        (t->until_s && t->call_s >= t->until_s)) {
         t->want_hangup = 1; t->end = TEL_END_LIMIT;
-    } else if (t->cfg.idle_timeout_min > 0 && t->idle_s >= (uint32_t)t->cfg.idle_timeout_min * 60u) {
+    } else if ((t->cfg.idle_timeout_min > 0 && t->idle_s >= (uint32_t)t->cfg.idle_timeout_min * 60u) ||
+               (t->idle_max_s && t->idle_s >= t->idle_max_s)) {
         t->want_hangup = 1; t->end = TEL_END_IDLE;
     }
 }
@@ -323,6 +335,7 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
             if (at >= MS(TEL_ORIG_MS)) {
                 t->answered++; t->answered_this = 1;
                 t->call_s = t->idle_s = 0; t->sec = 0;
+                t->until_s = t->idle_max_s = 0;
                 go(t, TEL_ANSWERED);
             }
             break;
@@ -349,14 +362,16 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
         }
         if (ring_at < 0) break;
         if (t->will_busy) { t->was_busy = 1; go(t, TEL_BUSY); break; }
-        if (t->cfg.rings <= 0 ||
+        if (t->hand ? t->hand == TEL_HAND_ANSWER : t->cfg.rings <= 0 ||
             ring_at >= (int32_t)t->cfg.rings * MS(r->on_ms + r->off_ms) - MS(r->off_ms)) {
             t->answered++; t->answered_this = 1;
             t->call_s = t->idle_s = 0; t->sec = 0;
+            t->until_s = t->idle_max_s = 0;
             go(t, TEL_ANSWERED);
             break;
         }
         out = cadence(t, r, ring_at);
+        t->ring = t->hand && ring_at % MS(r->on_ms + r->off_ms) < MS(r->on_ms);
         break;
     }
     case TEL_ANSWERED:

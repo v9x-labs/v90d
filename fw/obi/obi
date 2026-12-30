@@ -122,10 +122,6 @@ else
     say "LAN by DHCP"
 fi
 
-# the box has no battery clock: the call history and the start-up
-# recording's upload want the time of day (asked until NTP sets it)
-sh $D/ntpsync.sh 15 >/dev/null 2>&1 &
-
 # The Firmware page's flash tool. Under v90d's own kernel the whole chip
 # (mtd7) is read only; what obinv writes goes through the "firmware"
 # partition (mtd8, from 0x50000: never U-Boot or the factory block).

@@ -1038,10 +1038,10 @@ class Web(unittest.TestCase):
         for body, ctype, length in ((bytes(bad), None, None), (self.multipart(bytes(bad))[0], self.multipart(b'')[1], None),
                                     (self.multipart(NEW_SYS)[0], 'multipart/form-data', None),      # no boundary
                                     (NEW_SYS[:5000], None, len(NEW_SYS)),                           # the browser went away
-                                    (b'', None, 0), (NEW_SYS, None, 0x400001)):
+                                    (b'', None, 0), (NEW_SYS, None, 0x700001)):
             rc, resp, note, st = self.serve(b, 'serve-upgrade', body, ctype, length=length)
             self.assertEqual(rc, 1, resp)
-            if length is None or length == 0x400001:
+            if length is None or length == 0x700001:
                 self.assertTrue(resp.startswith('HTTP/1.0 400 ') or resp.startswith('HTTP/1.0 413 '), resp[:100])
             self.assertFalse(note)
             self.assertEqual(b.get(), loader_flash(0))

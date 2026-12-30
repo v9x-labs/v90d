@@ -536,6 +536,29 @@ static void test_limits(void)
     for (i = 0; i < 61L * FS; i++) tel_tick(&R.t, 1, 0);
     CHECK_EQ_I(R.t.want_hangup, 1);
     CHECK_EQ_I(R.t.end, TEL_END_IDLE);
+    /* the call's own limits, in seconds, set while it is up */
+    c.idle_timeout_min = 0;
+    answer(&R, &c);
+    for (i = 0; i < 100L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 0);
+    tel_limits(&R.t, 30, 0);
+    tel_limits(&R.t, 50, 0);                    /* the end does not move away */
+    for (i = 0; i < 29L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 0);
+    for (i = 0; i < 2L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 1); CHECK_EQ_I(R.t.end, TEL_END_LIMIT);
+    answer(&R, &c);
+    for (i = 0; i < 60L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 0);             /* the last call's limits are gone */
+    tel_limits(&R.t, 0, 10);
+    for (i = 0; i < 9L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 0);
+    for (i = 0; i < 2L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 1); CHECK_EQ_I(R.t.end, TEL_END_IDLE);
+    answer(&R, &c);
+    tel_limits(&R.t, UINT32_MAX, 0);
+    for (i = 0; i < 2L * FS; i++) tel_tick(&R.t, 1, 0);
+    CHECK_EQ_I(R.t.want_hangup, 0);
     /* no limits: an hour passes */
     c.idle_timeout_min = 0;
     answer(&R, &c);

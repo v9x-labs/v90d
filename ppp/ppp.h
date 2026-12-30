@@ -66,6 +66,7 @@
 
 /* protocol numbers */
 #define PPP_PROTO_IP    0x0021
+#define PPP_PROTO_MP    0x003d   /* a multilink fragment (RFC 1990) */
 #define PPP_PROTO_COMP  0x00fd   /* a compressed datagram (RFC 1962 2.1) */
 #define PPP_PROTO_CCP   0x80fd
 #define PPP_PROTO_IPCP  0x8021
@@ -120,9 +121,27 @@ typedef enum {
     PPP_END_LOOPBACK,          /* we are hearing ourselves */
     PPP_END_IPCP_FAILED,       /* IPCP did not converge or was closed */
     PPP_END_ENCRYPT_REQUIRED,  /* encryption is required but MPPE was not agreed */
-    PPP_END_MPPE_LOST          /* the peer's MPPE count does not move
+    PPP_END_MPPE_LOST,         /* the peer's MPPE count does not move
                                   (ppp_mppe_rx_late) */
+    PPP_END_LINKS,             /* the client has as many links as its user may have */
+    PPP_END_MEMORY             /* no memory for the fragments of a second link */
 } ppp_end_t;
+
+/* Multilink (RFC 1990). With ppp_config_t.multilink each link offers it, and
+ * a second link that logs in as the same user with the same endpoint
+ * discriminator joins the first one's bundle: addresses, header compression,
+ * compression and encryption are then shared, and packets go out in
+ * fragments on both. Whether there is a first link the owner says
+ * (other_link). While a bundle has only ever had one link, multilink headers
+ * are used only for a packet longer than that link's MRU. */
+#define PPP_MP_LINKS   2       /* the most links in a bundle */
+#define PPP_DISC_MAX   21      /* an endpoint discriminator: its class and up to 20 octets */
+/* Fragments that wait for others: a link of 33600 bit/s brings 4200 octets
+ * a second, so about 13000 in PPP_MP_WAIT_MS, the time error control may
+ * take to repeat what the other link has lost, and one packet more. */
+#define PPP_MP_WAIT_MS 3000u
+#define PPP_MP_BUF     16384
+#define PPP_MP_FRAGS   64
 
 typedef struct {
     const char *name;
@@ -230,6 +249,7 @@ typedef struct {
     uint32_t our_ip;           /* announced in our IPCP request */
     uint32_t peer_ip;          /* assigned to the peer; 0 accepts what it asks */
     uint32_t dns1, dns2;       /* RFC 1877 answers; 0 rejects the option */
+    uint32_t wins1, wins2;     /* the same for its NetBIOS name servers (WINS) */
 
     /* --- link --- */
     uint16_t mru;              /* our MRU, 0 or 1500 = default (not sent) */
@@ -264,6 +284,10 @@ typedef struct {
                                   (a Windows client on a modem). Default off.
                                   A login checked elsewhere can require MPPE
                                   for its caller alone (ppp_login_keys_t). */
+    uint8_t  mppe_off;         /* nonzero: no MPPE, whoever asks */
+    uint8_t  mppe_lens;        /* the key lengths allowed, PPP_MPPE_LEN_*;
+                                  0 = all three. A client that asks for none
+                                  of them counts as one that did not ask */
     uint8_t  comp_no_rx;       /* nonzero: compress what we send only; ask
                                   the peer for nothing */
     uint8_t  deflate_wbits;    /* Deflate window we ask the peer to use
@@ -306,19 +330,49 @@ typedef struct {
      * challenge answer is given, the content comes only with packets known
      * to hold none: the options and callback fields of LCP, IPCP, CCP and
      * CBCP, the magic number of LCP's Echo-Request to Time-Remaining (not
-     * the text after it), the error number some Terminate-Requests carry,
+     * the text after it, but for a version: ppp_ident_version), the error
+     * number some Terminate-Requests carry,
      * and the header of a packet that a reject repeats. Every other packet
      * or protocol, PAP and CHAP too, gives its 4-octet header alone.
      * Received packets are traced as they arrive, before they are judged
-     * (also those discarded in the phase they came in). */
+     * (also those discarded in the phase they came in), one in multilink
+     * fragments when it is whole, on the first link of its bundle. */
     void (*trace)(void *ctx, int out, uint32_t ms, uint16_t proto,
                   const uint8_t *pkt, size_t n, size_t len);
     /* nonzero: no Van Jacobson TCP/IP header compression (IPCP option 2,
      * RFC 1144), neither asked for nor taken. Default (0): asked for (16
      * slots) and given to a peer that asks for it, each way on its own */
     uint8_t  no_vj;
+    /* multilink */
+    uint8_t  multilink;        /* nonzero: offered and taken. Needs a login */
+    uint8_t  disc_n;           /* our endpoint discriminator: its class, then the */
+    uint8_t  disc[PPP_DISC_MAX];   /* address; the same on every link. 0: none sent */
+    /* after a login on a link that has multilink: another link here, or NULL,
+     * and in *max how many links this link's user may have */
+    struct ppp *(*other_link)(void *ctx, unsigned *max);
+    /* the link that the bundle began with has gone and the one of ctx goes
+     * on with it; from: the ctx of the other */
+    void (*took_over)(void *ctx, void *from);
+    /* Memory for the fragments that wait for others: n octets, or NULL when
+     * there are none, and back with mp_put. Taken when a second link joins,
+     * or when a client with one link sends a packet in parts, and given back
+     * when the session ends. NULL (default): no second link joins. */
+    void *(*mp_get)(size_t n);
+    void (*mp_put)(void *m);
 } ppp_config_t;
 #define PPP_TRACE_MAX 64
+/* 1: the n octets are an LCP Identification (RFC 1570 1.1) whose text is
+ * "MSRASV" with digits and dots, the version of the client's system, and
+ * nothing else */
+static inline int ppp_ident_version(const uint8_t *pkt, size_t n)
+{
+    static const uint8_t mark[] = { 'M', 'S', 'R', 'A', 'S', 'V' };
+    size_t i;
+    if (n < 15 || pkt[0] != 12 || ((size_t)pkt[2] << 8 | pkt[3]) != n) return 0;
+    for (i = 8; i < n; i++)
+        if (i < 14 ? pkt[i] != mark[i - 8] : (pkt[i] < '0' || pkt[i] > '9') && pkt[i] != '.') return 0;
+    return 1;
+}
 
 typedef struct {
     uint32_t rx_frames;        /* good frames */
@@ -329,14 +383,30 @@ typedef struct {
     uint32_t rx_bad_header;    /* malformed or non-negotiated compression */
     uint32_t rx_discards;      /* valid frames not acceptable in this phase */
     uint32_t rx_unknown_proto; /* answered with Protocol-Reject */
-    uint32_t rx_ip;
     uint32_t tx_frames;
-    uint32_t tx_ip;
     uint32_t tx_dropped;       /* control frames lost to a full tx buffer */
-    uint32_t tx_too_big;       /* IP datagrams over the peer's MRU: dropped */
-    uint32_t mss_clamped;      /* TCP SYNs (either way) whose MSS was lowered to fit */
     uint16_t peer_mru, our_mru;  /* the MRUs as LCP last agreed them (0: never opened);
                                     kept after the link goes down, for the call's log */
+    uint8_t  win98;            /* the caller's first LCP request was Windows 98's
+                                  (MS-CHAP v1 offered first) */
+    uint8_t  auth_why;         /* why the login failed: PPP_AUTH_WHY_* */
+    uint8_t  auth_via;         /* who decided the last login: PPP_LOGIN_LOCAL, or
+                                  check_cb's verdict (ACCEPT, or REJECT / NO_ANSWER
+                                  and then the user table) */
+    uint8_t  auth_result;      /* the last login: 0 none yet, 1 accepted, 2 refused */
+    uint8_t  auth_lm;          /* the login was taken from an MS-CHAP v1 LM-only
+                                  response (cfg.mschap1_lm_ok): for the log */
+    uint32_t echo_tx, echo_rx;          /* LCP echoes: ours sent, and answered */
+    uint32_t echo_ms;                   /* what the last answer took */
+    uint32_t echo_peer;                 /* the peer's */
+    uint32_t tx_again, rx_again;        /* requests sent again without an answer, and the
+                                           peer's Configure-Requests that came again */
+    uint32_t ip_up_ms;                  /* ppp_init to the first time IP was up, 0 = not yet */
+
+    /* from here on: the bundle's */
+    uint32_t rx_ip, tx_ip;
+    uint32_t tx_too_big;       /* IP datagrams over the peer's MRU: dropped */
+    uint32_t mss_clamped;      /* TCP SYNs (either way) whose MSS was lowered to fit */
     uint16_t mss;              /* the MSS SYNs were last held to (ppp_link_mss) */
     /* packet compression. The algorithms are the last ones agreed in this
      * session (PPP_COMP_*): they stay when CCP or the link goes down, so
@@ -366,15 +436,6 @@ typedef struct {
                                   its key and count (stays at 255) */
     uint8_t  mppe_v1;          /* that MPPE was keyed from MS-CHAP v1: the same key
                                   both ways (RFC 3079), so weak */
-    uint8_t  win98;            /* the caller's first LCP request was Windows 98's
-                                  (MS-CHAP v1 offered first) */
-    uint8_t  auth_why;         /* why the login failed: PPP_AUTH_WHY_* */
-    uint8_t  auth_via;         /* who decided the last login: PPP_LOGIN_LOCAL, or
-                                  check_cb's verdict (ACCEPT, or REJECT / NO_ANSWER
-                                  and then the user table) */
-    uint8_t  auth_result;      /* the last login: 0 none yet, 1 accepted, 2 refused */
-    uint8_t  auth_lm;          /* the login was taken from an MS-CHAP v1 LM-only
-                                  response (cfg.mschap1_lm_ok): for the log */
     /* Van Jacobson header compression: slots agreed towards / from the peer
      * (0: not in use that way), and the TCP packets each way */
     uint8_t  vj_tx_slots, vj_rx_slots;
@@ -382,6 +443,8 @@ typedef struct {
     uint32_t vj_rx_comp, vj_rx_uncomp;  /* received and rebuilt */
     uint32_t vj_errors;                 /* received and dropped: tossed after a lost
                                            frame, or malformed */
+    uint32_t mp_tx, mp_rx;              /* multilink fragments sent, received */
+    uint32_t mp_lost;                   /* ... that never came, or too late */
 } ppp_counters_t;
 #define PPP_MPPE_SEEN_REQ 1u
 #define PPP_MPPE_SEEN_NAK 2u
@@ -401,64 +464,55 @@ typedef struct {
     uint16_t    our_mru, peer_mru;
     uint32_t    tx_accm, rx_accm;
     uint32_t    our_magic, peer_magic;
+    uint8_t     multilink;     /* agreed both ways on this link */
+    uint8_t     links;         /* links in its bundle now */
+    uint32_t    rx_octets, tx_octets;  /* on this link, framing included */
     ppp_counters_t counters;
 } ppp_status_t;
 
-/* The session object. Treat the contents as private; it is defined here
- * only so the caller can allocate it statically. */
-typedef struct ppp {
+typedef struct ppp ppp_t;
+
+/* Fragments that wait for others */
+typedef struct {
+    struct { uint32_t seq; uint16_t len; uint8_t flags; } frag[PPP_MP_FRAGS];
+    uint8_t  buf[PPP_MP_BUF];  /* their octets, in the order of the numbers */
+} ppp_mp_kept_t;
+
+/* Multilink's part of a bundle */
+typedef struct {
+    uint16_t mrru;             /* the longest packet the peer puts together, as agreed on
+                                  the first link; 0 = no multilink */
+    uint32_t tx_seq;           /* the next number to send */
+    uint8_t  tx_on;            /* every packet goes out with multilink headers */
+    uint8_t  turn;             /* the link that took the last small packet */
+    uint8_t  tx_marked;        /* a fragment was queued on tx_first ... */
+    uint32_t tx_mark;          /* ... and is out when its tx_octets gets here */
+    ppp_t   *tx_first;         /* the link to send on first when another has joined */
+    uint8_t  rx_on;            /* a fragment has come */
+    uint8_t  n;                /* fragments kept */
+    uint16_t used;             /* octets of them */
+    uint32_t next;             /* the first number not passed up or given up */
+    uint32_t astray;           /* fragments in a row with a number before it */
+    uint32_t wait_ms;          /* time without a packet passed up while some are kept */
+    ppp_mp_kept_t *kept;       /* from mp_get; NULL: none taken, and n is 0 */
+} ppp_mp_t;
+
+/* What belongs to the client's session and not to the line it came on: the
+ * addresses, header compression, packet compression and encryption. */
+typedef struct {
+    ppp_t       *link;         /* the link whose storage this is. Without multilink
+                                  headers its packets go out on it */
+    ppp_t       *links[PPP_MP_LINKS];  /* all of its links */
+    uint8_t      n_links;
     ppp_config_t cfg;
-    ppp_phase_t  phase;
-    ppp_end_t    end_reason;
-    ppp_end_t    pending_close;
-    ppp_fsm_t    lcp, ipcp, ccp;
+    ppp_fsm_t    ipcp, ccp;
     uint8_t      scratch[256];
 
-    /* LCP: what we request */
-    uint8_t  w_mru, w_accm, w_magic, w_pfc, w_acfc;
-    uint8_t  w_auth;           /* PPP_AUTH_* being requested */
-    uint8_t  auth_tried;
-    uint16_t mru;
-    uint32_t accm, magic;
-    /* LCP: what the peer's last acceptable request asked for */
-    uint16_t pend_mru;
-    uint32_t pend_accm, pend_magic;
-    uint8_t  pend_pfc, pend_acfc;
-    uint8_t  loop_count;
-    /* LCP: in force while Opened */
-    uint16_t peer_mru;
-    uint32_t tx_accm, peer_magic;
-    uint8_t  tx_pfc, tx_acfc, rx_pfc, rx_acfc;
-    /* keepalive */
-    uint32_t echo_timer;
-    uint8_t  echo_pending;
-
-    /* authentication */
-    uint8_t  auth_proto;       /* PPP_AUTH_* in force */
-    uint8_t  auth_done, auth_ok;
-    uint8_t  auth_id, auth_tries;
-    uint32_t auth_timer;
-    uint8_t  challenge[16];
-    char     peer_name[PPP_NAME_MAX + 1];
-    /* MS-CHAPv2: the authenticator response to send on success, and the MPPE
-     * master start keys derived from it (RFC 3079), for CCP to key MPPE */
-    uint8_t  mschap2_resp[42];
+    /* the MPPE start keys and rules of the login that began the bundle, as
+     * in ppp_t */
     uint8_t  mppe_send[16], mppe_recv[16];
-    uint8_t  mppe_short_send[8], mppe_short_recv[8];   /* the 40/56-bit start keys */
-    uint8_t  mppe_have;
-    uint8_t  mppe_v1;          /* those keys came from MS-CHAP v1: the receive key
-                                  is the send key (RFC 3079), so both directions
-                                  run the same RC4 keystream, which is weak
-                                  (Windows 98 has nothing better) */
-    uint8_t  login_mppe;       /* this login must encrypt (ppp_login_keys_t) */
-    uint8_t  login_lens;       /* the MPPE key lengths it may use, 0 = any */
-    /* a login with check_cb (ppp_login_t): its answer is awaited */
-    uint8_t  login_wait;
-    uint8_t  login_id;         /* the identifier our answer will carry */
-    uint32_t login_serial;     /* of the login last handed to check_cb */
-    uint8_t  login_ulen, login_vlen;
-    uint8_t  login_user[PPP_NAME_MAX];
-    uint8_t  login_val[PPP_LOGIN_VAL_MAX];
+    uint8_t  mppe_short_send[8], mppe_short_recv[8];
+    uint8_t  mppe_have, mppe_v1, login_mppe, login_lens;
 
     /* IPCP */
     uint8_t  w_addr, ipcp_closing, addr_naks;
@@ -467,7 +521,6 @@ typedef struct ppp {
     ppp_vj_t vj;               /* the header compression state, both ways */
     uint8_t  vjbuf[PPP_MAX_MRU];
     uint8_t  mssbuf[PPP_MAX_MRU];   /* a SYN being clamped (ppp_mss_clamp) */
-    uint32_t vj_lost_seen;     /* frames lost on the way in, as last told to VJ */
     uint32_t our_ip, peer_ip, pend_peer_ip;
 
     /* CCP: what we ask for (our receive direction), one algorithm at a
@@ -500,9 +553,6 @@ typedef struct ppp {
     uint8_t  mppe_redos;       /* CCP renegotiated for want of MPPE both ways */
     uint32_t ccp_wait_ms;      /* on request: CCP not opened yet, waiting this
                                   much longer for the caller's request */
-    uint32_t lcp_wait_ms;      /* both MS-CHAP versions allowed: our first LCP
-                                  request waits this much longer for the
-                                  caller's, which says whether it is Windows 98 */
     uint8_t  ccp_redo;         /* the two directions came up at different key
                                   lengths: negotiate CCP again (not keyed yet) */
     uint8_t  mppe_started;     /* MPPE was keyed once this authentication; a CCP
@@ -518,17 +568,8 @@ typedef struct ppp {
     uint8_t  rr_id, rr_tries;
     uint32_t rr_timer;
     int32_t  comp_credit;
-    size_t   comp_queue;       /* ppp_set_comp_queue() */
 
-    /* nonce generator */
-    uint8_t  pool[16];
-    uint32_t pool_ctr;
-    uint32_t uptime_ms, rx_octets;
-
-    ppp_counters_t cnt;
-    ppp_hdlc_rx_t  rx;
-    size_t   tx_head, tx_tail;
-    uint8_t  txbuf[PPP_TX_BUF];
+    ppp_counters_t cnt;        /* the bundle's part of them, from rx_ip on */
 
     /* compressor (transmit) and decompressor (receive) of the algorithm
      * agreed for each direction, and one packet's worth of work area each */
@@ -542,7 +583,104 @@ typedef struct ppp {
         ppp_mppc_dec_t m;
     } cdec;
     uint8_t  cbuf_tx[PPP_MAX_MRU + 8], cbuf_rx[PPP_MAX_MRU + 8];
-} ppp_t;
+    ppp_mp_t mp;
+} ppp_bundle_t;
+
+/* The session object: the link to one client, and the storage of a bundle.
+ * Treat the contents as private; it is defined here only so the caller can
+ * allocate it statically. It must not be moved after ppp_init. */
+struct ppp {
+    ppp_bundle_t *b;           /* the bundle this link belongs to: own, below */
+    ppp_config_t cfg;
+    ppp_phase_t  phase;
+    ppp_end_t    end_reason;
+    ppp_end_t    pending_close;
+    ppp_fsm_t    lcp;
+    uint8_t      scratch[256];
+
+    /* LCP: what we request */
+    uint8_t  w_mru, w_accm, w_magic, w_pfc, w_acfc;
+    uint8_t  w_auth;           /* PPP_AUTH_* being requested */
+    uint8_t  auth_tried;
+    uint16_t mru;
+    uint32_t accm, magic;
+    /* LCP: what the peer's last acceptable request asked for */
+    uint16_t pend_mru;
+    uint32_t pend_accm, pend_magic;
+    uint8_t  pend_pfc, pend_acfc;
+    uint8_t  loop_count;
+    uint32_t lcp_wait_ms;      /* both MS-CHAP versions allowed: our first LCP
+                                  request waits this much longer for the
+                                  caller's, which says whether it is Windows 98 */
+    /* LCP: in force while Opened */
+    uint16_t peer_mru;
+    uint32_t tx_accm, peer_magic;
+    uint8_t  tx_pfc, tx_acfc, rx_pfc, rx_acfc;
+    /* multilink: asked for in our request; in the peer's; in force */
+    uint16_t w_mrru;           /* our MRRU, 0 = multilink not asked for */
+    uint8_t  w_short, w_disc, mrru_naks;
+    uint16_t pend_mrru;
+    uint8_t  pend_short, pend_disc_n, pend_disc[PPP_DISC_MAX];
+    uint16_t mp_mrru;          /* the peer's MRRU, 0 = no multilink */
+    uint8_t  mp_rx;            /* fragments are taken */
+    uint8_t  mp_tx_short, mp_rx_short;     /* 12-bit numbers */
+    uint8_t  peer_disc_n, peer_disc[PPP_DISC_MAX];
+    uint32_t mp_last;          /* the last number received on this link */
+    uint8_t  mp_stalled;       /* it was waited for in vain */
+    uint32_t mp_hold_ms;       /* it has just joined: nothing is sent on it yet */
+    uint32_t mp_ran_ms;        /* what the other link has run of the bundle's time
+                                  since this one was ticked */
+    uint32_t older_ms;         /* how long its session was up when it joined, 0 = the first link */
+    uint32_t line_rate;        /* ppp_set_line() */
+    size_t   line_below;
+    /* keepalive */
+    uint32_t echo_timer;
+    uint8_t  echo_pending;
+    uint8_t  echo_id, echo_open;   /* our last Echo-Request; 1 while its answer has not come */
+
+    /* authentication */
+    uint8_t  auth_proto;       /* PPP_AUTH_* in force */
+    uint8_t  auth_done, auth_ok;
+    uint8_t  auth_id, auth_tries;
+    uint32_t auth_timer;
+    uint8_t  challenge[16];
+    char     peer_name[PPP_NAME_MAX + 1];
+    /* MS-CHAPv2: the authenticator response to send on success, and the MPPE
+     * master start keys derived from it (RFC 3079), for CCP to key MPPE */
+    uint8_t  mschap2_resp[42];
+    uint8_t  mppe_send[16], mppe_recv[16];
+    uint8_t  mppe_short_send[8], mppe_short_recv[8];   /* the 40/56-bit start keys */
+    uint8_t  mppe_have;
+    uint8_t  mppe_v1;          /* those keys came from MS-CHAP v1: the receive key
+                                  is the send key (RFC 3079), so both directions
+                                  run the same RC4 keystream, which is weak
+                                  (Windows 98 has nothing better) */
+    uint8_t  login_mppe;       /* this login must encrypt (ppp_login_keys_t) */
+    uint8_t  login_lens;       /* the MPPE key lengths it may use, 0 = any */
+    /* a login with check_cb (ppp_login_t): its answer is awaited */
+    uint8_t  login_wait;
+    uint8_t  login_id;         /* the identifier our answer will carry */
+    uint32_t login_serial;     /* of the login last handed to check_cb */
+    uint8_t  login_ulen, login_vlen;
+    uint8_t  login_user[PPP_NAME_MAX];     /* as it came, and kept: peer_name is for the log */
+    uint8_t  login_val[PPP_LOGIN_VAL_MAX];
+
+    uint32_t vj_lost_seen;     /* frames lost on the way in, as last told to VJ */
+    size_t   comp_queue;       /* ppp_set_comp_queue() */
+
+    /* nonce generator */
+    uint8_t  pool[16];
+    uint32_t pool_ctr;
+    uint32_t uptime_ms, rx_octets;
+    uint32_t tx_octets;        /* given out by ppp_output_bytes */
+
+    ppp_counters_t cnt;
+    ppp_hdlc_rx_t  rx;
+    size_t   tx_head, tx_tail;
+    uint8_t  txbuf[PPP_TX_BUF];
+
+    ppp_bundle_t own;
+};
 
 /* Fill cfg with the defaults described above. */
 void ppp_config_default(ppp_config_t *cfg);
@@ -580,6 +718,20 @@ size_t ppp_output_pending(const ppp_t *p);
  * PPP_ERR_FULL while a compressor is on. 0 = no bound (the default after
  * ppp_init). The owner sets it when it knows what the link is. */
 void ppp_set_comp_queue(ppp_t *p, size_t octets);
+
+/* The longest IP packet the client takes in this session, from the network
+ * phase on: with multilink its MRRU, else its MRU. It is the same on each
+ * link and does not change when a link joins or drops. */
+unsigned ppp_session_mru(const ppp_t *p);
+
+/* 1 when both links agreed on multilink with the same endpoint discriminator:
+ * as far as RFC 1990 can tell, one computer on two lines */
+int ppp_same_client(const ppp_t *p, const ppp_t *q);
+/* whether the login on p gave this name, octet for octet */
+int ppp_login_is(const ppp_t *p, const char *name);
+/* For multilink: how fast the line sends, and how many octets wait below
+ * this library, so that each link is given its part of a packet. */
+void ppp_set_line(ppp_t *p, uint32_t bit_s, size_t below);
 
 /* New values for ppp_config_t.restart_ms (0 = 3000) and .comp_reset_ms in
  * the middle of a session, as when the line's rate changes. Nothing else

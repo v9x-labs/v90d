@@ -106,6 +106,7 @@ int nv_locate(nvflash *f, nv_where *w, int deep)
         w->state = w->core + LD_STATE_OFF;
         w->conf = w->core + NV_CONF_OFF;
         w->target = ld_base_of(w->set);
+        w->prog = prog_of(w->set);
         if (nf_read(f, w->state, b, 4) != NV_OK) return NV_E_IO;
         w->loader_tries = ld_tries(nv_le32(b));
         w->set_whole = gs_part_ok(f, w->core, NV_CORE_SIZE, hc) && gs_part_ok(f, prog_of(w->set), NV_PROG_SIZE, h) &&
@@ -120,6 +121,7 @@ int nv_locate(nvflash *f, nv_where *w, int deep)
         (void)nf_allow(f, w->state, w->state + NV_SECTOR);
         (void)nf_allow(f, w->conf, w->conf + NV_CONF_SIZE);
         (void)nf_allow(f, w->target, w->target + LD_BASE_SIZE);
+        (void)nf_allow(f, w->prog, w->prog + NV_PROG_SIZE);
         if (w->old_bootable) (void)nf_allow(f, NV_ENV, NV_ENV + NV_ENV_SIZE);
     } else if (w->env_tries >= 0) {
         w->scheme = NV_OLD;
@@ -222,12 +224,15 @@ int nv_to_stock(nvflash *f, const nv_where *w, char *msg, size_t cap)
 }
 
 int nv_upgrade_check(nvflash *f, const nv_where *w, uint8_t *p, size_t n, const uint8_t **hdr, const uint8_t **img, size_t *len,
-                     char *msg, size_t cap)
+                     nv_pack *pk, char *msg, size_t cap)
 {
     const char *why;
     (void)f;
     *hdr = 0;
-    if (n >= 4 && nv_le32(p) == NV_GS_MAGIC) why = nv_container_open(p, n, hdr, img, len);
+    memset(pk, 0, sizeof *pk);
+    if (n >= 4 && nv_le32(p) == NV_GS_MAGIC) {
+        if (!(why = nv_container_open(p, n, hdr, img, len))) why = nv_container_pack(p, n, pk);
+    }
     else { why = nv_uimage_check(p, n, len); *img = p; }
     if (why) { say(msg, cap, why); return 1; }
     if (!w->board_ok) {

@@ -19,6 +19,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "config.h"
+#include "sbuf.h"
 
 #define STATUS_NAME_MAX   63
 #define STATUS_MAX_CALLS  20
@@ -60,7 +62,7 @@ typedef enum {
 
 typedef struct {
     st_v42_t protocol;
-    enum { ST_MODEM_NONE, ST_MODEM_V42BIS, ST_MODEM_V44 } algorithm;
+    enum { ST_MODEM_NONE, ST_MODEM_V42BIS, ST_MODEM_V44, ST_MODEM_MNP5 } algorithm;
     unsigned dict_tx, dict_rx, max_string;
     uint32_t retransmits, rate_changes;
 } st_link_t;
@@ -342,6 +344,7 @@ typedef struct {
     int      outgoing;      /* the dial-out modem's call (the FXO line): we
                                called, so the CM was ours and the JM the far
                                end's, and down is what came from the far end */
+    int      ml_line;       /* multilink: the other line of the connection (1, 2), 0 = none */
     int      login;         /* how its PPP login went: ST_LOGIN_* */
     uint32_t fax;           /* the received fax it left (GET /fax/log?id=), 0 = none */
     st_neg_t neg;
@@ -355,6 +358,22 @@ enum { ST_LOGIN_NONE = 0, ST_LOGIN_LOCAL_OK, ST_LOGIN_LOCAL_BAD, ST_LOGIN_RADIUS
        ST_LOGIN_REJECT_LOCAL_OK, ST_LOGIN_REJECT_LOCAL_BAD,
        ST_LOGIN_SILENT_LOCAL_OK, ST_LOGIN_SILENT_LOCAL_BAD, ST_LOGIN_COUNT };
 const char *status_login_text(int login);
+
+/* the port as a modem on a serial port ([line] serial_port; srv/sersvc.h) */
+enum { ST_SER_OFF = 0, ST_SER_CLOSED, ST_SER_LISTENING, ST_SER_CONNECTED };  /* CLOSED: the port could not be opened */
+typedef struct {
+    int       state;            /* ST_SER_* */
+    int       tcp_port;
+    cfg_net_t allow[CFG_NETS_MAX];          /* the IPs allowed; none = the box's own network */
+    uint32_t  host;             /* the computer's address; it and the rest while CONNECTED */
+    uint32_t  since_s;          /* how long it has been there */
+    uint32_t  baud;             /* as the computer set them (RFC 2217); no effect on the line */
+    int       data_bits, parity, stop;      /* parity 1..5 = N O E M S; stop 1, 2, 3 = 1.5 */
+    int       dtr, rts, dcd;
+    int       ri;               /* from the first ring to the answer or the caller's end, pauses included */
+    int       mode;             /* 0 commands, 1 answering, 2 online: data, 3 online: commands, 4 hanging up */
+    uint64_t  from_host, to_host;           /* octets of this connection */
+} st_serial_t;
 
 /* IPv4 addresses in host byte order, 0 = none. */
 typedef struct {
@@ -410,6 +429,11 @@ typedef struct {
     uint64_t  comp_tx_in, comp_tx_out;      /* this call: octets of IP given to the compressor,
                                                and what went out for them */
     uint64_t  comp_rx_in, comp_rx_out;      /* octets that arrived compressed, and the IP in them */
+    st_serial_t serial;
+    /* multilink: the lines (bit 0 line 1, bit 1 line 2) of a connection that
+     * has or had both, and their speed together; 0 lines: no such connection */
+    int       ml_lines;
+    uint32_t  ml_down_bps, ml_up_bps;
     /* counters, since start-up */
     uint64_t  rx_octets, tx_octets;
     uint64_t  rx_packets, tx_packets;
@@ -430,6 +454,9 @@ void status_add_call(status_t *s, const st_call_t *call);
 /* i-th most recent call (0 = newest), NULL when i >= number kept */
 const st_call_t *status_call(const status_t *s, unsigned i);
 
+/* how a call ended, for people (HTML) */
+void status_outcome(sbuf_t *b, const st_call_t *c);
+
 int status_render_html(const status_t *s, char *buf, size_t cap);
 /* The same page for a box with two ports: both ports' state at a glance,
  * links between the two views (/ and /port2), then everything else about
@@ -445,6 +472,11 @@ void status_model(const char *model);
 /* says whether a received fax is still kept: its call then links to its log.
  * NULL, the default: no such links. */
 void status_faxes(int (*kept)(uint32_t id));
+/* the same for the PPP log of call `number` of port 1 or 2 (/ppp/log) */
+void status_ppp_logs(int (*kept)(int port, uint32_t number));
+/* writes the value of the System table's row "Time" (HTML); NULL, the
+ * default: no such row */
+void status_time(void (*item)(sbuf_t *b));
 /* The page of the last calls: the newest STATUS_HISTORY finished calls of
  * both ports in one table, newest first (by the time they began; port 1
  * first when two began in the same second), each with the port it came in

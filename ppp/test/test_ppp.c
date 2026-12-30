@@ -1722,6 +1722,36 @@ static void test_ipcp(void)
         CHECK_EQ_I(status()->ip_up, 0);       /* renegotiating */
     }
 
+    /* WINS servers that are set go like the DNS servers: Nak with the
+     * address, Ack of it; one that is not set is Rejected */
+    c.wins1 = PPP_IP4(192, 168, 1, 7); c.wins2 = PPP_IP4(192, 168, 1, 8);
+    start(&c);
+    to_network(peer_lcp, sizeof peer_lcp);
+    {
+        const uint8_t o[] = { 3, 6, 10, 0, 0, 2, 130, 6, 0, 0, 0, 0, 132, 6, 0, 0, 0, 0 };
+        const uint8_t want[] = { 130, 6, 192, 168, 1, 7, 132, 6, 192, 168, 1, 8 };
+        const uint8_t again[] = { 3, 6, 10, 0, 0, 2, 130, 6, 192, 168, 1, 7, 132, 6, 192, 168, 1, 8 };
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 1, o, sizeof o);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_NAK);
+        CHECK(f && f->n == 4 + sizeof want && memcmp(f->d + 4, want, sizeof want) == 0);
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 2, again, sizeof again);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_ACK);
+        CHECK(f && f->n == 4 + sizeof again && memcmp(f->d + 4, again, sizeof again) == 0);
+    }
+    c.wins2 = 0;
+    start(&c);
+    to_network(peer_lcp, sizeof peer_lcp);
+    {
+        const uint8_t o[] = { 3, 6, 10, 0, 0, 2, 130, 6, 192, 168, 1, 7, 132, 6, 0, 0, 0, 0 };
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 1, o, sizeof o);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_REJ);
+        CHECK(f && f->n == 10 && memcmp(f->d + 4, o + 12, 6) == 0);
+    }
+    c.wins1 = 0;
+
     /* request without any address option: Nak appending the option */
     start(&c);
     to_network(peer_lcp, sizeof peer_lcp);
@@ -1818,11 +1848,18 @@ static void test_data_and_lcp_codes(void)
         pull();
         CHECK_EQ_I(n_out, 0);
     }
-    /* unknown LCP code (12, Identification): Code-Reject with a copy */
+    /* Identification (RFC 1570 1.1): nothing comes back */
     {
         const uint8_t d[] = { 0x11, 0x22, 0x33, 0x44, 'i', 'd' };
-        const uint8_t want[] = { 12, 0x33, 0, 10, 0x11, 0x22, 0x33, 0x44, 'i', 'd' };
         push_cp(PPP_PROTO_LCP, 12, 0x33, d, sizeof d);
+        pull();
+        CHECK_EQ_I(n_out, 0);
+    }
+    /* a code that nobody has: Code-Reject with a copy */
+    {
+        const uint8_t d[] = { 0x11, 0x22, 0x33, 0x44, 'i', 'd' };
+        const uint8_t want[] = { 77, 0x33, 0, 10, 0x11, 0x22, 0x33, 0x44, 'i', 'd' };
+        push_cp(PPP_PROTO_LCP, 77, 0x33, d, sizeof d);
         pull();
         f = find(PPP_PROTO_LCP, PPP_CODE_REJ);
         CHECK(f && f->n == 4 + sizeof want && memcmp(f->d + 4, want, sizeof want) == 0);
@@ -2297,6 +2334,22 @@ static void test_tx_buffer(void)
     CHECK_EQ_I(status()->counters.tx_dropped, 0);
 }
 
+/* requests that came again, ours by the Restart timer and the peer's */
+static void test_again(void)
+{
+    ppp_config_t c;
+    base_cfg(&c); start(&c); pull();
+    CHECK_EQ_I(status()->counters.tx_again, 0); CHECK_EQ_I(status()->counters.rx_again, 0);
+    ppp_tick(&S, 3000); ppp_tick(&S, 3000);
+    CHECK_EQ_I(status()->counters.tx_again, 2);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 0, peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->counters.rx_again, 0);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 0, peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->counters.rx_again, 1);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->counters.rx_again, 1);
+}
+
 static void test_keepalive(void)
 {
     ppp_config_t c;
@@ -2323,9 +2376,17 @@ static void test_keepalive(void)
         if (f) {
             const uint8_t r[] = { 0x11, 0x22, 0x33, 0x44 };
             CHECK(f->n == 8 && be32(f->d + 4) == magic);
+            CHECK_EQ_I(status()->counters.echo_tx, i + 1); CHECK_EQ_I(status()->counters.echo_rx, i);
+            ppp_tick(&S, 180);
             push_cp(PPP_PROTO_LCP, 10, f->d[1], r, 4);
+            CHECK_EQ_I(status()->counters.echo_rx, i + 1); CHECK_EQ_I(status()->counters.echo_ms, 180);
+            push_cp(PPP_PROTO_LCP, 10, f->d[1], r, 4);          /* a copy counts once */
+            CHECK_EQ_I(status()->counters.echo_rx, i + 1);
+            push_cp(PPP_PROTO_LCP, 9, (uint8_t)i, r, 4); CHECK_EQ_I(status()->counters.echo_peer, i + 1);
+            ppp_tick(&S, 0); S.echo_timer = 0;
         }
     }
+    CHECK(status()->counters.ip_up_ms > 0 && status()->counters.ip_up_ms < 5000);
     CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
     /* three unanswered echoes, then the peer is declared dead */
     for (i = 0; i < 3; i++) {
@@ -2405,8 +2466,8 @@ static void test_set_timers(void)
     CHECK_EQ_I((int)S.cfg.restart_ms, 5000);
     CHECK_EQ_I((int)S.cfg.comp_reset_ms, 7000);
     CHECK_EQ_I((int)S.lcp.restart_ms, 5000);
-    CHECK_EQ_I((int)S.ipcp.restart_ms, 5000);
-    CHECK_EQ_I((int)S.ccp.restart_ms, 5000);
+    CHECK_EQ_I((int)S.b->ipcp.restart_ms, 5000);
+    CHECK_EQ_I((int)S.b->ccp.restart_ms, 5000);
     /* the first request's 3000 ms run out as they would have */
     ppp_tick(&S, 1999);
     pull();
@@ -2650,12 +2711,15 @@ static void test_trace_secrets(void)
     start(&c);
     to_network(peer_lcp, sizeof peer_lcp);
     n_trs = 0;
-    /* Identification: the magic number only; we have no such code, so it
-     * comes back in a Code-Reject */
+    /* Identification: the magic number only, and no answer; the whole of one that is a version */
     push_cp(PPP_PROTO_LCP, 12, 1, ident, sizeof ident);
     pull();
     CHECK_EQ_I(traced(0, PPP_PROTO_LCP, 12), 8);
-    CHECK_EQ_I(traced(1, PPP_PROTO_LCP, PPP_CODE_REJ), 4 + 4);
+    CHECK_EQ_I(traced(1, PPP_PROTO_LCP, PPP_CODE_REJ), -1);
+    n_trs = 0;
+    push_cp(PPP_PROTO_LCP, 12, 1, (const uint8_t *)"\1\2\3\4MSRASV5.10", 14); pull(); CHECK_EQ_I(traced(0, PPP_PROTO_LCP, 12), 18);
+    n_trs = 0;
+    push_cp(PPP_PROTO_LCP, 12, 1, (const uint8_t *)"\1\2\3\4MSRASV5.10x", 15); pull(); CHECK_EQ_I(traced(0, PPP_PROTO_LCP, 12), 8);
     push_cp(PPP_PROTO_LCP, 9, 2, ident, sizeof ident);      /* Echo-Request, and our reply */
     push_cp(PPP_PROTO_LCP, 11, 3, ident, sizeof ident);     /* Discard-Request */
     push_cp(PPP_PROTO_LCP, 77, 4, login, sizeof login);     /* a code nobody has */
@@ -3030,6 +3094,7 @@ int main(void)
     test_mss_cap();
     test_tx_buffer();
     test_keepalive();
+    test_again();
     test_set_timers();
     test_no_peer_and_loopback();
     test_reply_fits_mru();

@@ -545,7 +545,7 @@ static void endings(void)
     /* the line still takes a modem's call */
     dial("5551234");
     for (i = 0; i < 40000L * 8 && S.tel.state != TEL_ANSWERED; i++) step(0);
-    run_ms(100); CHECK(S.in_call && !S.fax_call && S.dce.modem != NULL);
+    run_ms(100); CHECK(S.in_call && !S.fax_call && S.dce.line.modem != NULL);
     CHECK_EQ_I(S.status.modulation, ST_MOD_NONE); hang_up();
     CHECK(status_call(&S.status, 0)->neg.valid); CHECK(status_call(&S.status, 0)->modulation == ST_MOD_NONE);
 }

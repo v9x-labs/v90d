@@ -83,16 +83,16 @@ static void test_phone_light(void)
         if (i == 30) port.tel.state = TEL_DIALING;
         if (i == 55) port.tel.state = TEL_CONNECTING;
         if (i == 80) { port.tel.state = TEL_ANSWERED; port.in_call = 1; }
-        if (i == 120) port.dce.state = DCE_NEGOTIATING;
+        if (i == 120) port.dce.line.now.state = DCE_NEGOTIATING;
         assert(phone_light(&port, 1, &phase) == (i % 50 < 25));
     }
-    port.dce.state = DCE_ONLINE;
+    port.dce.line.now.state = DCE_ONLINE;
     for (int i = 0; i < 100; i++) assert(phone_light(&port, 1, &phase));
-    port.dce.retraining = 1;
+    port.dce.line.now.retraining = 1;
     for (int i = 0; i < 40; i++) assert(phone_light(&port, 1, &phase) == (i < 25));
-    port.dce.retraining = 0;
+    port.dce.line.now.retraining = 0;
     assert(phone_light(&port, 1, &phase));
-    port.dce.state = DCE_CLOSING;
+    port.dce.line.now.state = DCE_CLOSING;
     assert(!phone_light(&port, 1, &phase));
     port.tel.state = TEL_BUSY;
     assert(!phone_light(&port, 1, &phase));

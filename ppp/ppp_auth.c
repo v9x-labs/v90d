@@ -158,6 +158,9 @@ static void auth_finish(ppp_t *p, uint8_t id, int ok, int via,
         ulen = 0;
     if (ulen > PPP_NAME_MAX)
         ulen = PPP_NAME_MAX;
+    if (user != p->login_user)
+        memcpy(p->login_user, user, ulen);
+    p->login_ulen = (uint8_t)ulen;
     for (i = 0; i < ulen; i++)       /* keep the name printable for logs */
         p->peer_name[i] = (user[i] >= 0x20 && user[i] < 0x7f) ? (char)user[i] : '?';
     p->peer_name[ulen] = 0;

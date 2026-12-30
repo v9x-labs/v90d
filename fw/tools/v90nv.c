@@ -11,6 +11,12 @@
  *   v90nv check FILE       is FILE a system image, or a firmware file with
  *                          one in it, that may be written to this box
  *   v90nv upgrade FILE     ... and write it where the next start looks
+ *                          (the programs that come with it as well)
+ *   v90nv prog-read ID     the archive of extra programs called ID (its
+ *                          CRC-32 in hex) from flash to standard output;
+ *                          exit 1 if that one is not there
+ *   v90nv prog-write ID FILE  put it there from a firmware file, which
+ *                          must hold that one; the system is not touched
  *   v90nv conf-save FILE   keep FILE (the settings) in flash
  *   v90nv conf-load FILE   and get it back; exit 1 if none is kept
  *   v90nv serve-upgrade LEN [CONTENT-TYPE]
@@ -116,9 +122,22 @@ static void env_store(const char *dev)
 }
 
 /* ---- the box's own flash, by what is in it (nvboot.c) ---- */
+/* V90NV_TAKE: the file is a download in RAM (fwupdate.sh). It is read from
+ * its end and cut shorter as it goes, so that it never takes its room twice:
+ * the smallest boxes have 28 MiB, and a file may be 7. */
 static uint8_t *slurp(const char *path, size_t *n)
 {
-    FILE *f = fopen(path, "rb"); uint8_t *p = malloc(NV_FILE_MAX + 1);
+    FILE *f = fopen(path, getenv("V90NV_TAKE") ? "r+b" : "rb"); uint8_t *p = malloc(NV_FILE_MAX + 1); long at;
+    if (f && p && getenv("V90NV_TAKE") && !fseek(f, 0, SEEK_END) && (at = ftell(f)) >= 0 && at <= (long)NV_FILE_MAX) {
+        for (*n = (size_t)at; at > 0; ) {
+            long k = at > 65536 ? 65536 : at;
+            at -= k;
+            if (fseek(f, at, SEEK_SET) || fread(p + at, 1, (size_t)k, f) != (size_t)k || ftruncate(fileno(f), at)) die(path);
+        }
+        fclose(f);
+        return p;
+    }
+    if (f) rewind(f);
     if (!f || !p) die(path);
     *n = fread(p, 1, NV_FILE_MAX + 1, f);
     fclose(f);
@@ -134,7 +153,7 @@ static int result(int r, const char *msg)
 static int box_command(const char *flash, int argc, char **argv)
 {
     static nvflash f; static nv_where w;
-    const char *cmd = argv[0]; char msg[200] = ""; int r;
+    const char *cmd = argv[0]; char msg[300] = ""; int r;
     if (!strncmp(cmd, "serve-", 6)) return nv_serve(cmd, flash, argc, argv);
     if (nf_open(&f, flash) != NV_OK) { fprintf(stderr, "v90nv: no flash to look at%s%s: %s\n", flash ? ": " : "", flash ? flash : "", strerror(errno)); return 2; }
     if (nv_locate(&f, &w, !strcmp(cmd, "where") || !strcmp(cmd, "to-stock")) != NV_OK) { fprintf(stderr, "v90nv: cannot read the flash\n"); return 2; }
@@ -142,11 +161,21 @@ static int box_command(const char *flash, int argc, char **argv)
     if (!strcmp(cmd, "confirm") && argc == 1) return result(nv_confirm(&f, &w, msg, sizeof msg), msg);
     if (!strcmp(cmd, "to-stock") && argc == 1) return result(nv_to_stock(&f, &w, msg, sizeof msg), msg);
     if ((!strcmp(cmd, "check") || !strcmp(cmd, "upgrade")) && argc == 2) {
-        const uint8_t *hdr, *img; size_t n, len; uint8_t *p = slurp(argv[1], &n);
+        const uint8_t *hdr, *img; nv_pack pk; size_t n, len; uint8_t *p = slurp(argv[1], &n);
         if (n > NV_FILE_MAX) { fprintf(stderr, "v90nv: %s is too large to be a firmware for this box\n", argv[1]); return 1; }
-        r = nv_upgrade_check(&f, &w, p, n, &hdr, &img, &len, msg, sizeof msg);
+        r = nv_upgrade_check(&f, &w, p, n, &hdr, &img, &len, &pk, msg, sizeof msg);
         if (r || cmd[0] == 'c') return result(r, msg);
-        return result(nv_upgrade_write(&f, &w, hdr, img, len, msg, sizeof msg), msg);
+        return result(nv_install(&f, &w, hdr, img, len, &pk, msg, sizeof msg), msg);
+    }
+    if ((!strcmp(cmd, "prog-read") && argc == 2) || (!strcmp(cmd, "prog-write") && argc == 3)) {
+        char *end; uint32_t id = (uint32_t)strtoul(argv[1], &end, 16); nv_pack pk; const char *why; size_t n; uint8_t *p;
+        if (strlen(argv[1]) != 8 || *end) { fprintf(stderr, "v90nv: not an ID: %s\n", argv[1]); return 1; }
+        if (argc == 2) return result(nv_prog_read(&f, &w, id, stdout), "");
+        p = slurp(argv[2], &n);
+        if (n > NV_FILE_MAX) { fprintf(stderr, "v90nv: %s is too large to be a firmware for this box\n", argv[2]); return 1; }
+        if ((why = nv_container_pack(p, n, &pk)) != 0) return result(1, why);
+        if (pk.n && pk.id != id) return result(1, "the programs in the file are not the ones asked for");
+        return result(nv_prog_write(&f, &w, &pk, msg, sizeof msg), msg);
     }
     if (!strcmp(cmd, "conf-load") && argc == 2) { r = nv_conf_load(&f, &w, argv[1]); return r == 0 ? 0 : r == 1 ? 1 : 2; }
     if (!strcmp(cmd, "conf-save") && argc == 2) {
@@ -160,7 +189,7 @@ static int box_command(const char *flash, int argc, char **argv)
 int main(int argc, char **argv)
 {
     const char *cmd, *dev, *flash = 0;
-    static const char *const box[] = { "where", "confirm", "to-stock", "check", "upgrade", "conf-load", "conf-save", "serve-upgrade", "serve-stock" };
+    static const char *const box[] = { "where", "confirm", "to-stock", "check", "upgrade", "prog-read", "prog-write", "conf-load", "conf-save", "serve-upgrade", "serve-stock" };
     unsigned i;
     if (argc > 2 && !strcmp(argv[1], "-f")) { flash = argv[2]; argv += 2; argc -= 2; }
     for (i = 0; argc > 1 && i < sizeof box / sizeof box[0]; i++)
@@ -225,7 +254,7 @@ int main(int argc, char **argv)
         if (fwrite(b + 12, 1, n, f) != n || fclose(f)) die(argv[3]);
         return 0;
     }
-    fprintf(stderr, "usage: v90nv [-f FLASH] where | confirm | to-stock | check FILE | upgrade FILE | conf-save FILE | conf-load FILE\n"
+    fprintf(stderr, "usage: v90nv [-f FLASH] where | confirm | to-stock | check FILE | upgrade FILE | prog-read ID | prog-write ID FILE | conf-save FILE | conf-load FILE\n"
                     "       v90nv env-print DEV | env-get DEV NAME | env-set DEV NAME [VALUE] | env-write DEV LIST | blob-save DEV FILE | blob-load DEV FILE\n");
     return 2;
 }

@@ -18,12 +18,32 @@
 #define A_NAS_PORT         5
 #define A_SERVICE_TYPE     6
 #define A_FRAMED_PROTOCOL  7
+#define A_FRAMED_IP        8
+#define A_CLASS            25
 #define A_VENDOR_SPECIFIC  26
+#define A_SESSION_TIMEOUT  27
+#define A_IDLE_TIMEOUT     28
 #define A_CALLED_STATION   30
 #define A_NAS_IDENTIFIER   32
+#define A_ACCT_STATUS      40
+#define A_ACCT_IN_OCTETS   42
+#define A_ACCT_OUT_OCTETS  43
+#define A_ACCT_SESSION_ID  44
+#define A_ACCT_AUTHENTIC   45
+#define A_ACCT_TIME        46
+#define A_ACCT_IN_PACKETS  47
+#define A_ACCT_OUT_PACKETS 48
+#define A_ACCT_CAUSE       49
+#define A_ACCT_MULTI_ID    50
+#define A_ACCT_LINKS       51
+#define A_ACCT_IN_GIGA     52
+#define A_ACCT_OUT_GIGA    53
+#define A_EVENT_TIME       55
 #define A_CHAP_CHALLENGE   60
 #define A_NAS_PORT_TYPE    61
+#define A_PORT_LIMIT       62
 #define A_MESSAGE_AUTH     80
+#define A_INTERIM          85
 /* Microsoft's (RFC 2548), vendor 311 */
 #define MS_VENDOR          311u
 #define MS_CHAP_RESPONSE   1
@@ -194,6 +214,19 @@ static void ms_attr(wr_t *w, uint8_t vt, const uint8_t *v, size_t n)
     attr(w, A_VENDOR_SPECIFIC, b, n + 6);
 }
 
+/* which port of which server, and what the call is for */
+static void port_attrs(wr_t *w, uint32_t nas_ip, unsigned nas_port, uint32_t service, const char *called)
+{
+    if (nas_ip) attr32(w, A_NAS_IP_ADDRESS, nas_ip);
+    attr(w, A_NAS_IDENTIFIER, (const uint8_t *)NAS_ID, sizeof NAS_ID - 1);
+    attr32(w, A_NAS_PORT, nas_port);
+    attr32(w, A_NAS_PORT_TYPE, 0);          /* Async */
+    attr32(w, A_SERVICE_TYPE, service);
+    attr32(w, A_FRAMED_PROTOCOL, 1);        /* PPP */
+    if (called && called[0] && strlen(called) <= 253)
+        attr(w, A_CALLED_STATION, (const uint8_t *)called, strlen(called));
+}
+
 size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16],
                     const uint8_t *secret, size_t sl, const radius_req_t *q)
 {
@@ -250,21 +283,108 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
         return 0;
     }
     wipe(v, sizeof v);
-    if (q->nas_ip) attr32(&w, A_NAS_IP_ADDRESS, q->nas_ip);
-    attr(&w, A_NAS_IDENTIFIER, (const uint8_t *)NAS_ID, sizeof NAS_ID - 1);
-    attr32(&w, A_NAS_PORT, q->nas_port);
-    attr32(&w, A_NAS_PORT_TYPE, 0);         /* Async */
-    attr32(&w, A_SERVICE_TYPE, l->method == RADIUS_CALL_CHECK ? 10 : 2);
-    attr32(&w, A_FRAMED_PROTOCOL, 1);       /* PPP */
-    if (q->called && q->called[0] && strlen(q->called) <= 253)
-        attr(&w, A_CALLED_STATION, (const uint8_t *)q->called, strlen(q->called));
+    port_attrs(&w, q->nas_ip, q->nas_port, l->method == RADIUS_CALL_CHECK ? 10 : 2, q->called);
     if (w.bad) return 0;
     out[2] = (uint8_t)(w.n >> 8); out[3] = (uint8_t)w.n;
     radius_hmac_md5(secret, sl, out, w.n, out + ma);
     return w.n;
 }
 
+/* MD5(code, identifier, length, auth, the attributes, the secret): the
+ * Response Authenticator with the request's in auth (RFC 2865 3), an
+ * Accounting-Request's own with 16 zero octets (RFC 2866 3) */
+static void sign(const uint8_t *pkt, size_t n, const uint8_t auth[16],
+                 const uint8_t *secret, size_t sl, uint8_t out[16])
+{
+    ppp_md5_t m;
+    ppp_md5_init(&m);
+    ppp_md5_update(&m, pkt, 4);
+    ppp_md5_update(&m, auth, 16);
+    ppp_md5_update(&m, pkt + 20, n - 20);
+    ppp_md5_update(&m, secret, sl);
+    ppp_md5_final(&m, out);
+    wipe(&m, sizeof m);
+}
+
+size_t radius_acct_build(uint8_t *out, size_t cap, uint8_t ident,
+                         const uint8_t *secret, size_t sl, const radius_record_t *q)
+{
+    static const uint8_t zero[16];
+    wr_t w;
+
+    if (cap < 20 || !q->id || !q->id[0]) return 0;
+    w.p = out; w.cap = cap > RADIUS_MAX ? RADIUS_MAX : cap; w.n = 20; w.bad = 0;
+    out[0] = RADIUS_ACCOUNTING_REQUEST; out[1] = ident;
+    attr32(&w, A_ACCT_STATUS, (uint32_t)q->status);
+    attr(&w, A_ACCT_SESSION_ID, (const uint8_t *)q->id, strlen(q->id));
+    if (q->ulen) attr(&w, A_USER_NAME, q->user, q->ulen);
+    attr32(&w, A_ACCT_AUTHENTIC, q->remote ? 1 : 2);    /* RADIUS, Local */
+    port_attrs(&w, q->nas_ip, q->nas_port, 2, q->called);
+    if (q->client_ip) attr32(&w, A_FRAMED_IP, q->client_ip);
+    if (q->multi) { attr(&w, A_ACCT_MULTI_ID, (const uint8_t *)q->multi, strlen(q->multi)); attr32(&w, A_ACCT_LINKS, q->links); }
+    if (q->time) attr32(&w, A_EVENT_TIME, q->time);
+    if (q->status != RADIUS_START) {
+        attr32(&w, A_ACCT_TIME, q->seconds);
+        attr32(&w, A_ACCT_IN_OCTETS, (uint32_t)q->in_octets);
+        attr32(&w, A_ACCT_OUT_OCTETS, (uint32_t)q->out_octets);
+        attr32(&w, A_ACCT_IN_GIGA, (uint32_t)(q->in_octets >> 32));
+        attr32(&w, A_ACCT_OUT_GIGA, (uint32_t)(q->out_octets >> 32));
+        attr32(&w, A_ACCT_IN_PACKETS, (uint32_t)q->in_packets);
+        attr32(&w, A_ACCT_OUT_PACKETS, (uint32_t)q->out_packets);
+    }
+    if (q->status == RADIUS_STOP) attr32(&w, A_ACCT_CAUSE, (uint32_t)q->cause);
+    if (w.bad || w.n + q->clen > w.cap) return 0;
+    if (q->clen) memcpy(out + w.n, q->cls, q->clen);
+    w.n += q->clen;
+    out[2] = (uint8_t)(w.n >> 8); out[3] = (uint8_t)w.n;
+    sign(out, w.n, zero, secret, sl, out + 4);
+    return w.n;
+}
+
 /* ---- reading a reply ---- */
+
+int radius_acct_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
+                      const uint8_t *secret, size_t sl)
+{
+    uint8_t md[16];
+    size_t len;
+
+    if (n < 20) return -1;
+    len = ((size_t)pkt[2] << 8) | pkt[3];
+    if (len < 20 || len > n || pkt[0] != RADIUS_ACCOUNTING_RESPONSE || pkt[1] != req[1]) return -1;
+    sign(pkt, len, req + 4, secret, sl, md);
+    return same(md, pkt + 4, 16) ? 0 : -1;
+}
+
+/* an accept's attribute a that says something of the call; *r takes it */
+static void call_attribute(radius_result_t *r, const uint8_t *a)
+{
+    size_t al = a[1];
+    uint32_t v = al == 6 ? (uint32_t)a[2] << 24 | (uint32_t)a[3] << 16 | (uint32_t)a[4] << 8 | a[5] : 0;
+
+    switch (a[0]) {
+    case A_SESSION_TIMEOUT: case A_IDLE_TIMEOUT: case A_PORT_LIMIT: case A_FRAMED_IP: case A_INTERIM:
+        if (al != 6) { r->malformed = a[0]; return; }
+        if (a[0] == A_SESSION_TIMEOUT) r->session_s = v;
+        else if (a[0] == A_IDLE_TIMEOUT) r->idle_s = v;
+        else if (a[0] == A_INTERIM) r->interim_s = v;
+        else if (a[0] == A_PORT_LIMIT) { r->has_ports = 1; r->ports = v; }
+        else { r->has_ip = 1; r->ip = v; }
+        break;
+    case A_USER_NAME:
+        r->ulen = al - 2;
+        memcpy(r->user, a + 2, r->ulen);
+        break;
+    case A_CLASS:
+        if (al < 3) break;
+        if (r->clen + al > sizeof r->cls) { r->class_lost = 1; break; }
+        memcpy(r->cls + r->clen, a, al);
+        r->clen += al;
+        break;
+    default:
+        break;
+    }
+}
 
 static int hex40(const uint8_t *s)
 {
@@ -316,7 +436,6 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
                  int require_ma, radius_result_t *r)
 {
     uint8_t md[16];
-    ppp_md5_t m;
     size_t len, at, ma = 0;
     int code, send_ok = 0, recv_ok = 0, v1_ok = 0, success = 0;
 
@@ -352,12 +471,7 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
     }
     /* Response Authenticator: MD5(Code, Identifier, Length, the Request
      * Authenticator, the attributes, the secret) */
-    ppp_md5_init(&m);
-    ppp_md5_update(&m, pkt, 4);
-    ppp_md5_update(&m, req + 4, 16);
-    ppp_md5_update(&m, pkt + 20, len - 20);
-    ppp_md5_update(&m, secret, sl);
-    ppp_md5_final(&m, md);
+    sign(pkt, len, req + 4, secret, sl, md);
     if (!same(md, pkt + 4, 16)) return -1;
     code = pkt[0];
     if (code != RADIUS_ACCESS_ACCEPT && code != RADIUS_ACCESS_REJECT && code != RADIUS_ACCESS_CHALLENGE)
@@ -376,6 +490,7 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
     for (at = 20; at < len; at += pkt[at + 1]) {
         const uint8_t *a = pkt + at;
         size_t al = a[1], k;
+        call_attribute(r, a);
         if (a[0] == A_SERVICE_TYPE && (r->service == 0 || r->service == 2)) {
             /* of several the one that is not Framed (2) counts */
             r->service = al == 6 && !a[2] && !a[3] && !a[4] && a[5] ? a[5] : -1;
@@ -488,10 +603,29 @@ void radius_close(radius_t *r)
     wipe(r->secret, sizeof r->secret); r->slen = 0;
 }
 
+/* A UDP socket connected to the server, so that the kernel hands us only the
+ * server's own datagrams. -1 with errno. */
+static int open_udp(uint32_t addr, uint16_t port)
+{
+    struct sockaddr_in sa;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(addr);
+    sa.sin_port = htons(port);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    return fd;
+}
+
 int radius_set(radius_t *r, uint32_t addr, uint16_t port, const uint8_t *secret, size_t sl,
                uint32_t timeout_ms, int tries, int require_ma)
 {
-    struct sockaddr_in sa;
     int fd;
 
     if (sl > RADIUS_SECRET_MAX) sl = RADIUS_SECRET_MAX;
@@ -503,19 +637,8 @@ int radius_set(radius_t *r, uint32_t addr, uint16_t port, const uint8_t *secret,
         r->require_ma == (require_ma != 0))
         return 0;
     radius_close(r);
-    fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    fd = open_udp(addr, port);
     if (fd < 0) return -1;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(addr);
-    sa.sin_port = htons(port);
-    /* connected: the kernel hands us only the server's own datagrams */
-    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) {
-        int e = errno;
-        close(fd);
-        errno = e;
-        return -1;
-    }
     r->fd = fd;
     r->addr = addr; r->port = port;
     memcpy(r->secret, secret, sl); r->slen = sl;
@@ -612,5 +735,150 @@ void radius_poll(radius_t *r, uint32_t now_ms)
             wipe(s->pkt, sizeof s->pkt);
             if (r->done) r->done(r->ctx, s->owner, &res);
         }
+    }
+}
+
+/* ---- the accounting client ---- */
+
+void radius_acct_init(radius_acct_t *a, radius_acct_fn done, void *ctx)
+{
+    memset(a, 0, sizeof *a);
+    a->fd = -1;
+    a->done = done; a->ctx = ctx;
+}
+
+void radius_acct_close(radius_acct_t *a)
+{
+    int i;
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++) a->slot[i].used = 0;
+    if (a->fd >= 0) close(a->fd);
+    a->fd = -1;
+    a->addr = 0; a->port = 0;
+    wipe(a->secret, sizeof a->secret); a->slen = 0;
+}
+
+int radius_acct_set(radius_acct_t *a, uint32_t addr, uint16_t port, const uint8_t *secret, size_t sl,
+                    uint32_t timeout_ms)
+{
+    int fd;
+
+    if (sl > RADIUS_SECRET_MAX) sl = RADIUS_SECRET_MAX;
+    a->timeout_ms = timeout_ms < 100 ? 100 : timeout_ms;
+    if (a->fd >= 0 && a->addr == addr && a->port == port && a->slen == sl && same(a->secret, secret, sl))
+        return 0;
+    radius_acct_close(a);
+    fd = open_udp(addr, port);
+    if (fd < 0) return -1;
+    a->fd = fd;
+    a->addr = addr; a->port = port;
+    memcpy(a->secret, secret, sl); a->slen = sl;
+    return 0;
+}
+
+/* the slot of the oldest record of a session (of any session with all set), -1 = none */
+static int oldest(const radius_acct_t *a, uint32_t session, int all)
+{
+    int i, o = -1;
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++) {
+        const radius_acct_slot_t *s = &a->slot[i];
+        if (s->used && (all || s->session == session) && (o < 0 || (int32_t)(s->order - a->slot[o].order) < 0)) o = i;
+    }
+    return o;
+}
+
+static void acct_out(radius_acct_t *a, radius_acct_slot_t *s, uint32_t now)
+{
+    (void)!send(a->fd, s->pkt, s->n, 0);        /* a failure is as a datagram lost */
+    s->wait = !s->tries ? a->timeout_ms : s->wait * 2 > RADIUS_ACCT_WAIT ? RADIUS_ACCT_WAIT : s->wait * 2;
+    s->due = now + s->wait;
+    s->tries++;
+}
+
+static void acct_done(radius_acct_t *a, radius_acct_slot_t *s, int answered)
+{
+    s->used = 0;
+    if (a->done) a->done(a->ctx, s->session, s->status, answered, s->tries);
+}
+
+int radius_acct_waiting(const radius_acct_t *a, uint32_t session)
+{
+    int i;
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++) if (a->slot[i].used && a->slot[i].session == session) return 1;
+    return 0;
+}
+
+int radius_acct_send(radius_acct_t *a, uint32_t session, const radius_record_t *q, uint32_t now_ms)
+{
+    radius_acct_slot_t *s = NULL;
+    uint8_t id;
+    int i;
+
+    if (a->fd < 0) return -1;
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++)
+        if (a->slot[i].used && a->slot[i].session == session && a->slot[i].status == RADIUS_INTERIM) a->slot[i].used = 0;
+    for (i = 0; i < RADIUS_ACCT_SLOTS && !s; i++) if (!a->slot[i].used) s = &a->slot[i];
+    if (!s) {
+        s = &a->slot[oldest(a, 0, 1)];
+        acct_done(a, s, 0);
+    }
+    do {                                        /* an identifier no waiting record has */
+        id = a->next_id++;
+        for (i = 0; i < RADIUS_ACCT_SLOTS; i++) if (a->slot[i].used && a->slot[i].pkt[1] == id) break;
+    } while (i < RADIUS_ACCT_SLOTS);
+    s->n = radius_acct_build(s->pkt, sizeof s->pkt, id, a->secret, a->slen, q);
+    if (!s->n) return -1;
+    s->used = 1; s->status = q->status; s->tries = 0;
+    s->session = session; s->order = a->next_order++;
+    if (&a->slot[oldest(a, session, 0)] == s) acct_out(a, s, now_ms);
+    return 0;
+}
+
+void radius_acct_poll(radius_acct_t *a, uint32_t now_ms)
+{
+    uint8_t buf[RADIUS_MAX];
+    int i, k;
+
+    if (a->fd < 0 || oldest(a, 0, 1) < 0) return;
+    for (k = 0; k < 16; k++) {
+        ssize_t n = recv(a->fd, buf, sizeof buf, 0);
+        if (n < 0) break;
+        for (i = 0; i < RADIUS_ACCT_SLOTS; i++) {
+            radius_acct_slot_t *s = &a->slot[i];
+            if (!s->used || !s->tries || radius_acct_reply(buf, (size_t)n, s->pkt, a->secret, a->slen) < 0) continue;
+            acct_done(a, s, 1);
+            break;
+        }
+    }
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++) {
+        radius_acct_slot_t *s = &a->slot[i];
+        if (!s->used) continue;
+        if (!s->tries) { if (oldest(a, s->session, 0) == i) acct_out(a, s, now_ms); continue; }
+        if ((int32_t)(now_ms - s->due) < 0) continue;
+        if (s->tries < RADIUS_ACCT_TRIES) acct_out(a, s, now_ms);
+        else acct_done(a, s, 0);
+    }
+}
+
+void radius_acct_wait(const radius_acct_t *a, wake_t *w)
+{
+    int i, any = 0;
+    if (a->fd < 0) return;
+    for (i = 0; i < RADIUS_ACCT_SLOTS; i++) {
+        const radius_acct_slot_t *s = &a->slot[i];
+        if (!s->used) continue;
+        any = 1;
+        if (s->tries) wake_at(w, s->due);
+        else if (oldest(a, s->session, 0) == i) wake_in(w, 0);
+    }
+    if (any) wake_fd(w, a->fd, POLLIN);
+}
+
+void radius_acct_flush(radius_acct_t *a, uint32_t now_ms)
+{
+    int i;
+    if (a->fd < 0) return;
+    while ((i = oldest(a, 0, 1)) >= 0) {
+        if (!a->slot[i].tries) acct_out(a, &a->slot[i], now_ms);
+        a->slot[i].used = 0;
     }
 }

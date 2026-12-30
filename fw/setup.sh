@@ -20,8 +20,9 @@ BB=busybox-1.36.1
 # the modem: libv90modem, pinned to a released source tarball (a GitHub
 # release asset, so its bytes do not change under us). Bump both lines to
 # move to a new modem; libv90m.mk builds whatever is unpacked at $top/libv90modem.
-LIBV90M_VER=0.10.5
-LIBV90M_SHA=c16e532ff2d337ef0d5bbb96b06cf2430ffdda2493e10a78ee074582b5cc6e2d
+LIBV90M_VER=0.10.8
+LIBV90M_SHA=e12b2f33ce47d6b330cdc35266d6bebdb8efac4e7abc3ef9361f272343ec29f1
+
 # TinyALSA for the HT8xxV2 line adapter (fw/setup-tinyalsa.sh).
 TINYALSA_VER=2.0.0
 TINYALSA_SHA=573ae0b2d3480851c1d2a12503ead2beea27f92d44ed47b74b553ba947994ef1

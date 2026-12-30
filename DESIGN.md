@@ -168,7 +168,8 @@ shown as "Bell 212A". Bell 103 has no error control, as V.21.
 - `ppp/`: server only. LCP, PAP, CHAP-MD5 and MS-CHAPv2 against a static
   user table, IPCP with address and DNS assignment, and Van Jacobson TCP/IP
   header compression (RFC 1144, `ppp_vj.c`), on by default (`cfg.no_vj`
-  turns it off). IPv6CP and multilink are rejected.
+  turns it off). Multilink (RFC 1990, `ppp_mp.c`) joins two calls of one
+  client, off by default. IPv6CP is rejected.
 - PPP compression (CCP, RFC 1962) is in `ppp/` too, on by default
   (`[ppp] compression`). Two algorithms written from the RFCs:
   Deflate (RFC 1979 over RFC 1951, `ppp_deflate.c`), which is what Linux
@@ -744,7 +745,8 @@ container with three files, all version 90.0.1.0:
   is padded to whole 32-octet cache lines: `bootm` only cleans the data
   cache behind its copy when the range ends on a line (HARDWARE.md).
 - `base`: the system image `v90d.uimage` as it is.
-- `prog`: a few octets of text. It is there because `gsboot` wants all
+- `prog`: a stub of text, and behind it our extra programs ("The extra
+  programs in prog", below). The stub is there because `gsboot` wants all
   three partitions good, and its header names our core and base versions,
   which makes our set the one "compatible" set.
 No `boot` file: U-Boot is never touched. The version only has to differ
@@ -824,6 +826,46 @@ with it (issue #115), and the published release is built with the option.
 The tree is the loader's, so our own Firmware page, which writes the system
 image alone, does not bring such a box a new one: a change to it reaches a
 V3.0A through the stock firmware's page only.
+
+### The extra programs in prog
+
+The system image has to fit `base` (3072 KiB) and lies in RAM whole for as
+long as the box runs. `prog`, 3324 KiB, held a line of text. Programs that
+most boxes never start go there now, packed; the first is OpenVPN, which
+only the IWANGO games want. That gives the image some 230 KiB of its
+partition back and, on every box that does not use it, 850 KiB of RAM.
+
+- **The pack** (`fw/tools/mkprog.py`): a tar archive in .xz behind 32 octets
+  with its length and CRC-32. The image carries, in `/etc/v90d.prog`, the
+  CRC-32 and the SHA-256 of the one pack that belongs to it.
+- **Its place**: from the second sector of our set's `prog`. The first
+  sector holds the stock header and a stub, and is never erased. `gsboot`
+  starts our set only while `prog` adds up, so the header may cover nothing
+  that we write later: it covers the stub alone. The stock upgrade page
+  writes a header over the whole payload; before the first write behind it
+  `v90nv` cuts the header's length down to the stub's. Every sector of the
+  payload adds up to 0 by itself and all lengths end in 0xE00, so that is a
+  matter of clearing bits in one word, and any mixture a power cut could
+  leave there is good as well. **No power cut while the programs are written
+  can cost the box its set** (modelled for every step, whole and torn);
+  at worst the pack is missing.
+- **Starting one** (`fw/prog.sh`): the image has this script under the
+  program's name. The first time it is wanted the pack is read, held against
+  the SHA-256, unpacked to `/tmp/prog`, and the program takes the script's
+  place (same process).
+- **Not there**: a release that did not know of the pack (v0.20.0 and
+  before) writes `base` alone when it installs this one. Then `prog.sh`
+  has `fwupdate.sh` fetch the release file of its own version once more and
+  `v90nv prog-write` put the pack in its place. Giving the file to the
+  Firmware page a second time does the same. The bench scheme has no set of
+  ours and so no place for a pack.
+- **Trust**: `wget` on the box does not check certificates. The SHA-256 in
+  the image decides what is run, not where a pack came from.
+- **Sizes**: a box on v0.20.0 or before refuses a firmware file over 4 MiB,
+  so files have to stay below that while such boxes are to be updated from
+  their own page; later ones take 7 MiB, a full `base` and a full `prog`
+  (`fw/tools/roomleft.sh` stops a build over the 4). Proven on an HT802 with
+  a 6.0 MB file, 3.2 MB of it in `prog`.
 
 ### The stock header key in our files (decided by the owner, 2026-11-15)
 
@@ -905,8 +947,10 @@ stock set's `base`, the first sector of its `core` and two small areas
 inside its `core` from a root shell (`flashcp` on a bring-up build) or from
 a bug in `v90nv`; the second is what the host tests are for (every action is
 compared, octet for octet, against the ranges it may touch). Boot loaders,
-`factory`, `nvram`, both `prog` and the body of both `core` stay out of
-reach of any program, as before. A driver that narrowed itself once at boot
+`factory`, `nvram` and the body of both `core` stay out of reach of any
+program, as before (both `prog` did too until our programs went there; the
+driver adds them to its list itself, because a DVF9919 box takes its tree
+from the loader, which our own Firmware page does not replace). A driver that narrowed itself once at boot
 would close the gap; it was left out because it is kernel code that cannot
 be tested off the box and a mistake in it makes the settings and `confirm`
 fail, which after three starts means the stock firmware.
@@ -950,6 +994,8 @@ zero, and can stop before any step for the power-cut tests):
   before every step and inside every step, both schemes, both sets. While
   the box stays up, the running system is whole in RAM and can simply write
   again.
+- `prog-read ID`, `prog-write ID FILE`, and the second half of `upgrade`:
+  "The extra programs in prog", next.
 - `conf-save`, `conf-load`: the settings blob at the scheme's place, tag
   written last.
 - Environment rewrites put the checksum in last; cut short, U-Boot uses its
@@ -973,7 +1019,7 @@ and build, scheme and set, what the next start will run, the count, whether
 the stock set is good; an upload form; "Back to the stock firmware" behind a
 second page that says what will happen and wants a box ticked. The daemon
 never reads an upload and never touches the flash. `cfg/httpd.c` checks the
-request (login, same origin, length up to 4 MiB) and hands the connection
+request (login, same origin, length up to 7 MiB) and hands the connection
 itself to the daemon's callback, which refuses while any line is off hook
 or a write is running, and otherwise forks `v90nv serve-upgrade` or
 `serve-stock` with the socket as its standard input and output (the octets

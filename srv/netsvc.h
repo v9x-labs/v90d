@@ -11,9 +11,13 @@
 /* install the TUN devices, NAT, proxy ARP and the gateway for the settings
  * now in force (net_dirty is cleared); call when the lines are idle */
 void netsvc_apply(void);
-/* the MTU of a port's TUN device follows its call (srv_call_mtu); once per
- * line block, before packets are read from the device */
-void netsvc_mtu(int port);
+/* the MTU of a port's TUN device follows its call (srv_set_mtu_fn); port is
+ * its srv_t */
+void netsvc_mtu(void *port);
+/* the two ports have each other's TUN device from now on, with the MTU it has */
+void netsvc_swap_tun(void);
+/* n octets at a and b change places */
+void netsvc_exchange(void *a, void *b, size_t n);
 /* the per-service background work */
 void netsvc_poll(uint32_t now_ms);
 void netsvc_wait(wake_t *w);

@@ -610,13 +610,27 @@ static void pw_poll(void)
 
 static int tun_mtu[PORTS];                 /* what each port's device was last given */
 
-void netsvc_mtu(int port)
+void netsvc_mtu(void *port)
 {
-    int m = srv_call_mtu(&S[port]);
-    if (m == tun_mtu[port]) return;
-    tun_mtu[port] = m;
-    if (tun_set_mtu(tun_name[port], m) < 0)
-        logf_(CFG_LOG_WARN, "%s: cannot set the packet size to %d: %s", tun_name[port], m, strerror(errno));
+    const srv_t *s = port;
+    int i = (int)(s - S), m = srv_call_mtu(s);
+    if (tun_fd[i] < 0 || m == tun_mtu[i]) return;
+    tun_mtu[i] = m;
+    if (tun_set_mtu(tun_name[i], m) < 0)
+        logf_(CFG_LOG_WARN, "%s: cannot set the packet size to %d: %s", tun_name[i], m, strerror(errno));
+}
+
+void netsvc_exchange(void *a, void *b, size_t n)
+{
+    uint8_t *x = a, *y = b, t;
+    for (; n--; x++, y++) { t = *x; *x = *y; *y = t; }
+}
+
+void netsvc_swap_tun(void)
+{
+    netsvc_exchange(&tun_fd[0], &tun_fd[1], sizeof tun_fd[0]);
+    netsvc_exchange(tun_name[0], tun_name[1], sizeof tun_name[0]);
+    netsvc_exchange(&tun_mtu[0], &tun_mtu[1], sizeof tun_mtu[0]);
 }
 
 static void net_apply(void)

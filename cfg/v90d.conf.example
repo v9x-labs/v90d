@@ -14,27 +14,42 @@ ppp_peer = 10.64.64.2
 # DNS servers offered to the caller; `none` to leave one out
 dns1 = 9.9.9.9
 dns2 = 1.1.1.1
+# WINS servers offered to the caller, none by default
+wins1 = none
+wins2 = none
 # masquerade the caller behind the LAN address
 nat = on
 
 [ppp]
-# none (default), pap or chap. pap and chap need at least one user.
-auth = chap
+# none (default) or login. login needs at least one user.
+auth = login
+# the login methods, asked for in this order until the client takes one:
+# mschapv2, mschapv1, chap (default) and pap, which sends the password as it is
+logins = mschapv2, mschapv1, chap
 mru = 1500
 # seconds between LCP echo requests, 0 = off
 echo_interval = 30
-# PPP compression (CCP) with callers that ask for it: Deflate (Linux pppd)
-# or MPPC (Windows). Works on top of v42bis; off = never negotiated.
-compression = on
-# Encryption has no setting: a caller that asks for it (Windows "require
-# data encryption") gets MPPE (RFC 3078), any other is served in the clear,
-# unless a RADIUS server requires encryption for that user ([radius]).
-# A caller that asks for MPPC as well gets both: compressed, then encrypted.
-# Either login offers MS-CHAP first, which MPPE needs (MS-CHAPv2; v1 to
-# Windows 98, which needs it); a caller that cannot do it gets CHAP or PAP
-# as before. (The encryption and encryption2
-# lines of older files are read and ignored.)
-# up to 16 users: name, then secret. Quote anything with blanks; inside
+# encryption (MPPE, RFC 3078): request (default), for a client that asks for
+# it; off; or required: a client that does not encrypt is disconnected. It
+# needs mschapv2 or mschapv1 above.
+mppe = request
+# the key lengths allowed
+mppe_bits = 128, 56, 40
+# PPP compression (CCP): Deflate (Linux pppd) and MPPC (Windows). Works on
+# top of v42bis.
+deflate = on
+mppc = on
+# the client gets the DNS and WINS servers above
+give_dns = on
+# TCP/IP header compression (RFC 1144)
+vj = on
+# shorter protocol, address and control fields (RFC 1661)
+field_compression = on
+# on: a user with two modems can join both lines into one connection
+# (RFC 1990). Needs auth = login, and links=2 for the user. Default: off
+multilink = off
+# up to 16 users: name, then secret. links=2 after it lets the user join both
+# lines with multilink, 1 is the default. Quote anything with blanks; inside
 # quotes use \" \\ and \xHH.
 user = alice wonderland
 user = "bob smith" "correct horse \"battery\" staple"
@@ -109,6 +124,19 @@ service = internet
 # for service = saturn, off unless asked for: pair players through the
 # match server at saturn.dreampipe.net (makes the box a client of it)
 #saturn_matchmaking = off
+# a TCP port on the LAN where a computer has this phone port as its modem
+# (telnet with RFC 2217, no password, not encrypted), 0 = off; and the IPs
+# that may connect: up to 16 addresses or subnets such as
+# 192.168.1.20, 192.168.2.0/24, or none: any of the box's own network
+#serial_port = 0
+#serial_allow = none
+# the numbers, as the caller dials them, that the serial port answers: up to
+# 16 numbers or patterns such as 5551234, _555[2-5]XXX, _77. (X any digit, a
+# last dot one or more). Only these ring at the computer, and they ring
+# unanswered while none is connected; every other number is answered as
+# without a serial port. none: the port's number while a computer is
+# connected. No effect while serial_port is 0
+#serial_numbers = none
 
 [status]
 # lan (default) or off
@@ -127,6 +155,21 @@ level = info
 # if there is one, offer it on the Firmware page (one click to install). Off
 # means the box never contacts GitHub. Nothing is installed without a click.
 update_check = off
+# the time zone of the times on the pages, as a POSIX rule: the name, the
+# hours behind UTC (east of Greenwich is minus), and with summer time its
+# name and the days it begins and ends. Central Europe:
+#   time_zone = "CET-1CEST,M3.5.0,M10.5.0/3"
+# Empty (default): UTC
+time_zone = ""
+# Where the time comes from: dhcp (default) asks the time servers that DHCP
+# names, else the two below; servers asks the two below alone; off none.
+# With no server at all the clock is not set.
+ntp = dhcp
+# up to two time servers: names or IPv4 addresses, "" = none
+ntp_server1 = "pool.ntp.org"
+ntp_server2 = ""
+# on: also give the time to computers on the local network, once it is known
+ntp_serve = off
 
 [services]
 # Numbers that connect a caller straight to a service on the internet, on
@@ -153,7 +196,9 @@ webtv_server = redialed
 # decide, so a user listed in [ppp] can always log in. An accept for a
 # service other than PPP (a Service-Type that is not Framed) is a reject.
 # The server can require encryption for a user (MS-MPPE-Encryption-Policy):
-# that user's call is encrypted or it ends.
+# that user's call is encrypted or it ends. It can also limit the call:
+# Session-Timeout, Idle-Timeout, and Port-Limit (the user's calls at a time).
+# A Framed-IP-Address other than the port's ppp_peer is a reject.
 enabled = off
 # the server's IPv4 address (none: no server), its port, and the shared
 # secret (as its clients.conf has it for this box)
@@ -168,6 +213,14 @@ tries = 2
 # defence against BlastRADIUS (CVE-2024-3596). Off only for an old server
 # that cannot send one.
 require_message_authenticator = on
+# off (default) or on: each client's call is reported to the RADIUS server
+# (accounting, RFC 2866) when it starts, while it lasts and when it ends, with
+# its length, traffic and reason for ending. Uses the server and secret above.
+accounting = off
+accounting_port = 1813
+# minutes between two reports of a call in progress (1..1440); 0: as the
+# RADIUS server says for the user (Acct-Interim-Interval)
+accounting_interval = 0
 
 [fax]
 # the number that receives faxes, on either line: 3 to 15 digits as dialled.

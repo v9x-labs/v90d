@@ -9,7 +9,8 @@
 #include "radsvc.h"
 
 static radius_t R;
-static int inited, on, rnd_fd = -1;
+static radius_acct_t A;
+static int inited, on, acct_used, acct_on, rnd_fd = -1;
 static uint32_t nas_ip;
 static cfg_t was;                       /* the [radius] in force, for the log */
 static struct {
@@ -17,7 +18,25 @@ static struct {
     uint32_t serial;                    /* of the login in flight */
     unsigned method;
     int checking;
+    /* the login in force or in flight, and what its accept brought */
+    int      remote;                    /* the RADIUS server accepted it */
+    uint8_t  user[253]; size_t ulen;    /* the name as the client gave it, or as the accept has it */
+    uint8_t  login[PPP_NAME_MAX]; size_t llen;     /* always as the client gave it, for Port-Limit */
+    uint8_t  cls[RADIUS_CLASS_MAX]; size_t clen;
+    uint32_t interim_s;
+    /* the session of the call in progress */
+    int      ip_seen;                   /* its IP has been up */
+    uint32_t session;                   /* 0 = not accounted */
+    char     id[32];                    /* Acct-Session-Id */
+    char     multi[32];                 /* Acct-Multi-Session-Id: the first link's session, "" without multilink */
+    unsigned links;                     /* Acct-Link-Count */
+    uint32_t from_s, next_s;            /* call_s at its start, and when the next interim record is due */
+    uint32_t client_ip;
+    uint64_t in_octets, out_octets, in_packets, out_packets;    /* the port's totals at its login: no IP passes before it */
+    uint32_t link_in, link_out;         /* the octets of this link at its login */
 } P[CFG_PORTS];
+static uint32_t sessions;               /* sessions begun since the start of the program */
+static char boot_id[17];                /* 64 random bits in hexadecimal: sets this run's session names apart */
 /* an L2TP secret from RADIUS (Tunnel-Password) is copied whole, NUL and
  * all, into the call's settings (on_answer): the settings' field must hold
  * all that the result's can */
@@ -73,9 +92,62 @@ static int verdict_of(const radius_result_t *r, int port, int check)
         return r->verdict;
     if (r->service < 0) snprintf(t, sizeof t, "an unknown Service-Type");
     else snprintf(t, sizeof t, "Service-Type %d", r->service);
-    logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with %s: only Framed (2) is given,"
+    logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with %s: this server gives Framed (2) only,"
           " so it is taken as a reject", who(port, w), t);
     return RADIUS_REJECT;
+}
+
+/* What an accept says of the call, checked before the login counts: whether
+ * this server can give it. A log line says what it cannot. */
+static int can_give(const radius_result_t *r, int port)
+{
+    const srv_t *s = P[port].s;
+    char w[12], a[16], b[16];
+    uint32_t calls = 1, ours = s->cfg.ppp_peer;
+    int i;
+
+    if (r->malformed) {
+        /* RFC 2865 section 5 */
+        logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with attribute %d of a wrong length: taken as a reject",
+              who(port, w), r->malformed);
+        return 0;
+    }
+    for (i = 0; i < CFG_PORTS; i++)
+        if (i != port && P[i].s && P[i].s->in_call && P[i].remote && P[i].llen == P[port].llen &&
+            memcmp(P[i].login, P[port].login, P[i].llen) == 0) {
+            calls++;
+            /* a link that joins the user's other line has the address of that connection */
+            if (r->has_ports && r->ports > 1 && ppp_same_client(&s->dce.ppp, &P[i].s->dce.ppp)) ours = P[i].s->cfg.ppp_peer;
+        }
+    /* 255.255.255.255 lets the user choose, 255.255.255.254 the server (RFC 2865 5.8) */
+    if (r->has_ip && r->ip < 0xFFFFFFFEu && r->ip != ours) {
+        logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with Framed-IP-Address %s: this port's client gets %s,"
+              " so it is taken as a reject", who(port, w), ip_str(r->ip, a), ip_str(ours, b));
+        return 0;
+    }
+    if (r->has_ports && calls > r->ports) {
+        logf_(CFG_LOG_WARN, "%sRADIUS: this would be call %u of the user, and Port-Limit is %u:"
+              " taken as a reject", who(port, w), (unsigned)calls, (unsigned)r->ports);
+        return 0;
+    }
+    return 1;
+}
+
+/* the login has been accepted by the RADIUS server: its limits, and what the accounting needs */
+static void take_accept(const radius_result_t *r, int port)
+{
+    char w[12];
+    P[port].remote = 1;
+    if (r->ulen) { memcpy(P[port].user, r->user, r->ulen); P[port].ulen = r->ulen; }
+    memcpy(P[port].cls, r->cls, r->clen); P[port].clen = r->clen;
+    P[port].interim_s = r->interim_s;
+    if (r->class_lost && acct_on)
+        logf_(CFG_LOG_WARN, "%sRADIUS: more than %d octets of Class: the accounting records carry only part of it",
+              who(port, w), RADIUS_CLASS_MAX);
+    if (!r->session_s && !r->idle_s) return;
+    tel_limits(&P[port].s->tel, r->session_s, r->idle_s);
+    logf_(CFG_LOG_INFO, "%sRADIUS: limits of this call: session %u s, idle %u s (0: none)", who(port, w),
+          (unsigned)r->session_s, (unsigned)r->idle_s);
 }
 
 /* the server's verdict (or none) on port owner's login */
@@ -120,10 +192,13 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
         s->forward_login = 1;
         return;
     }
+    if (verdict == RADIUS_ACCEPT && !can_give(r, owner)) verdict = RADIUS_REJECT;
     if (r->no_success)
         logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept for MS-CHAPv2 without MS-CHAP2-Success:"
               " taken as a reject (the caller would refuse our answer)", who(owner, w));
+    if (verdict == RADIUS_ACCEPT) s->rad_links = r->has_ports && r->ports > 1 ? 2 : 1;
     srv_login_done(s, serial, verdict, &r->keys);
+    if (srv_login_how(s) == ST_LOGIN_RADIUS_OK) take_accept(r, owner);
     name_of(s, name);
     if (verdict == RADIUS_ACCEPT) {
         int ms = P[owner].method == PPP_AUTH_MSCHAPV1 || P[owner].method == PPP_AUTH_MSCHAPV2;
@@ -139,6 +214,165 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
         logf_(CFG_LOG_WARN, "%sRADIUS: no answer from the server after %d tries", who(owner, w), r->tries);
 }
 
+/* ---- accounting ---- */
+
+/* Acct-Terminate-Cause of the call that is over (RFC 2866 5.10) */
+static int cause_of(const srv_t *s)
+{
+    const dce_status_t *d = &s->ds;
+    if (s->operator_ended) return RADIUS_CAUSE_ADMIN_RESET;
+    switch (s->tel.end) {
+    case TEL_END_LIMIT: return RADIUS_CAUSE_SESSION;
+    case TEL_END_IDLE:  return RADIUS_CAUSE_IDLE;
+    case TEL_END_DROP:  return RADIUS_CAUSE_LOST_CARRIER;
+    default: break;
+    }
+    switch (d->ppp_end) {
+    case PPP_END_PEER_TERMINATED: return RADIUS_CAUSE_USER_REQUEST;
+    case PPP_END_KEEPALIVE:       return RADIUS_CAUSE_LOST_SERVICE;
+    case PPP_END_IPCP_FAILED: case PPP_END_ENCRYPT_REQUIRED: case PPP_END_MPPE_LOST: case PPP_END_NEGOTIATION:
+        return RADIUS_CAUSE_UNAVAILABLE;
+    default: break;
+    }
+    if (s->tel.end == TEL_END_CALLER) return RADIUS_CAUSE_LOST_CARRIER;
+    switch (d->end_reason) {
+    case DCE_END_V42_RELEASED: case DCE_END_CLEARDOWN: return RADIUS_CAUSE_USER_REQUEST;
+    case DCE_END_CARRIER_LOST: case DCE_END_RETRAIN_FAILED: return RADIUS_CAUSE_LOST_CARRIER;
+    case DCE_END_LOCAL: return RADIUS_CAUSE_NAS_REQUEST;
+    default: return RADIUS_CAUSE_PORT_ERROR;
+    }
+}
+
+static void account(int port, int status, int cause)
+{
+    const srv_t *s = P[port].s;
+    const status_t *st = &s->status;
+    radius_record_t q;
+    char w[12];
+
+    memset(&q, 0, sizeof q);
+    q.status = status; q.cause = cause; q.id = P[port].id;
+    q.user = P[port].user; q.ulen = P[port].ulen; q.remote = P[port].remote;
+    q.nas_ip = nas_ip; q.nas_port = (unsigned)port + 1u; q.called = s->tel.dialed;
+    q.client_ip = P[port].client_ip;
+    q.cls = P[port].cls; q.clen = P[port].clen;
+    q.time = s->clock;
+    q.seconds = s->call_s - P[port].from_s;
+    q.in_octets = st->rx_octets - P[port].in_octets; q.out_octets = st->tx_octets - P[port].out_octets;
+    if (P[port].multi[0]) {
+        /* what this link carried, with its framing */
+        ppp_status_t ps;
+        ppp_get_status(&s->dce.ppp, &ps);
+        q.in_octets = ps.rx_octets - P[port].link_in; q.out_octets = ps.tx_octets - P[port].link_out;
+        q.multi = P[port].multi; q.links = P[port].links;
+    }
+    q.in_packets = st->rx_packets - P[port].in_packets; q.out_packets = st->tx_packets - P[port].out_packets;
+    if (radius_acct_send(&A, P[port].session, &q, loop_ms) < 0)
+        logf_(CFG_LOG_WARN, "%sRADIUS accounting: the record of session %s cannot be sent", who(port, w), P[port].id);
+    else
+        logf_(CFG_LOG_DEBUG, "%sRADIUS accounting: %s of session %s", who(port, w),
+              status == RADIUS_START ? "start" : status == RADIUS_STOP ? "stop" : "interim record", P[port].id);
+}
+
+/* what became of a record */
+static void on_record(void *ctx, uint32_t session, int status, int answered, int tries)
+{
+    (void)ctx;
+    if (answered || status == RADIUS_INTERIM) return;
+    logf_(CFG_LOG_WARN, "RADIUS accounting: the %s of session %s%08X is lost: %s after %d tries",
+          status == RADIUS_START ? "start" : "stop", boot_id, (unsigned)session,
+          tries ? "no answer from the server" : "too many records waiting,", tries);
+}
+
+static void session_begin(int port)
+{
+    srv_t *s = P[port].s;
+    ppp_status_t ps;
+    uint8_t r[16];
+    int i;
+
+    /* what the server core says of the IP can be a second old */
+    ppp_get_status(&s->dce.ppp, &ps);
+    if (!ps.ip_up) return;
+    P[port].ip_seen = 1;
+    if (!acct_on || s->webtv || srv_login_how(s) == ST_LOGIN_NONE) return;
+    if (!boot_id[0]) {
+        if (random16(r) < 0) {
+            logf_(CFG_LOG_WARN, "RADIUS accounting: no random numbers for a session name: this call is not accounted");
+            return;
+        }
+        for (i = 0; i < 8; i++) snprintf(boot_id + 2 * i, 3, "%02X", r[i]);
+    }
+    if (!P[port].ulen) {                /* a login that only the local list saw */
+        P[port].ulen = strlen(ps.peer_name);
+        memcpy(P[port].user, ps.peer_name, P[port].ulen);
+    }
+    P[port].session = ++sessions;
+    snprintf(P[port].id, sizeof P[port].id, "%s%08X", boot_id, (unsigned)P[port].session);
+    P[port].from_s = s->call_s;
+    P[port].next_s = 0;
+    P[port].client_ip = ps.peer_ip;
+    P[port].multi[0] = 0;
+    if (ps.multilink) {
+        if (ps.links > 1 && P[!port].session) {
+            memcpy(P[port].multi, P[!port].multi, sizeof P[port].multi);
+            P[port].links = ++P[!port].links;
+        } else {
+            memcpy(P[port].multi, P[port].id, sizeof P[port].multi);
+            P[port].links = 1;
+        }
+    }
+    account(port, RADIUS_START, 0);
+}
+
+/* the seconds between two interim records, 0 = none. RFC 2869 2.1: an
+ * interval set here goes before the accept's; 5.16: at least 60 s */
+static uint32_t interim_every(int port)
+{
+    if (was.radius_acct_every) return (uint32_t)was.radius_acct_every * 60u;
+    return P[port].interim_s && P[port].interim_s < 60 ? 60 : P[port].interim_s;
+}
+
+static void session_poll(int port)
+{
+    srv_t *s = P[port].s;
+    uint32_t every, t;
+
+    if (!s->in_call) {
+        if (P[port].session) account(port, RADIUS_STOP, cause_of(s));
+        P[port].session = 0; P[port].ip_seen = 0;
+        P[port].remote = 0; P[port].ulen = P[port].llen = P[port].clen = 0;
+        return;
+    }
+    if (!P[port].ip_seen && srv_ip_up(s)) session_begin(port);
+    if (!P[port].session) return;
+    every = interim_every(port);
+    t = s->call_s - P[port].from_s;
+    if (!every || t < P[port].next_s + every || radius_acct_waiting(&A, P[port].session)) return;
+    P[port].next_s = t;
+    account(port, RADIUS_INTERIM, 0);
+}
+
+/* when session_poll() has something to do */
+static void session_wait(int port, wake_t *w)
+{
+    const srv_t *s = P[port].s;
+    uint32_t every, t;
+
+    if (!s) return;
+    if (!s->in_call) {
+        if (P[port].session || P[port].ip_seen || P[port].remote || P[port].ulen) wake_in(w, 0);
+        return;
+    }
+    if (!P[port].ip_seen && srv_ip_up(s)) wake_in(w, 0);
+    every = interim_every(port);
+    /* an interim record waits for the answer to the record before it */
+    if (!P[port].session || !every || radius_acct_waiting(&A, P[port].session)) return;
+    t = s->call_s - P[port].from_s - P[port].next_s;
+    t = t < every ? every - t : 0;
+    wake_in(w, (t < 86400u ? t : 86400u) * 1000u);
+}
+
 /* a port's PPP hands over a login (srv_login_fn) */
 static int on_login(void *ctx, srv_t *s, const ppp_login_t *l)
 {
@@ -146,8 +380,22 @@ static int on_login(void *ctx, srv_t *s, const ppp_login_t *l)
     uint8_t ra[16];
     char w[12];
     int port = (int)(intptr_t)ctx;
-    (void)s;
-    if (!on || port < 0 || port >= CFG_PORTS) return PPP_CHECK_LOCAL;
+    if (port < 0 || port >= CFG_PORTS) return PPP_CHECK_LOCAL;
+    if (P[port].session) {
+        /* the client began its link anew in the same call: whoever logs in now has a session of their own */
+        account(port, RADIUS_STOP, RADIUS_CAUSE_USER_REQUEST);
+        P[port].session = 0;
+        loop_changed = 1;       /* the record's answer is waited for */
+    }
+    P[port].ip_seen = 0;
+    P[port].remote = 0; P[port].clen = 0; P[port].interim_s = 0;
+    P[port].llen = P[port].ulen = l->ulen <= sizeof P[port].login ? l->ulen : 0;
+    memcpy(P[port].login, l->user, P[port].llen);
+    memcpy(P[port].user, l->user, P[port].ulen);
+    P[port].in_octets = s->status.rx_octets; P[port].out_octets = s->status.tx_octets;
+    P[port].in_packets = s->status.rx_packets; P[port].out_packets = s->status.tx_packets;
+    P[port].link_in = s->dce.ppp.rx_octets; P[port].link_out = s->dce.ppp.tx_octets;
+    if (!on) return PPP_CHECK_LOCAL;
     /* what was dialled goes as Called-Station-Id */
     q.login = l; q.nas_ip = nas_ip; q.nas_port = (unsigned)port + 1u; q.called = s->tel.dialed;
     if (random16(ra) < 0) {
@@ -181,6 +429,36 @@ void radsvc_attach(srv_t *s, int port)
     srv_set_login_check(s, on_login, (void *)(intptr_t)port);
 }
 
+/* accounting as c has it, RADIUS being on; NULL = off */
+static void apply_acct(const cfg_t *c)
+{
+    char a[16];
+    int i, same = acct_on && c && A.addr == c->radius_addr && A.port == c->radius_acct_port &&
+                  A.slen == strlen(c->radius_secret) && memcmp(A.secret, c->radius_secret, A.slen) == 0;
+    /* the stop of a call that has just ended: before these settings are in force */
+    for (i = 0; i < CFG_PORTS; i++) if (P[i].s && acct_on) session_poll(i);
+    if (acct_on && !same) radius_acct_flush(&A, loop_ms);
+    if (!c || !c->radius_acct) {
+        if (acct_on) logf_(CFG_LOG_INFO, "RADIUS accounting off");
+        if (acct_used) radius_acct_close(&A);
+        for (i = 0; i < CFG_PORTS; i++) P[i].session = 0;
+        acct_on = 0;
+        return;
+    }
+    if (!acct_used) radius_acct_init(&A, on_record, NULL);
+    acct_used = 1;
+    if (radius_acct_set(&A, c->radius_addr, (uint16_t)c->radius_acct_port, (const uint8_t *)c->radius_secret,
+                        strlen(c->radius_secret), (uint32_t)c->radius_timeout * 1000u) < 0) {
+        logf_(CFG_LOG_WARN, "RADIUS accounting: no socket for %s:%d (%s): calls are not accounted",
+              ip_str(c->radius_addr, a), c->radius_acct_port, strerror(errno));
+        apply_acct(NULL);
+        return;
+    }
+    if (!same)
+        logf_(CFG_LOG_INFO, "RADIUS accounting: each call goes to %s:%d", ip_str(c->radius_addr, a), c->radius_acct_port);
+    acct_on = 1;
+}
+
 void radsvc_apply(const cfg_t *c)
 {
     char a[16];
@@ -193,6 +471,7 @@ void radsvc_apply(const cfg_t *c)
     if (!want) {
         if (on) logf_(CFG_LOG_INFO, "RADIUS off: the local list alone decides the logins");
         radius_close(&R);
+        apply_acct(NULL);
         on = 0;
         memset(&was, 0, sizeof was);
         return;
@@ -202,6 +481,7 @@ void radsvc_apply(const cfg_t *c)
                    c->radius_require_ma) < 0) {
         logf_(CFG_LOG_WARN, "RADIUS: no socket for %s:%d (%s): the local list decides the logins",
               ip_str(c->radius_addr, a), c->radius_port, strerror(errno));
+        apply_acct(NULL);
         on = 0;
         memset(&was, 0, sizeof was);
         return;
@@ -215,6 +495,7 @@ void radsvc_apply(const cfg_t *c)
               c->radius_timeout, c->radius_tries);
     on = 1;
     was = *c;
+    apply_acct(c);
 }
 
 void radsvc_set_nas(uint32_t lan_addr) { nas_ip = lan_addr; }
@@ -224,8 +505,12 @@ static int call_check(int i) { return P[i].s && P[i].s->tel.hold_answer && P[i].
 void radsvc_wait(wake_t *w)
 {
     int i;
-    for (i = 0; i < CFG_PORTS; i++) if (call_check(i) != P[i].checking) wake_in(w, 0);
+    for (i = 0; i < CFG_PORTS; i++) {
+        if (call_check(i) != P[i].checking) wake_in(w, 0);
+        session_wait(i, w);
+    }
     if (inited) radius_wait(&R, w);
+    if (acct_on) radius_acct_wait(&A, w);
 }
 
 void radsvc_poll(uint32_t now_ms)
@@ -235,6 +520,7 @@ void radsvc_poll(uint32_t now_ms)
         srv_t *s = P[i].s;
         int owner = CFG_PORTS+i;
         if (!s) continue;
+        session_poll(i);
         if (!call_check(i)) {
             if (P[i].checking) radius_cancel(&R, owner);
             P[i].checking = 0;
@@ -251,12 +537,23 @@ void radsvc_poll(uint32_t now_ms)
         }
     }
     if (inited) radius_poll(&R, now_ms);
+    if (acct_on) radius_acct_poll(&A, now_ms);
 }
 
 void radsvc_stop(void)
 {
-    if (inited) radius_close(&R);
-    on = 0;
+    int i;
+    if (inited) {
+        /* the calls end with the program: their stops go out, and nobody is left to wait for the answers */
+        for (i = 0; i < CFG_PORTS; i++) {
+            if (P[i].session) account(i, RADIUS_STOP, P[i].s->in_call ? RADIUS_CAUSE_ADMIN_REBOOT : cause_of(P[i].s));
+            P[i].session = 0;
+        }
+        if (acct_on) { radius_acct_flush(&A, loop_ms); radius_acct_close(&A); }
+        radius_close(&R);
+    }
+    boot_id[0] = 0; sessions = 0;
+    on = acct_on = 0;
     if (rnd_fd >= 0) close(rnd_fd);
     rnd_fd = -1;
 }

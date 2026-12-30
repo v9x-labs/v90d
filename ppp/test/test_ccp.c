@@ -152,6 +152,8 @@ static ppp_status_t *status(void)
     return &st;
 }
 
+static int ends_at_login;      /* the server has to end the link after this login */
+
 /* LCP, PAP and IPCP by hand; the server's first CCP request is left in scr */
 static void up_mru(const ppp_config_t *c, unsigned mru)
 {
@@ -184,6 +186,7 @@ static void up_mru(const ppp_config_t *c, unsigned mru)
     push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, mru ? 10 : 6);
     push_cp(PPP_PROTO_PAP, 1, 1, pap, sizeof pap);
     pull();
+    if (ends_at_login) { CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED); CHECK(!status()->ip_up); return; }
     CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
     cr = find(PPP_PROTO_IPCP, PPP_CONF_REQ);
     CHECK(cr != NULL);
@@ -705,7 +708,7 @@ static void test_deflate_window(void)
     int i;
 
 #if PPP_DEFLATE_RX_MAX_WBITS <= 12
-    CHECK(sizeof S.cdec.d <= sizeof S.cdec.m);
+    CHECK(sizeof S.own.cdec.d <= sizeof S.own.cdec.m);
 #endif
 #if PPP_DEFLATE_RX_MAX_WBITS < 15
     ccp_open(PPP_COMP_DEFLATE, 15, 0);
@@ -1691,7 +1694,7 @@ static void vjr_run(int how, int refuse)
         ccp_open(PPP_COMP_DEFLATE, 15, 0);
     }
     peer_vj = 0;
-    CHECK_EQ_I(S.vj.tx_slots, 16);
+    CHECK_EQ_I(S.b->vj.tx_slots, 16);
     vjr_n[refuse] = 0;
     if (how == VJR_QUEUE) ppp_set_comp_queue(&S, 200);
     for (i = 0; i < 40; i++) {
@@ -1726,14 +1729,14 @@ static void vjr_run(int how, int refuse)
         vjr_udp(ip, 1);
         while (ppp_send_ip(&S, ip, 1) == 0)
             ;
-        if (how == VJR_ROOM_CCP) CHECK(S.comp_credit > 0 && S.comp_queue == 0);
+        if (how == VJR_ROOM_CCP) CHECK(S.b->comp_credit > 0 && S.comp_queue == 0);
         break;
     }
     len = vjr_packet(40, ip);
     if (refuse) {
-        memcpy(&before, &S.vj, sizeof before);
+        memcpy(&before, &S.b->vj, sizeof before);
         CHECK_EQ_I(ppp_send_ip(&S, ip, len), PPP_ERR_FULL);
-        CHECK(memcmp(&before, &S.vj, sizeof before) == 0);
+        CHECK(memcmp(&before, &S.b->vj, sizeof before) == 0);
     }
     /* what lets it through: time, or the line taking what waits */
     if (how == VJR_CREDIT) tick(40);
@@ -1780,7 +1783,7 @@ static void test_fuzz(void)
             size_t n = (size_t)(gen_next(&g) % (i % 50 ? 60 : 1500));
             uint32_t r = gen_next(&g);
             mk(&g, GEN_RANDOM, pkt, n);
-            if (i % 16 == 0 && S.ccp.state != PPP_FSM_OPENED) {
+            if (i % 16 == 0 && S.b->ccp.state != PPP_FSM_OPENED) {
                 /* the peer brings CCP back up, so that most of the run
                  * meets a decompressor that is on */
                 const uint8_t d[] = { O26(15) }, m[] = { OMPPC };
@@ -1802,7 +1805,7 @@ static void test_fuzz(void)
                 push(P_CCP, pkt, n);
                 break;
             case 1:
-                if (n >= 2) { pkt[0] = (uint8_t)(S.rx_seq >> 8) | (uint8_t)(alg == PPP_COMP_MPPC ? (r >> 8 & 0xe0) : 0); pkt[1] = (uint8_t)S.rx_seq; }
+                if (n >= 2) { pkt[0] = (uint8_t)(S.b->rx_seq >> 8) | (uint8_t)(alg == PPP_COMP_MPPC ? (r >> 8 & 0xe0) : 0); pkt[1] = (uint8_t)S.b->rx_seq; }
                 push(P_COMP, pkt, n);
                 break;
             case 2:
@@ -1813,7 +1816,7 @@ static void test_fuzz(void)
                 break;
             default:
                 tick(r / 5 % 4000);
-                if (S.ccp.state == PPP_FSM_OPENED) (void)ppp_send_ip(&S, pkt, n);
+                if (S.b->ccp.state == PPP_FSM_OPENED) (void)ppp_send_ip(&S, pkt, n);
                 break;
             }
             pull();
@@ -3340,14 +3343,14 @@ static void test_both_data(void)
             int r, fresh;
             (void)both_to_caller(p, n, 1);
             n = both_packet(&g, i + 1, p);
-            fresh = ppp_mppe_tx_fresh(&S.mppe);
+            fresh = ppp_mppe_tx_fresh(&S.b->mppe);
             r = both_to_caller(p, n, 0);
             if (hless) { CHECK(r > 0); continue; }
             CHECK_EQ_I(r > 0, fresh);       /* it had the A bit without being asked */
             if (r > 0) continue;
             CHECK_EQ_I(r, -1);
             resets++;
-            sent = S.mppe.tx.coherency;
+            sent = S.b->mppe.tx.coherency;
             push_cp(P_CCP, RESET_REQ, (uint8_t)(100 + i), NULL, 0);
             pull();
             far_rx.asked = 1;
@@ -3641,7 +3644,7 @@ static void test_ccp_while_open(void)
                 far_rx.asked = 1;
                 pull();
                 CHECK_EQ_I(n_out, 0);
-                S.ccp.rejected_codes = 0;
+                S.b->ccp.rejected_codes = 0;
                 break;
             default:            /* a Length beyond the packet */
                 push(P_CCP, (const uint8_t *)"\1\11\1\0\22\6\0\0\0\100", 10);
@@ -3704,7 +3707,7 @@ static void step_one(gen_t *g, int kind, size_t n, int lose)
     step_take(p, &n, 1, lose ? ~0u : 0);
 }
 
-static unsigned step_count(void) { return S.mppe.tx.coherency; }
+static unsigned step_count(void) { return S.b->mppe.tx.coherency; }
 
 static void test_step_receiver(void)
 {
@@ -3953,8 +3956,75 @@ static void test_both_garbage(void)
     }
 }
 
+/* the settings of MPPE: off, the key lengths, required */
+static void test_mppe_settings(void)
+{
+    static const uint8_t w61[6] = { 18, 6, 0, 0, 0, 0x61 }, w40[6] = { 18, 6, 0, 0, 0, 0x20 };
+    static const uint8_t s56[6] = { 18, 6, 0, 0, 0, 0x80 }, all[6] = { 18, 6, 0, 0, 0, 0xe0 }, mppc[6] = { OMPPC };
+    ppp_config_t cfg;
+
+    base_cfg(&cfg); cfg.comp = BOTH;
+    inject_mppe = 1;
+    /* turned off: MPPC alone, though the keys are there */
+    cfg.mppe_off = 1;
+    up(&cfg); CHECK(scr_new); CHECK(scr.d[4] != 18);
+    push_cp(P_CCP, PPP_CONF_REQ, 5, w61, 6); pull();
+    CHECK(same(find(P_CCP, PPP_CONF_NAK), mppc, 6));
+    cfg.comp = 0;
+    up(&cfg); CHECK(!scr_new);
+    push_cp(P_CCP, PPP_CONF_REQ, 5, w61, 6); pull();
+    CHECK(find(PPP_PROTO_LCP, 8) != NULL);
+    cfg.mppe_off = 0; cfg.comp = BOTH;
+
+    /* only some key lengths: the longest allowed of those asked for */
+    cfg.mppe_lens = PPP_MPPE_LEN_56 | PPP_MPPE_LEN_40;
+    up(&cfg);
+    push_cp(P_CCP, PPP_CONF_REQ, 5, all, 6); pull();
+    CHECK(same(find(P_CCP, PPP_CONF_NAK), s56, 6)); CHECK(scr_new && same(&scr, s56, 6));
+    /* none of them: as if it had asked for compression alone */
+    cfg.mppe_lens = PPP_MPPE_LEN_128;
+    up(&cfg);
+    push_cp(P_CCP, PPP_CONF_REQ, 5, w40, 6); pull();
+    CHECK(same(find(P_CCP, PPP_CONF_NAK), mppc, 6));
+    CHECK_EQ_I(status()->end_reason, PPP_END_NONE);
+    /* required, and the first request is the longest allowed */
+    cfg.mppe_lens = PPP_MPPE_LEN_40; cfg.encrypt = 1;
+    up(&cfg); CHECK(scr_new); CHECK_EQ_I(scr.d[9], 0x20);
+    /* no length that the settings and the login both allow: as without keys */
+    inj_lens = PPP_MPPE_LEN_128; ends_at_login = 1;
+    up(&cfg);
+    cfg.encrypt = 0; inj_must = 1;
+    up(&cfg);
+    inj_must = ends_at_login = 0;
+    up(&cfg); CHECK_EQ_I(status()->end_reason, PPP_END_NONE); CHECK(scr_new); CHECK(scr.d[4] != 18);
+    /* off, and the login requires it: the link ends, nothing goes in the clear */
+    inj_lens = 0; inj_must = 1; cfg.mppe_lens = 0; cfg.mppe_off = ends_at_login = 1;
+    up(&cfg);
+    inj_must = ends_at_login = 0; cfg.mppe_off = 0; cfg.encrypt = 1;
+    inject_mppe = 0;
+
+    /* required: a peer that turns MS-CHAP v2 down is asked for v1, which
+     * makes keys too, and never for another login */
+    {
+        static const uint8_t md5[] = { 3, 5, 0xc2, 0x23, 5 };
+        static const struct { unsigned auth, next; } t[2] = {
+            { PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP, PPP_AUTH_MSCHAPV1 }, { PPP_AUTH_MSCHAPV2 | PPP_AUTH_CHAP, 0 } };
+        frame_t *f; int i;
+        for (i = 0; i < 2; i++) {
+            cfg.auth = t[i].auth;
+            ppp_init(&S, &cfg); ppp_hdlc_rx_init(&dec, PPP_HDLC_BUF); dec.rx_accm = 0;
+            ppp_lower_up(&S); ppp_tick(&S, 3100); pull();
+            f = find(PPP_PROTO_LCP, PPP_CONF_REQ); CHECK(f != NULL); if (!f) return;
+            push_cp(PPP_PROTO_LCP, PPP_CONF_NAK, f->d[1], md5, sizeof md5); pull();
+            if (t[i].next) { CHECK_EQ_I(S.w_auth, (int)t[i].next); CHECK_EQ_I(status()->end_reason, PPP_END_NONE); }
+            else CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+        }
+    }
+}
+
 int main(void)
 {
+    test_mppe_settings();
     test_full_packets();
     test_negotiation();
     test_mppe_by_login();

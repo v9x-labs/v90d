@@ -24,7 +24,7 @@ static int apply(const cfg_t *cur, const char *b, cfg_t *out)
 static void base(cfg_t *c)
 {
     cfg_default(c);
-    c->auth = CFG_AUTH_CHAP;
+    c->auth = CFG_AUTH_LOGIN;
     c->n_users = 3;
     strcpy(c->users[0].name, "alice"); strcpy(c->users[0].secret, "SECRET-A");
     strcpy(c->users[1].name, "bob");   strcpy(c->users[1].secret, "SECRET-B");
@@ -162,7 +162,7 @@ static void test_page(void)
     CHECK(has(html, "name=\"session_limit\" size=\"6\" maxlength=\"5\" value=\"0\">"));
     CHECK(has(html, "name=\"idle_timeout\" size=\"6\" maxlength=\"5\" value=\"0\">"));
     CHECK(has(html, "<option value=\"none\" selected>"));
-    CHECK(has(html, "<option value=\"pap\">") && has(html, "<option value=\"chap\">"));
+    CHECK(has(html, "<option value=\"login\">"));
     CHECK(has(html, "<input type=\"hidden\" name=\"mods\" value=\"1\">"));
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_v90\" value=\"1\" checked>"));
     CHECK(has(html, "<input type=\"checkbox\" name=\"mod_v34\" value=\"1\" checked> V.34</label>"));
@@ -194,7 +194,6 @@ static void test_page(void)
     base(&c);
     c.line_tones = CFG_TONES_EU;
     c.rings = 4; c.drop_mean_min = 45; c.session_limit_min = 120; c.idle_timeout_min = 10;
-    c.auth = CFG_AUTH_PAP;
     c.modulations = CFG_MOD_V22BIS | CFG_MOD_V21;
     c.max_down = 2400; c.max_up = 1200;
     strcpy(c.admin_password, "ADMIN-SECRET");
@@ -207,7 +206,7 @@ static void test_page(void)
     CHECK(has(html, "name=\"drop_mean\" size=\"6\" maxlength=\"5\" value=\"45\">"));
     CHECK(has(html, "name=\"session_limit\" size=\"6\" maxlength=\"5\" value=\"120\">"));
     CHECK(has(html, "name=\"idle_timeout\" size=\"6\" maxlength=\"5\" value=\"10\">"));
-    CHECK(has(html, "<option value=\"none\">") && has(html, "<option value=\"pap\" selected>"));
+    CHECK(has(html, "<option value=\"none\">") && has(html, "<option value=\"login\" selected>"));
     CHECK(has(html, "name=\"mod_v90\" value=\"1\">"));
     CHECK(has(html, "name=\"mod_v22bis\" value=\"1\" checked>"));
     CHECK(has(html, "name=\"mod_v22\" value=\"1\">"));
@@ -255,7 +254,7 @@ static void test_escaping(void)
 {
     cfg_t c;
     const char *p;
-    int i;
+    int i, zone;
 
     /* markup in a user name and in a number that came from a bad post */
     base(&c);
@@ -321,11 +320,17 @@ static void test_escaping(void)
     /* fields outside their range do not index anything */
     base(&c);
     c.dc.server = c.dc.prefixes = 9;
-    c.line_tones = 7; c.auth = -3; c.lan_dhcp = 5; c.service = 9; c.dc_now = c.dc_lan = c.dc_upnp = c.dc_iwango = c.sat_match = 9; c.v92 = 9; c.x2 = 9; c.k56 = 9; c.v42 = 9; c.v42bis = 9; c.bell103 = 9; c.bell212a = 9; c.v23 = 9; c.mnp = 9; c.hst = 9; c.v8 = 9; c.compression = 9; c.mschap1_lm_ok = 9; c.update_check = 9; c.dns_relay = 9; c.ipv6 = 9; c.n_users = 1000; c.modulations = 0xffffffffu;
+    c.line_tones = 7; c.auth = -3; c.lan_dhcp = 5; c.service = 9; c.dc_now = c.dc_lan = c.dc_upnp = c.dc_iwango = c.sat_match = 9; c.v92 = 9; c.x2 = 9; c.k56 = 9; c.v42 = 9; c.v42bis = 9; c.bell103 = 9; c.bell212a = 9; c.v23 = 9; c.mnp = 9; c.hst = 9; c.v8 = 9; c.mppe = 9; c.logins = c.mppe_bits = -1; c.deflate = c.mppc = c.give_dns = c.vj = c.field_compression = 9; c.mschap1_lm_ok = 9; c.multilink = 9; c.update_check = 9; c.dns_relay = 9; c.ipv6 = 9; c.ntp = c.ntp_serve = 9; c.n_users = 1000; c.modulations = 0xffffffffu;
     c.rings = -2147483647 - 1; c.max_down = 2147483647;
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"rings\" size=\"6\" maxlength=\"5\" value=\"-2147483648\">"));
-    CHECK(!has(html, " selected>"));
+    /* the time zone, which is one of the list; each user's links has one of
+     * two values; nothing else has any */
+    for (p = html, i = 0, zone = 0; (p = strstr(p, " selected>")) != NULL; p++) {
+        if (!strncmp(p, " selected>UTC<", 14)) zone++;
+        else { i++; CHECK(p[-2] == '1' && p[10] == '1'); }
+    }
+    CHECK_EQ_I(i, CFG_MAX_USERS + 1); CHECK_EQ_I(zone, 1);
     c.n_users = -5;
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"user0\" size=\"24\" maxlength=\"63\" value=\"\">"));
@@ -345,6 +350,11 @@ static void worst(cfg_t *c)
     c->rings = c->busy_chance = c->drop_mean_min = c->session_limit_min = -2147483647 - 1;
     c->idle_timeout_min = c->max_down = c->max_up = c->tx_level = -2147483647 - 1;
     memset(c->admin_password, 'p', CFG_SECRET_MAX);
+    { int k; for (k = 0; k < CFG_NETS_MAX; k++) { c->serial_allow[k].addr = 0xC0A86480u + ((uint32_t)k << 8); c->serial_allow[k].mask = 0xFFFFFF80u; } }
+    memcpy(c->port2.serial_allow, c->serial_allow, sizeof c->serial_allow);
+    c->serial_port = 65533; c->port2.serial_port = 65534;
+    { int k; for (k = 0; k < CFG_NUMS_MAX; k++) { memset(c->serial_numbers[k], '5', CFG_SVC_NUMBER_MAX); c->serial_numbers[k][0] = (char)('1' + k % 9); c->serial_numbers[k][1] = (char)('1' + k / 9); } }
+    memcpy(c->port2.serial_numbers, c->serial_numbers, sizeof c->serial_numbers);
 }
 
 static void test_bounds(void)
@@ -418,7 +428,7 @@ static void test_ethernet(void)
     c.n_users = 1; strcpy(c.users[0].name, "u"); strcpy(c.users[0].secret, "p");
     n = settings_render_html(&c, 0, NULL, html, sizeof html);
     CHECK(!has(html, "name=\"encryption\""));
-    CHECK(has(html, "name=\"compression\""));
+    CHECK(!has(html, "name=\"compression\"") && has(html, "name=\"mppe\""));
     CHECK(apply(&c, "encryption=on", &out) != SETTINGS_OK);
     c.service = CFG_SERVICE_ARCHIVE;
     CHECK_EQ_I(apply(&c, "service=internet", &out), SETTINGS_OK);
@@ -457,21 +467,6 @@ static void test_ethernet(void)
     CHECK_EQ_I(apply(&c, "rings=2", &out), SETTINGS_OK);         /* absent: kept */
     CHECK_EQ_I(out.v92, 1);
     c.v92 = 0;
-    /* PPP compression: the same kind of switch, on unless switched off */
-    CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<select name=\"compression\">"));
-    CHECK(has(html, "<option value=\"on\" selected>Deflate or MPPC"));
-    CHECK_EQ_I(apply(&c, "compression=off", &out), SETTINGS_OK);
-    CHECK_EQ_I(out.compression, 0); CHECK_EQ_I(out.v92, 0);
-    CHECK(settings_render_html(&out, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "<option value=\"off\" selected>Off</option>"));
-    c.compression = 0;
-    CHECK_EQ_I(apply(&c, "compression=on", &out), SETTINGS_OK);
-    CHECK_EQ_I(out.compression, 1);
-    CHECK_EQ_I(apply(&c, "rings=2", &out), SETTINGS_OK);         /* absent: kept */
-    CHECK_EQ_I(out.compression, 0);
-    c.compression = 1;
-    CHECK_EQ_I(apply(&c, "compression=deflate", &out), SETTINGS_INVALID);
     CHECK_EQ_I(apply(&c, "mod_v92=maybe", &out), SETTINGS_INVALID);
     CHECK(strcmp(err, "[modem] mod_v92: 'maybe' is not 0 or 1") == 0);
     CHECK_EQ_I(apply(&c, "mod_v92=1&mod_v92=0", &out), SETTINGS_BAD);
@@ -487,14 +482,17 @@ static void test_ethernet(void)
     CHECK(has(html, "<input type=\"submit\" value=\"Restart\">"));
 
     CHECK_EQ_I(apply(&c, "lan=static&address=192.168.7.9&netmask=255.255.255.0&gateway=192.168.7.1"
-                         "&dns1=8.8.8.8&dns2=", &out), SETTINGS_OK);
+                         "&dns1=8.8.8.8&dns2=&wins1=192.168.7.3&wins2=", &out), SETTINGS_OK);
     CHECK_EQ_I(out.lan_dhcp, 0);
     CHECK(out.lan_addr == 0xC0A80709u && out.lan_netmask == 0xFFFFFF00u && out.lan_gateway == 0xC0A80701u);
     CHECK(out.dns[0] == 0x08080808u && out.dns[1] == 0);
+    CHECK(out.wins[0] == 0xC0A80703u && out.wins[1] == 0);
     n = settings_render_html(&out, 0, NULL, html, sizeof html);
     CHECK(has(html, "<option value=\"static\" selected>"));
     CHECK(has(html, "name=\"gateway\" size=\"16\" maxlength=\"15\" value=\"192.168.7.1\">"));
     CHECK(has(html, "name=\"dns2\" size=\"16\" maxlength=\"15\" value=\"\">"));
+    CHECK(has(html, "name=\"wins1\" size=\"16\" maxlength=\"15\" value=\"192.168.7.3\">"));
+    CHECK(has(html, "name=\"wins2\" size=\"16\" maxlength=\"15\" value=\"\">"));
     /* blanks around an address, one field alone */
     CHECK_EQ_I(apply(&c, "gateway=+192.168.1.1+", &out), SETTINGS_OK);
     CHECK(out.lan_gateway == 0xC0A80101u && out.lan_dhcp == 1);
@@ -534,13 +532,13 @@ static void test_consoles_page(void)
     /* a saturn port alone brings the tab up too */
     c.port2.service = CFG_SERVICE_SATURN;
     CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
-    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0 && has(html, "<a href=\"/dreamcast\">Consoles</a>"));   /* beside the Services pages */
+    CHECK(settings_render_page(&c, SETTINGS_PROFILES, 0, NULL, html, sizeof html) > 0 && has(html, "<a href=\"/dreamcast\">Consoles</a>"));   /* beside the Services pages */
     base(&c);
     c.service = CFG_SERVICE_DREAMCAST; c.dc_lan = 1;
     c.port2.service = CFG_SERVICE_SATURN; c.port2.sat_match = 1;
     CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
     CHECK(!has(html, "name=\"dreamcast_now\"")); CHECK(!has(html, "name=\"saturn_matchmaking\""));
-    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0 && has(html, "<a href=\"/dreamcast\">Consoles</a>"));   /* beside the Services pages */
+    CHECK(settings_render_page(&c, SETTINGS_PROFILES, 0, NULL, html, sizeof html) > 0 && has(html, "<a href=\"/dreamcast\">Consoles</a>"));   /* beside the Services pages */
     /* the page itself: both sections, the Dreamcast switches and the Saturn one */
     CHECK(settings_render_page(&c, SETTINGS_CONSOLES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<b>Consoles</b>")); CHECK(!has(html, "<a href=\"/dreamcast\">Consoles</a>"));
@@ -603,10 +601,27 @@ static void test_one_port(void)
     settings_set_two_ports(1);                                  /* back for the other tests */
 }
 
-/* The Numbers page, the longest, as the daemon shows it: with the left
+/* The Dialplan page, the longest, as the daemon shows it: with the left
  * side of both lines, the model and a look of its own, 16 rows and an error.
  * A post it refuses comes back as it was typed, quotes and all. */
-static size_t no_rows(char *buf, size_t cap, int *shown, int *left) { (void)buf; (void)cap; *shown = 0; *left = 99999; return 0; }
+static size_t no_rows(const cfg_t *c, char *buf, size_t cap, int *shown, int *left) { (void)c; (void)buf; (void)cap; *shown = 0; *left = 99999; return 0; }
+/* every row with a mark for each line, as long as they come */
+static int long_marks(const cfg_t *c, int row, int i, settings_mark_t m[SETTINGS_MARKS])
+{
+    static const settings_mark_t mark = { SETTINGS_MARK_WITHOUT1, 1, SETTINGS_BY_SERIAL, 17, 1, 15, 1, "*#*#*#*#*#*#*#*#*#*#" };
+    (void)c; (void)row; (void)i;
+    m[0] = m[1] = mark; m[1].line = 2;
+    return 2;
+}
+static int many_numbers(const cfg_t *c, int i, settings_number_t *n)
+{
+    static const settings_number_t one = { "protoweb", "7768693200", "WebTV, toll-free", "/network", 3, NULL };
+    (void)c;
+    *n = one;
+    return i < 7;
+}
+static int begun;
+static void count_begin(const cfg_t *c) { (void)c; begun++; }
 static void test_numbers_page_fits(void)
 {
     static status_t st[2];
@@ -634,8 +649,22 @@ static void test_numbers_page_fits(void)
     status_side(&st[0], &st[1]); status_model("Grandstream HT802"); page_theme = 2;
     settings_set_svc_rows(no_rows); settings_set_fxo(1); settings_set_two_ports(1);
     n = settings_render_page(&c, SETTINGS_SERVICES, 0, msg, html, sizeof html);
-    printf("  worst-case Numbers page %d of %d bytes\n", n, SETTINGS_HTML_MAX);
+    printf("  worst-case Dialplan page %d of %d bytes\n", n, SETTINGS_HTML_MAX);
     CHECK(n > 0 && n < SETTINGS_HTML_MAX);
+    /* the settings in use, with marks: a number and a host have no character
+     * that grows in HTML */
+    for (i = 0; i < CFG_MAX_SERVICES; i++) {
+        cfg_service_t *e = &c.services[i];
+        memset(e->number, '5', sizeof e->number - 1);
+        memset(e->host, 'h', sizeof e->host - 1);
+    }
+    strcpy(c.fax_number, "555555555555555");
+    settings_set_numbers(many_numbers); settings_set_marks(long_marks, count_begin); begun = 0;
+    n = settings_render_page(&c, SETTINGS_SERVICES, 1, NULL, html, sizeof html);
+    printf("  longest Dialplan page with marks %d of %d bytes\n", n, SETTINGS_HTML_MAX);
+    CHECK(n > 0 && n < SETTINGS_HTML_MAX && begun == 1);
+    CHECK(has(html, "Line 2: only without 1 in front: <a href=/line2>*#*#*#*#*#*#*#*#*#*#</a> (serial port, Line 2) and 15 more connect first</small>"));
+    settings_set_numbers(NULL); settings_set_marks(NULL, NULL);
     page_side = NULL; page_model = NULL; page_theme = 0;
     settings_set_svc_rows(NULL); settings_set_fxo(0);
 }
@@ -862,7 +891,7 @@ static void test_radius_page(void)
     CHECK(has(html, "<h2>RADIUS</h2>"));
     CHECK(has(html, "<form method=\"post\" action=\"/radius\">"));
     /* in the Users section: its tab is on, its menu has both pages */
-    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>"));
+    CHECK(has(html, "<a class=\"sel\" href=\"/profiles\">Services</a>"));
     CHECK(has(html, "<a href=\"/dreamcast\">Consoles</a><a class=\"sel\" aria-current=page href=\"/radius\">RADIUS</a>"));
     CHECK(has(html, "<select name=\"radius\"><option value=\"off\" selected>"));
     CHECK(has(html, "name=\"radius_server\" size=\"16\" maxlength=\"15\" value=\"\">"));
@@ -879,7 +908,7 @@ static void test_radius_page(void)
     CHECK(!has(html, "name=\"user0\"") && !has(html, "name=\"admin_password\""));
     CHECK(has(html, "<input type=\"submit\" class=action value=\"Save Settings\">"));
     /* the untouched page posts back to the same config */
-    CHECK(submit(html, body, sizeof body) == 7);
+    CHECK(submit(html, body, sizeof body) == 10);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -897,7 +926,7 @@ static void test_radius_page(void)
     CHECK(has(html, "<option value=\"on\" selected>"));
     CHECK(has(html, "value=\"192.168.1.10\">"));
     /* posted back untouched (an empty secret field): the secret is kept */
-    CHECK(submit(html, body, sizeof body) == 7);
+    CHECK(submit(html, body, sizeof body) == 10);
     { const char *q = strstr(body, "radius_secret="); CHECK(q && (q[14] == '&' || q[14] == 0)); }
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
@@ -928,6 +957,10 @@ static void test_radius_page(void)
     CHECK(has(err, "[radius] tries: 0 is out of range 1..5"));
     CHECK_EQ_I(apply(&c, "radius=maybe", &out), SETTINGS_INVALID);
     CHECK(has(err, "[radius] enabled: 'maybe' is not one of: on, off"));
+    CHECK_EQ_I(apply(&c, "radius_accounting=on&radius_accounting_port=1646&radius_accounting_interval=15", &out), SETTINGS_OK);
+    CHECK(out.radius_acct == 1 && out.radius_acct_port == 1646 && out.radius_acct_every == 15);
+    CHECK_EQ_I(apply(&c, "radius_accounting_interval=1441", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[radius] accounting_interval: 1441 is out of range 0..1440"));
     CHECK_EQ_I(apply(&c, "radius_require_message_authenticator=off", &out), SETTINGS_OK);
     CHECK_EQ_I(out.radius_require_ma, 0);
     CHECK_EQ_I(apply(&c, "radius_require_message_authenticator=no", &out), SETTINGS_INVALID);
@@ -963,7 +996,7 @@ static void test_radius_page(void)
     /* auth none: the page says the server is not asked */
     c.auth = CFG_AUTH_NONE;
     CHECK(settings_render_page(&c, SETTINGS_RADIUS, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "Authentication on the Users page is none just now"));
+    CHECK(has(html, "is not needed just now: nobody logs in"));
     /* not on the page of all settings, which stays in bounds */
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(!has(html, "name=\"radius_server\""));
@@ -973,7 +1006,7 @@ static void test_radius_page(void)
         cfg_t w; char msg[SETTINGS_MSG_MAX];
         worst(&w);
         w.radius_on = 1; w.radius_addr = 0xDFFFFFFEu; w.radius_port = 65535;
-        w.radius_timeout = 10; w.radius_tries = 5; memset(w.radius_secret, 's', CFG_SECRET_MAX);
+        w.radius_timeout = 10; w.radius_tries = 5; w.radius_acct_port = 65535; w.radius_acct_every = 1440; memset(w.radius_secret, 's', CFG_SECRET_MAX);
         memset(msg, '"', sizeof msg - 1); msg[sizeof msg - 1] = '\0';
         n = settings_render_page(&w, SETTINGS_RADIUS, 1, msg, ref, sizeof ref);
         CHECK(n > 0 && n < SETTINGS_HTML_MAX);
@@ -1088,6 +1121,53 @@ static void test_fax_page(void)
     c.admin_password[0] = 0;
     CHECK_EQ_I(apply(&c, "fax_number=329", &out), SETTINGS_INVALID);
     CHECK(has(err, "administrator password"));
+}
+
+/* the System page: a zone of the list, or a rule of one's own */
+static void test_time_page(void)
+{
+    cfg_t c, out;
+    const char *p;
+    int n = 0;
+    base(&c);
+    CHECK(settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<option value=\"\" selected>UTC</option>") && has(html, "<option value=\"other\">Other: the rule below</option>"));
+    for (p = strstr(html, "name=\"time_zone\""); p && (p = strstr(p, "<option value=\"")) != NULL; n++) {
+        char rule[80]; size_t k = 0;
+        for (p += 15; *p != '"' && k < sizeof rule - 1; ) {
+            if (!strncmp(p, "&lt;", 4)) { rule[k++] = '<'; p += 4; } else if (!strncmp(p, "&gt;", 4)) { rule[k++] = '>'; p += 4; } else rule[k++] = *p++;
+        }
+        rule[k] = 0;
+        if (!strcmp(rule, "other")) break;
+        CHECK(zone_ok(rule)); if (!zone_ok(rule)) printf("    %s\n", rule);
+    }
+    CHECK(n > 25);
+    CHECK_EQ_I(apply(&c, "time_zone=%3C%2B03%3E-3&time_rule=nonsense", &out), SETTINGS_OK); CHECK(!strcmp(out.time_zone, "<+03>-3"));
+    CHECK(settings_render_page(&out, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<option value=\"&lt;+03&gt;-3\" selected>"));
+    CHECK_EQ_I(apply(&c, "time_zone=other&time_rule=+IST-2IDT%2CM3.4.4%2F2%2CM10.5.0+", &out), SETTINGS_OK);
+    CHECK(!strcmp(out.time_zone, "IST-2IDT,M3.4.4/2,M10.5.0"));
+    c = out;
+    CHECK(settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<option value=\"other\" selected>") && has(html, "value=\"IST-2IDT,M3.4.4/2,M10.5.0\""));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    CHECK_EQ_I(apply(&c, "time_zone=other&time_rule=Europe%2FBerlin", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[system] time_zone: not a rule such as CET-1CEST,M3.5.0,M10.5.0/3"));
+    CHECK_EQ_I(apply(&c, "time_zone=other&time_rule=ABCDEF-01ABCDEF%2CM3.5.0%2F02%3A00%3A00%2CM10.5.0%2F03%3A00%3A00", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "time_zone=other", &out), SETTINGS_OK); CHECK(!strcmp(out.time_zone, c.time_zone));
+    CHECK(has(html, "<option value=\"dhcp\" selected>From DHCP, else the servers below</option>") && has(html, "name=\"ntp_server1\""));
+    CHECK(has(html, "no time server"));
+    CHECK_EQ_I(apply(&c, "ntp=servers&ntp_server1=+ntp.example.net+&ntp_server2=192.0.2.7&ntp_serve=on", &out), SETTINGS_OK);
+    CHECK(out.ntp == CFG_NTP_SERVERS && !strcmp(out.ntp_server[0], "ntp.example.net") && !strcmp(out.ntp_server[1], "192.0.2.7") && out.ntp_serve);
+    c = out;
+    CHECK(settings_render_page(&c, SETTINGS_SYSTEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    CHECK_EQ_I(apply(&c, "ntp_server1=", &out), SETTINGS_OK); CHECK(!out.ntp_server[0][0]);
+    CHECK_EQ_I(apply(&c, "ntp_server1=a123456789012345678901234567890123456789012345678901234567890123", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[system] ntp_server1: longer than 63 characters"));
+    CHECK_EQ_I(apply(&c, "ntp_server2=-w", &out), SETTINGS_INVALID); CHECK(has(err, "[system] ntp_server2: invalid server name"));
 }
 
 static void test_diag_settings(void)
@@ -1374,8 +1454,8 @@ static void test_port2(void)
     CHECK_EQ_I(apply(&c, "port=1&number=5", &out), SETTINGS_OK);
     CHECK(strcmp(out.line_number, "5") == 0); CHECK(strcmp(out.port2.line_number, "5559999") == 0);
     /* shared settings in the same post stay shared */
-    CHECK_EQ_I(apply(&c, "port=2&auth=pap&number=1", &out), SETTINGS_OK);
-    CHECK_EQ_I(out.auth, CFG_AUTH_PAP); CHECK(strcmp(out.port2.line_number, "1") == 0);
+    CHECK_EQ_I(apply(&c, "port=2&auth=login&number=1", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.auth, CFG_AUTH_LOGIN); CHECK(strcmp(out.port2.line_number, "1") == 0);
     /* what is wrong is named with the port's section */
     CHECK_EQ_I(apply(&c, "port=2&rings=99", &out), SETTINGS_INVALID);
     CHECK(strcmp(err, "[modem2] rings: 99 is out of range 1..10") == 0);
@@ -1384,7 +1464,7 @@ static void test_port2(void)
     CHECK_EQ_I(apply(&c, "port=2&max_downstream=x", &out), SETTINGS_INVALID);
     CHECK(strcmp(err, "[modem2] max_downstream: 'x' is not a number") == 0);
     CHECK_EQ_I(apply(&c, "port=2&auth=zz", &out), SETTINGS_INVALID);
-    CHECK(strcmp(err, "[ppp] auth: 'zz' is not one of: none, pap, chap") == 0);
+    CHECK(strcmp(err, "[ppp] auth: 'zz' is not one of: none, login") == 0);
     /* not a port */
     CHECK_EQ_I(apply(&c, "port=3&number=5", &out), SETTINGS_BAD);
     CHECK_EQ_I(apply(&c, "port=&number=5", &out), SETTINGS_BAD);
@@ -1393,7 +1473,7 @@ static void test_port2(void)
     /* untouched forms of port 2 post back to the config they came from */
     CHECK(settings_render_page(&c, SETTINGS_LINE2, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 9);                       /* the three switches of the Dreamcast tab are not among them */
+    CHECK_EQ_I(n, 12);                      /* the three switches of the Dreamcast tab are not among them */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&out, &c, sizeof c) == 0);
     CHECK(settings_render_page(&c, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
@@ -1463,7 +1543,7 @@ static void test_apply(void)
     CHECK_EQ_I(apply(&cur,
         "number=%2A70%235550000&tones=eu&rings=3&busy_chance=25&drop_mean=90&session_limit=240"
         "&idle_timeout=15&mods=1&mod_v90=1&mod_v22=1&max_downstream=33600&max_upstream=9600&mod_v92=1"
-        "&auth=pap&user0=alice&pass0=&user1=bob&pass1=new+pass%21&user2=&pass2=&user3=dave&pass3=d%26d"
+        "&auth=login&login_pap=1&user0=alice&pass0=&user1=bob&pass1=new+pass%21&user2=&pass2=&user3=dave&pass3=d%26d"
         "&user4=&pass4=&user5=&pass5=&user6=&pass6=&user7=&pass7=&user8=&pass8=&user9=&pass9="
         "&user10=&pass10=&user11=&pass11=&user12=&pass12=&user13=&pass13=&user14=&pass14="
         "&user15=&pass15=&admin_password=hunter2", &out), SETTINGS_OK);
@@ -1475,7 +1555,7 @@ static void test_apply(void)
     want.modulations = CFG_MOD_V90 | CFG_MOD_V22;
     want.bell103 = 0; want.bell212a = 0;    /* the whole Modulations row posted: unchecked is off */
     want.max_down = 33600; want.max_up = 9600; want.v92 = 1;
-    want.auth = CFG_AUTH_PAP;
+    want.logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP;
     memset(want.users, 0, sizeof want.users);
     want.n_users = 3;
     strcpy(want.users[0].name, "alice"); strcpy(want.users[0].secret, "SECRET-A");  /* kept */
@@ -1610,7 +1690,7 @@ static void test_users(void)
     CHECK(strcmp(err, "[ppp] user: name 'alice' already defined") == 0);
     /* all users removed while authentication is on */
     CHECK_EQ_I(apply(&cur, "user0=&user1=&user2=", &out), SETTINGS_INVALID);
-    CHECK(strcmp(err, "[ppp] auth: chap needs at least one user") == 0);
+    CHECK(strcmp(err, "[ppp] auth: login needs at least one user") == 0);
     CHECK_EQ_I(out.n_users, 0);
     CHECK_EQ_I(apply(&cur, "user0=&user1=&user2=&auth=none", &out), SETTINGS_OK);
     CHECK_EQ_I(out.n_users, 0);
@@ -1699,7 +1779,16 @@ static void test_invalid(void)
         { "drop_mean=10081", "[line] drop_mean: 10081 is out of range 0..10080" },
         { "session_limit=999999999", "[line] session_limit: 999999999 is out of range 0..10080" },
         { "idle_timeout=10081", "[line] idle_timeout: 10081 is out of range 0..10080" },
-        { "auth=mschap", "[ppp] auth: 'mschap' is not one of: none, pap, chap" },
+        { "auth=mschap", "[ppp] auth: 'mschap' is not one of: none, login" },
+        { "ppp_form=1", "[ppp] logins: a login needs at least one method" },
+        { "login_mschapv2=0&login_mschapv1=0&mppe=required", "[ppp] mppe: required needs MS-CHAP v2 or MS-CHAP v1 under logins" },
+        { "auth=none&mppe=required", "[ppp] mppe: required needs auth = login" },
+        { "mschap1_lm_ok=1&mppe=required", "[ppp] mppe: required cannot go with mschap1_lm_ok, which makes no keys" },
+        { "mppe_128=0&mppe_56=0&mppe_40=0", "[ppp] mppe_bits: encryption needs at least one key length" },
+        { "mru=67", "[ppp] mru: 67 is out of range 68..1500" },
+        { "echo_interval=3601", "[ppp] echo_interval: 3601 is out of range 0..3600" },
+        { "mppe=on", "[ppp] mppe: 'on' is not one of: request, off, required" },
+        { "vj=2", "[ppp] vj: '2' is not 0 or 1" },
         { "max_downstream=56001", "[modem] max_downstream: 56001 is out of range 300..56000" },
         { "max_upstream=299", "[modem] max_upstream: 299 is out of range 300..48000" },
         { "max_upstream=48001", "[modem] max_upstream: 48001 is out of range 300..48000" },
@@ -1770,7 +1859,7 @@ static void test_malformed(void)
         "pass016=x",
         "wan=dhcp",
         "addr=10.0.0.1",
-        "mru=1500",
+        "peer=1500",
         "port=81",
         "listen=off",
         "rings=3;tones=eu",
@@ -1815,6 +1904,80 @@ static void test_malformed(void)
     CHECK_EQ_I(settings_apply(&cur, "rings=3&bogus=1", 0, &out, err, sizeof err), SETTINGS_OK);
 }
 
+/* a phone port as a serial port: each port's own field */
+static void test_serial_port(void)
+{
+    cfg_t c, out;
+    cfg_default(&c);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"serial_port\""));
+    CHECK_EQ_I(apply(&c, "serial_port=2301", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.serial_port, 2301); CHECK_EQ_I(out.port2.serial_port, 0);
+    CHECK_EQ_I(apply(&out, "port=2&serial_port=2302", &c), SETTINGS_OK);
+    CHECK_EQ_I(c.serial_port, 2301); CHECK_EQ_I(c.port2.serial_port, 2302);
+    CHECK_EQ_I(apply(&c, "port=2&serial_port=2301", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[line2] serial_port: 2301 is [line] serial_port too") == 0);
+    CHECK_EQ_I(apply(&c, "serial_port=65536", &out), SETTINGS_INVALID);
+    /* the one computer allowed; empty: any */
+    CHECK(has(html, "name=\"serial_allow\"") && has(html, "Not encrypted"));
+    CHECK_EQ_I(apply(&c, "serial_allow=192.168.7.9", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.serial_allow[0].addr, 0xC0A80709); CHECK_EQ_I(out.port2.serial_allow[0].mask, 0);
+    CHECK_EQ_I(apply(&out, "port=2&serial_allow=192.168.7.10%2C+192.168.8.5%2F24", &c), SETTINGS_OK);
+    CHECK_EQ_I(c.serial_allow[0].addr, 0xC0A80709); CHECK_EQ_I(c.port2.serial_allow[0].addr, 0xC0A8070A);
+    CHECK_EQ_I(c.port2.serial_allow[1].addr, 0xC0A80800); CHECK(c.port2.serial_allow[1].mask == 0xFFFFFF00u);
+    CHECK(settings_render_page(&c, SETTINGS_LINE2, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "Allowed IPs") && has(html, "value=\"192.168.7.10, 192.168.8.0/24\""));
+    CHECK_EQ_I(apply(&c, "port=2&serial_allow=192.168.7.10+192.168.1.300", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[line2] serial_allow: '192.168.1.300' is not an IP address or subnet") == 0);
+    CHECK(memcmp(out.port2.serial_allow, c.port2.serial_allow, sizeof c.port2.serial_allow) == 0);
+    {   /* one entry too many, and a text that has no room */
+        char post[900] = "serial_allow=";
+        int i;
+        for (i = 0; i < 17; i++) sprintf(post + strlen(post), "192.168.%d.128%%2F25+", 100 + i);
+        CHECK_EQ_I(apply(&c, post, &out), SETTINGS_INVALID);
+        CHECK(strcmp(err, "[line] serial_allow: '192.168.116.128/25' is one too many: 16 entries at most") == 0);
+        strcpy(post, "serial_allow="); memset(post + 13, '+', 700); strcpy(post + 713, "10.0.0.1");
+        CHECK_EQ_I(apply(&c, post, &out), SETTINGS_INVALID);
+        CHECK(strcmp(err, "[line] serial_allow: longer than 640 characters") == 0);
+    }
+    CHECK_EQ_I(apply(&c, "serial_allow=", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.serial_allow[0].mask, 0);
+    CHECK_EQ_I(apply(&c, "serial_allow=192.168.7", &out), SETTINGS_INVALID);
+    /* the numbers it answers */
+    CHECK(has(html, "name=\"serial_numbers\""));
+    CHECK_EQ_I(apply(&c, "serial_numbers=5551234%2C+_555%5B2-5%5DXXX", &out), SETTINGS_OK);
+    CHECK(strcmp(out.serial_numbers[0], "5551234") == 0 && strcmp(out.serial_numbers[1], "_555[2-5]XXX") == 0);
+    CHECK_EQ_I(out.serial_numbers[2][0], 0); CHECK_EQ_I(out.port2.serial_numbers[0][0], 0);
+    CHECK_EQ_I(apply(&out, "port=2&serial_numbers=_77.", &c), SETTINGS_OK);
+    CHECK(strcmp(c.port2.serial_numbers[0], "_77.") == 0 && strcmp(c.serial_numbers[0], "5551234") == 0);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "value=\"5551234, _555[2-5]XXX\""));
+    /* turned off, the list stays */
+    CHECK_EQ_I(apply(&c, "serial_port=0", &out), SETTINGS_OK);
+    CHECK(strcmp(out.serial_numbers[0], "5551234") == 0);
+    CHECK_EQ_I(apply(&c, "serial_numbers=555-1234", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[line] serial_numbers: '555-1234' is not 3 to 15 digits or a pattern") == 0);
+    CHECK_EQ_I(apply(&c, "port=2&number=5551234", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[line] serial_numbers: 5551234 is the number of port 2") == 0);
+    CHECK_EQ_I(apply(&c, "snum0=5551234&smode0=ppp&sname0=x", &out), SETTINGS_INVALID);
+    CHECK(strcmp(err, "[line] serial_numbers: 5551234 is listed under [services]") == 0);
+    {   /* the longest list and one entry more */
+        char post[900] = "serial_numbers=";
+        int i;
+        for (i = 0; i < 16; i++) sprintf(post + strlen(post), "%s2222222222222%02d", i ? "%2C+" : "", i);
+        CHECK_EQ_I(apply(&c, post, &out), SETTINGS_OK);
+        CHECK(strcmp(out.serial_numbers[15], "222222222222215") == 0);
+        strcat(post, "%2C333");
+        CHECK_EQ_I(apply(&c, post, &out), SETTINGS_INVALID);
+        CHECK(strcmp(err, "[line] serial_numbers: '333' is one too many: 16 entries at most") == 0);
+        strcpy(post, "serial_numbers="); memset(post + 15, '+', 700); strcpy(post + 715, "5551234");
+        CHECK_EQ_I(apply(&c, post, &out), SETTINGS_INVALID);
+        CHECK(strcmp(err, "[line] serial_numbers: longer than 640 characters") == 0);
+    }
+    CHECK_EQ_I(apply(&c, "serial_numbers=", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.serial_numbers[0][0], 0);
+}
+
 /* ---- page and decoder together --------------------------------------------- */
 
 static void test_round_trip(void)
@@ -1826,7 +1989,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 6 + 2 + 2 * 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1);     /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, compression, mschap1_lm_ok, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 6 + 2 + 3 * 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* + the System page's six of the time */    /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1848,7 +2011,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 7 + 1 + 1 + 1 + 2 + 2 * 3 - 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, compression, mschap1_lm_ok, dns_relay, ipv6 */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 1 + 2 + 3 * 3 - 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -1878,8 +2041,11 @@ static void test_round_trip(void)
             for (k = 0; k < CFG_SECRET_MAX; k++) memcpy(q + 3 * k, "%22", 3);
         }
         p = strstr(body, "admin_password=");
-        CHECK(p != NULL && p[15] == '\0');
-        if (p) for (i = 0; i < CFG_SECRET_MAX; i++) strcat(p, "%22");
+        CHECK(p != NULL && (p[15] == '&' || p[15] == '\0'));
+        if (p) {
+            memmove(p + 15 + 3 * CFG_SECRET_MAX, p + 15, strlen(p + 15) + 1);
+            for (i = 0; i < CFG_SECRET_MAX; i++) memcpy(p + 15 + 3 * i, "%22", 3);
+        }
     }
     n = (int)strlen(body);
     printf("  largest form body %d of %d bytes\n", n, SETTINGS_BODY_MAX);
@@ -1907,7 +2073,7 @@ static void test_fuzz(void)
     static const char *const words[] = { "rings", "tones", "number", "user0", "pass0", "user15", "pass15",
         "mods", "mod_v90", "admin_password", "admin_clear", "auth", "busy_chance", "max_upstream", "mod_v92", "on",
         "=", "=", "=", "&", "&", "%", "%41", "%00", "+", "1", "0", "eu", "chap", "x", "5551234", "\xff" };
-    static const char seed[] = "number=5550000&tones=eu&rings=3&mods=1&mod_v90=1&auth=pap"
+    static const char seed[] = "number=5550000&tones=eu&rings=3&mods=1&mod_v90=1&auth=login"
                                "&user0=alice&pass0=&user4=dave&pass4=dd&admin_password=";
     cfg_t cur, out;
     int iter, counts[3] = { 0, 0, 0 }, wrong = 0;
@@ -1957,10 +2123,10 @@ static void test_fuzz(void)
 
 /* the Services page: the owner's numbers, the switch, Netstalgia's list */
 static int rows_called; static size_t rows_fill;
-static size_t fill_rows(char *buf, size_t cap, int *shown, int *left)
+static size_t fill_rows(const cfg_t *c, char *buf, size_t cap, int *shown, int *left)
 {
     size_t n = 0; static const char row[] = "<tr><td>13855961775</td><td>&quot;&quot;&quot;&quot;&quot;&quot;&quot;&quot;</td><td>raw</td><td>h:1</td></tr>\n";
-    rows_called++; *shown = 0; *left = 0;
+    (void)c; rows_called++; *shown = 0; *left = 0;
     while (n + sizeof row - 1 <= cap && (size_t)*shown < rows_fill) { memcpy(buf + n, row, sizeof row - 1); n += sizeof row - 1; (*shown)++; }
     *left = (int)(rows_fill - (size_t)*shown);
     return n;
@@ -2009,6 +2175,91 @@ static void test_routes(void)
     CHECK_EQ_I(c.services[1].mode, CFG_SVC_L2TP);
 }
 
+static int two_numbers(const cfg_t *c, int i, settings_number_t *n)
+{
+    static const settings_number_t fixed[] = {
+        { "time", "3034944774", "Time service", "/network", 3, "off: the clock is not set" },
+        { "bbs", "8002273425", "BBS directory", "/bbs", 2, NULL } };
+    (void)c;
+    if (i > 1) return 0;
+    *n = fixed[i];
+    return 1;
+}
+/* the Dialplan page: the built-in numbers, each at its own anchor and with a
+ * link to the page where it is set */
+static void test_built_in_numbers(void)
+{
+    cfg_t c;
+    base(&c);
+    strcpy(c.line_number, "5551234"); c.port2.line_number[0] = 0; c.fax_number[0] = 0;
+    c.service = CFG_SERVICE_INTERNET; c.port2.service = CFG_SERVICE_WEBTV; c.svc_netstalgia = 0;
+    settings_set_two_ports(1); settings_set_numbers(two_numbers);
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr id=line1><td><a href=/line>5551234</a></td><td><a href=/line>Line 1: Internet</a></td><td>1</td></tr>"));
+    CHECK(has(html, "<tr id=line2><td><a href=/line2>any number</a></td><td><a href=/line2>Line 2: WebTV</a></td><td>2</td></tr>"));
+    CHECK(has(html, "<tr class=muted id=fax><td><a href=/fax>none</a></td><td><a href=/fax>Fax</a></td><td>off: no fax number set</td></tr>"));
+    CHECK(has(html, "<tr class=muted id=time><td><a href=/network>303 494 4774</a></td>"));
+    CHECK(has(html, "<tr id=bbs><td><a href=/bbs>800 227 3425</a></td><td><a href=/bbs>BBS directory</a></td><td>2</td></tr>"));
+    CHECK(has(html, "<tr class=muted id=netstalgia>"));
+    strcpy(c.fax_number, "5559999"); c.svc_netstalgia = 1;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr id=fax><td><a href=/fax>5559999</a></td><td><a href=/fax>Fax</a></td><td>1</td></tr>"));
+    CHECK(has(html, "<tr id=netstalgia>"));
+    settings_set_numbers(NULL);
+}
+
+/* the words of a mark, its colour and its link, and which pages have marks */
+static settings_mark_t the_mark;
+static int asked;
+static int give_mark(const cfg_t *c, int row, int i, settings_mark_t m[SETTINGS_MARKS])
+{
+    (void)c;
+    asked++;
+    if (row != SETTINGS_ROW_OWN || i) return 0;
+    m[0] = the_mark;
+    return 1;
+}
+static void test_marks(void)
+{
+    static const struct { settings_mark_t m; const char *want; } t[] = {
+        { { SETTINGS_MARK_NEVER, 0, SETTINGS_BY_OWN, 4, 1, 0, 0, "555" }, "<small class=\"mark never\">Never reached: <a href=#n5>555</a> connects first</small>" },
+        { { SETTINGS_MARK_NEVER, 1, SETTINGS_BY_LINE, 0, 1, 0, 0, "555" }, "<small class=\"mark never\">Line 1: never reached: <a href=#line1>555</a> (Line 1) connects first</small>" },
+        { { SETTINGS_MARK_NEVER, 0, SETTINGS_BY_OWN, 1, 0, 2, 1, "_XXX" }, "<small class=\"mark never\">Never reached: <a href=#n2>_XXX</a> and 2 more take these numbers</small>" },
+        { { SETTINGS_MARK_NEVER, 0, SETTINGS_BY_BOARD, 0, 0, 0, 1, "227" }, "<small class=\"mark never\">Never reached: <a href=#board>BBS boards</a> take these numbers</small>" },
+        { { SETTINGS_MARK_NEVER, 0, SETTINGS_BY_LIST, 6, 0, 0, 0, "5550100" }, "<small class=\"mark never\">Never reached: <a href=#s7>5550100</a> (Netstalgia) takes this number</small>" },
+        { { SETTINGS_MARK_NEVER, 0, SETTINGS_BY_SERIAL, 17, 0, 0, 1, "_555X" }, "<small class=\"mark never\">Never reached: <a href=/line2>_555X</a> (serial port, Line 2) takes these numbers</small>" },
+        { { SETTINGS_MARK_WEBTV, 0, 0, 0, 0, 0, 0, NULL }, "<small class=\"mark never\">Never reached: every line is for WebTV</small>" },
+        { { SETTINGS_MARK_WITH1, 0, SETTINGS_BY_FAX, 0, 1, 0, 0, "800" }, "<small class=mark>Only with 1 in front: <a href=#fax>800</a> (fax) connects first</small>" },
+        { { SETTINGS_MARK_PREFIX, 0, SETTINGS_BY_OWN, 0, 1, 0, 0, "555" }, "<small class=mark>Only with *68 or *69: <a href=#n1>555</a> connects first</small>" },
+        { { SETTINGS_MARK_CUT, 2, SETTINGS_BY_OWN, 0, 1, 1, 1, "555" }, "<small class=mark>Line 2: cut short at <a href=#n1>555</a> and 1 more</small>" },
+        { { SETTINGS_MARK_SATURN, 2, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Line 2: not on a Saturn line</small>" },
+        { { SETTINGS_MARK_UNKNOWN, 0, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Not checked</small>" },
+        { { SETTINGS_MARK_SUM, 0, 0, 3, 0, 2, 0, NULL }, "<small class=\"mark never\">2 of 3 never reached</small>" },
+        { { SETTINGS_MARK_BEING, 0, 0, 0, 0, 0, 0, NULL }, "<small class=mark>Being checked</small>" },
+    };
+    char buf[200], small[30];
+    cfg_t c;
+    size_t i;
+    base(&c);
+    c.n_services = 1;
+    strcpy(c.services[0].number, "5550100"); strcpy(c.services[0].name, "x"); strcpy(c.services[0].host, "h"); c.services[0].port = 23;
+    settings_set_marks(give_mark, count_begin);
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        the_mark = t[i].m;
+        CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+        CHECK(settings_marks_on() && has(html, t[i].want));
+        CHECK(settings_mark_html(buf, sizeof buf, &the_mark) == strlen(t[i].want) && !strcmp(buf, t[i].want));
+        CHECK_EQ_I(settings_mark_html(small, sizeof small, &the_mark), 0);
+    }
+    /* none on a form that comes back, on one with a new row, on another page */
+    asked = 0;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, "wrong", html, sizeof html) > 0 && !settings_marks_on());
+    CHECK(settings_render_page_add(&c, SETTINGS_SERVICES, 0, 1, NULL, html, sizeof html) > 0 && !settings_marks_on());
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0 && !settings_marks_on());
+    CHECK_EQ_I(asked, 0);
+    settings_set_marks(NULL, NULL);
+}
+
 static void test_services_page(void)
 {
     cfg_t c, out; int i, n;
@@ -2017,9 +2268,9 @@ static void test_services_page(void)
     CHECK(strcmp(settings_page_path(SETTINGS_SERVICES), "/services") == 0);
     /* nothing of it on the page of all settings, the tab on every page */
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
-    CHECK(!has(html, "snum0") && has(html, "<a href=\"/services\">Services</a>"));
+    CHECK(!has(html, "snum0") && has(html, "<a href=\"/services\">Dialplan</a>"));
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "aria-current=page href=\"/services\">Numbers</a><a href=\"/profiles\">Modem Profiles</a>"));
+    CHECK(has(html, "aria-current=page href=\"/services\">Dialplan</a></div>") && has(html, "<h1>Dialplan</h1>"));
     settings_set_svc_rows(NULL);
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* Add on this page too: the numbers there are and one more row */
@@ -2059,10 +2310,10 @@ static void test_services_page(void)
     }
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     /* none yet: one empty row, and Add for more */
-    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Services</a>") && has(html, "name=\"snum0\"") && !has(html, "snum1"));
+    CHECK(has(html, "<a class=\"sel\" href=\"/services\">Dialplan</a>") && has(html, "name=\"snum0\"") && !has(html, "snum1"));
     CHECK(has(html, "name=\"add\" value=\"Add Number\" data-tpl="));
     CHECK(has(html, "class=routes") && has(html, "class=directory") && has(html, "Dialing options"));
-    CHECK(!has(html, "WebTV settings") && !has(html, "WebTV server:") && has(html, "href=\"/webtv\">WebTV</a>"));
+    CHECK(!has(html, "WebTV settings") && !has(html, "WebTV server:"));
     CHECK(has(html, "<select name=\"netstalgia\"><option value=\"off\">Off") && has(html, "<option value=\"on\" selected>On"));
     CHECK(has(html, "No list."));
     CHECK(has(html, "<select name=\"menu\"><option value=\"off\" selected>Off - PPP only"));
@@ -2309,8 +2560,70 @@ static void test_dcnow_form(void)
 #undef FORM
 }
 
+static void test_links(void)
+{
+    cfg_t cur, out;
+    base(&cur);
+    cur.users[1].two_links = 1;
+    CHECK_EQ_I(apply(&cur, "multilink=on&user0=alice&pass0=&link0=2&user1=bob&pass1=&link1=1", &out), SETTINGS_OK);
+    CHECK(out.multilink == 1 && out.users[0].two_links && !out.users[1].two_links);
+    /* a form without the field keeps it, also when the row moves */
+    CHECK_EQ_I(apply(&cur, "user0=alice&pass0=&user1=bob&pass1=", &out), SETTINGS_OK); CHECK(!out.users[0].two_links && out.users[1].two_links);
+    CHECK_EQ_I(apply(&cur, "user0=&pass0=&user1=bob&pass1=", &out), SETTINGS_OK); CHECK(out.users[0].two_links);
+    CHECK_EQ_I(apply(&cur, "user0=alice&pass0=&link0=3", &out), SETTINGS_INVALID); CHECK(strstr(err, "links: 1 or 2") != NULL);
+    CHECK_EQ_I(apply(&cur, "link0=1&link0=2", &out), SETTINGS_BAD);
+    CHECK_EQ_I(apply(&cur, "auth=none&multilink=on", &out), SETTINGS_INVALID); CHECK(strstr(err, "[ppp] multilink: ") != NULL);
+    cur.multilink = 1;
+    CHECK(settings_render_page(&cur, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<th>Links</th><th>Action</th>") && has(html, "name=\"link1\"><option value=\"1\">1</option><option value=\"2\" selected>2</option>"));
+    CHECK(has(html, "name=\"link0\"><option value=\"1\" selected>1</option>") && has(html, "name=\"linkIDX\""));
+    CHECK(has(html, "multilink on &middot; <a href=/ppp>"));
+    submit(html, body, sizeof body);
+    CHECK_EQ_I(apply(&cur, body, &out), SETTINGS_OK); CHECK(memcmp(&cur, &out, sizeof out) == 0);
+    CHECK(settings_render_page(&cur, SETTINGS_PPP, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "id=multilink") && has(html, "name=\"multilink\"") && has(html, "One user on both lines at once"));
+}
+
+/* the Internet / PPP page: what it shows and what its boxes set */
+static void test_ppp_page(void)
+{
+    cfg_t c, out, want;
+    base(&c);
+    CHECK(settings_render_page(&c, SETTINGS_PPP, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"login_mschapv2\" value=\"1\" checked> MS-CHAP v2") && has(html, "name=\"login_pap\" value=\"1\"> PAP"));
+    CHECK(has(html, "<option value=\"request\" selected>On request</option><option value=\"off\">Off</option><option value=\"required\">Required"));
+    CHECK(has(html, "name=\"deflate\" value=\"1\" checked>") && has(html, "name=\"mschap1_lm_ok\" value=\"1\"> Accept"));
+    CHECK(has(html, "id=login") && has(html, "id=encryption") && has(html, "id=advanced"));
+    CHECK(has(html, "until the client takes one") && has(html, "id=advanced><summary>"));
+    CHECK(settings_render_page(&c, SETTINGS_PPP, 0, "[ppp] mru: x", html, sizeof html) > 0);
+    CHECK(has(html, "id=advanced open><summary>"));
+    CHECK(has(html, "40 bit</label></div><small>Windows 98 as shipped has 40 bit only."));
+    /* on this page the two sides are the server and the client */
+    {
+        const char *m = strstr(html, "<h1>Internet / PPP");
+        CHECK(m != NULL); if (!m) return;
+        CHECK(!strstr(m, "the box") && !strstr(m, "The box") && !strstr(m, "aller") && !strstr(m, "PPP server") && !strstr(m, "PPP client"));
+    }
+    submit(html, body, sizeof body);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* the page posted: a box that is not in the post is off */
+    CHECK_EQ_I(apply(&c, "ppp_form=1&auth=login&login_mschapv1=1&login_pap=1&mppe=required&mppe_56=1&mppc=1&echo_interval=0&mru=1400", &out), SETTINGS_OK);
+    want = c; want.logins = CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_PAP; want.mppe = CFG_MPPE_REQUIRED; want.mppe_bits = CFG_MPPE_56;
+    want.deflate = want.give_dns = want.vj = want.field_compression = 0; want.echo_interval = 0; want.mru = 1400;
+    CHECK(memcmp(&out, &want, sizeof out) == 0);
+    /* one box of its own */
+    CHECK_EQ_I(apply(&c, "vj=0", &out), SETTINGS_OK); want = c; want.vj = 0; CHECK(memcmp(&out, &want, sizeof out) == 0);
+    c.auth = CFG_AUTH_NONE;
+    /* the two pages they were on lead here */
+    CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "Login not needed, multilink off &middot; <a href=/ppp>") && !has(html, "name=\"auth\""));
+    CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<a href=/ppp#encryption>") && !has(html, "name=\"compression\""));
+}
+
 int main(void)
 {
+    test_ppp_page();
     test_page();
     test_escaping();
     test_bounds();
@@ -2322,18 +2635,22 @@ int main(void)
     test_numbers_page_fits();
     test_radius_page();
     test_fax_page();
+    test_time_page();
     test_diag_settings();
     test_consoles_page();
     test_dcnow_profile();
     test_dcnow_page();
     test_dcnow_form();
     test_routes();
+    test_built_in_numbers();
+    test_marks();
     test_services_page();
     test_apply();
-    test_users();
+    test_users(); test_links();
     test_invalid();
     test_malformed();
     test_round_trip();
+    test_serial_port();
     test_modem_switches();
     test_fuzz();
     T_REPORT("test_settings");

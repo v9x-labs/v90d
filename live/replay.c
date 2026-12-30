@@ -61,7 +61,7 @@ int main(int argc, char **argv)
         for (i = 0; i < 8000; i++) (void)srv_tick(&S, 0, 0xFF);
         last_tel = -1; trace_reset();
         for (n = 0; src < len; n++) {
-            uint8_t rx = 0xFF, want = 0xFF, tx; int16_t rxl = 0; answer_t *a = v90m__answer(S.dce.modem);
+            uint8_t rx = 0xFF, want = 0xFF, tx; int16_t rxl = 0; answer_t *a = v90m__answer(S.dce.line.modem);
             /* the shift is taken up at 2.5 s, while the ringing tone plays;
              * for a caller still dialling then (a slow dialler, a late
              * start), when the number is in */
@@ -77,7 +77,7 @@ int main(int argc, char **argv)
                 tx = rec_lin ? answer_tick_lin(a, rxl) : answer_tick_pcm(a, rx);
             } else
             tx = rec_lin ? srv_tick_lin(&S, 1, rxl) : srv_tick(&S, 1, rx);
-            a = v90m__answer(S.dce.modem);     /* the modem is made when the first call is answered */
+            a = v90m__answer(S.dce.line.modem);     /* the modem is made when the first call is answered */
             tr_on = pass == 1;
             if (pass == 0) {
                 if (S.tel.state == TEL_ANSWERED && a->phase == ANS_V8 && a->v8.state == V8A_ANSAM) { shift = rec_ans - n; break; }
@@ -95,7 +95,7 @@ int main(int argc, char **argv)
                     printf("%7.3f s    call state %d, V.42 state %d, retrains %d, p34 state %d\n", src / 8000.0, ld, lv, lr, (int)a->p34.state);
                 }
                 if (a->phase == ANS_V90 && ++nb - pr >= 16000) { pr = nb;
-                    printf("%7.3f s      data: receiver mse %.1f dB, LAPM rx bad %lu, rx I %lu, tx I %lu, p34 state %d\n", src / 8000.0, 10 * log10(a->p34.rx.mse / 65536.0 + 1e-9), st.lapm_rx_bad, st.lapm_rx_i, st.lapm_tx_i, (int)a->p34.state); }
+                    printf("%7.3f s      data: receiver mse %.1f dB, LAPM rx bad %lu, rx I %lu, tx I %lu, p34 state %d\n", src / 8000.0, 10 * log10(a->p34.up.rx.mse / 65536.0 + 1e-9), st.lapm_rx_bad, st.lapm_rx_i, st.lapm_tx_i, (int)a->p34.state); }
             }
             trace_b(a, src);
         }

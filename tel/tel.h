@@ -71,6 +71,11 @@ typedef enum {
     TEL_END_IDLE        /* idle timeout */
 } tel_end;
 
+/* Who answers a call that rings: the layer itself after cfg.rings, or the
+ * owner, who sets TEL_HAND_WAIT when the state becomes TEL_CONNECTING. It
+ * then rings until the caller gives up or the owner sets TEL_HAND_ANSWER. */
+enum { TEL_HAND_NONE = 0, TEL_HAND_WAIT, TEL_HAND_ANSWER };
+
 /* DTMF receiver: two blocks of 102 samples that agree make a digit */
 #define TEL_DTMF_N 102
 typedef struct {
@@ -89,7 +94,7 @@ typedef struct {
     char      dialed[TEL_NUMBER_MAX + 1];
     int       ndialed;
     int       overflow;         /* more digits than fit */
-    int       match;            /* dialed_is() of the digits so far, worked out once per digit */
+    int       match;            /* tel_dialed() of the digits so far, worked out once per digit */
     int       want_hangup;      /* TEL_ANSWERED: the owner should end the call in an
                                    orderly way and then call tel_call_ended(); `end`
                                    says why (limit or idle) */
@@ -108,8 +113,11 @@ typedef struct {
     int32_t   delay;            /* post-dial delay, samples */
     int       hold_answer;     /* owner is checking a dialed route */
     int       will_busy;
+    int       hand;             /* TEL_CONNECTING: TEL_HAND_* */
+    int       ring;             /* a burst of ringing tone is on (TEL_HAND_WAIT) */
     int32_t   sec;              /* samples into the current second of the call */
     uint32_t  call_s, idle_s;   /* seconds answered, seconds without activity */
+    uint32_t  until_s, idle_max_s;   /* tel_limits: this call's own limits, 0 = none */
     uint32_t  ph[2];            /* tone oscillators */
     tel_dtmf  dtmf;
 } tel_t;
@@ -120,6 +128,10 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx);
 /* n samples of an answered call with the loop closed: 1 if tel_tick would only
  * count them, and they are counted; 0 if not, and nothing is done. */
 int tel_run(tel_t *t, int offhook, int n);
+/* What has been dialled so far and the numbers that connect: 2 = it is one of
+ * them and the dialling is over, 3 = it is one after a pause, 1 = it begins
+ * one, 0 = it can be none. */
+int tel_dialed(const tel_cfg *cfg, const char *dialed);
 /* The owner's call is over (carrier lost, PPP closed, modem never trained). */
 void    tel_call_ended(tel_t *t);
 /* The owner ends a call before it is answered (dial tone, dialling,
@@ -130,6 +142,11 @@ void    tel_call_ended(tel_t *t);
 int     tel_end_unanswered(tel_t *t);
 /* Traffic was carried: restarts the idle timeout. */
 void    tel_activity(tel_t *t);
+/* Limits of the call in progress, beside those of tel_cfg: the first one
+ * reached ends the call. session_s: seconds from now on; idle_s: seconds
+ * without tel_activity(), counted from now. 0 = no limit of that kind. A
+ * second session limit in the same call can only bring the end nearer. */
+void    tel_limits(tel_t *t, uint32_t session_s, uint32_t idle_s);
 /* Settings for the next call (takes effect when the line is next on hook;
  * at once if it is on hook now). */
 void    tel_reconfigure(tel_t *t, const tel_cfg *cfg);

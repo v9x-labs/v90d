@@ -13,17 +13,23 @@
 #define LCP_OPT_MAGIC    5
 #define LCP_OPT_PFC      7
 #define LCP_OPT_ACFC     8
+#define LCP_OPT_MRRU     17  /* Multilink's MRU (RFC 1990 5.1.1) */
+#define LCP_OPT_SHORT    18  /* 12-bit sequence numbers (RFC 1990 5.1.2) */
+#define LCP_OPT_DISC     19  /* Endpoint Discriminator (RFC 1990 5.1.3) */
 /* LCP codes beyond the common seven (RFC 1661 section 5) */
 #define LCP_PROTO_REJ    8
 #define LCP_ECHO_REQ     9
 #define LCP_ECHO_REP     10
 #define LCP_DISCARD_REQ  11
-#define LCP_TIME_LEFT    13  /* Time-Remaining (RFC 1570 1.2); 12 is Identification (1.1) */
+#define LCP_IDENT        12  /* Identification (RFC 1570 1.1) */
+#define LCP_TIME_LEFT    13  /* Time-Remaining (RFC 1570 1.2) */
 /* IPCP options (RFC 1332 section 3, RFC 1877 section 1) */
 #define IPCP_OPT_COMP    2   /* IP-Compression-Protocol (RFC 1332 3.2) */
 #define IPCP_OPT_ADDR    3
 #define IPCP_OPT_DNS1    129
 #define IPCP_OPT_DNS2    131
+#define IPCP_OPT_WINS1   130
+#define IPCP_OPT_WINS2   132
 /* PAP codes (RFC 1334 2.2) and CHAP codes (RFC 1994 section 4) */
 #define PAP_REQUEST      1
 #define PAP_ACK          2
@@ -67,6 +73,12 @@ static inline uint16_t get16(const uint8_t *p)
     return (uint16_t)(((unsigned)p[0] << 8) | p[1]);
 }
 
+/* encryption required: by the settings, or by this login */
+static inline int login_must_encrypt(const ppp_t *p)
+{
+    return p->cfg.encrypt || p->login_mppe;
+}
+
 /* the three CHAP variants: MD5, MS-CHAP v1, MS-CHAPv2 */
 static inline int is_chap(unsigned a)
 {
@@ -89,7 +101,7 @@ static inline void put32(uint8_t *p, uint32_t v)
 
 /* Verdict on one option of the peer's request. For PPP_CONF_NAK the value
  * we would accept is written to sugg (at most 8 octets) and *slen. */
-typedef int (*judge_fn)(ppp_t *p, uint8_t type, const uint8_t *val, size_t vlen,
+typedef int (*judge_fn)(ppp_fsm_t *f, uint8_t type, const uint8_t *val, size_t vlen,
                         uint8_t *sugg, size_t *slen);
 
 /* ppp.c */
@@ -109,13 +121,34 @@ void tx_purge_compressed(ppp_t *p);
 void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id);
 void fsm_send(ppp_fsm_t *f, uint8_t code, uint8_t id,
               const uint8_t *a, size_t an, const uint8_t *b, size_t bn);
-int negotiate(ppp_t *p, ppp_fsm_t *f, judge_fn judge,
+int negotiate(ppp_fsm_t *f, judge_fn judge,
               const uint8_t *opts, size_t len,
               uint8_t *out, size_t max, size_t *outlen);
+void ncp_send(ppp_fsm_t *f, uint8_t code, uint8_t id,
+              const uint8_t *a, size_t an, const uint8_t *b, size_t bn);
 void network_start(ppp_t *p);
-void network_stop(ppp_t *p);
+void bundle_init(ppp_t *p);
+void bundle_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n);
+/* a received control packet, for cfg.trace */
+void trace_rx(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n);
+void network_stop(ppp_bundle_t *b);
+void bundle_forget(ppp_bundle_t *b);
 void protocol_reject(ppp_t *p, uint16_t proto,
                      const uint8_t *info, size_t n);
+
+/* ppp_mp.c */
+void mp_input(ppp_t *p, const uint8_t *d, size_t n);
+void mp_tick(ppp_bundle_t *b, uint32_t ms);
+uint32_t mp_time(ppp_t *p, uint32_t ms);
+void mp_end(ppp_bundle_t *b);         /* the session is over: its memory goes back */
+int mp_room(const ppp_bundle_t *b, size_t n);
+int bundle_frame(ppp_bundle_t *b, uint16_t proto, const uint8_t *h, size_t hn,
+                 const uint8_t *a, size_t an, size_t reserve);
+unsigned bundle_mru(const ppp_bundle_t *b);
+int bundle_cuts(const ppp_bundle_t *b, size_t n);
+int bundle_join(ppp_t *p);
+int bundle_leave(ppp_t *p);
+void bundle_close(ppp_bundle_t *b, ppp_end_t why);
 
 /* ppp_lcp.c */
 int is_win98_lcp(const uint8_t *o, size_t len);
@@ -133,24 +166,25 @@ void chap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 extern const ppp_fsm_ops_t ipcp_ops;
 
 /* ppp_ccp.c */
-int ccp_wanted(const ppp_t *p);
-int mppe_need(const ppp_t *p);
-uint32_t mppe_first(const ppp_t *p);
-int mppe_hold(const ppp_t *p);
+int ccp_wanted(const ppp_bundle_t *b);
+int mppe_need(const ppp_bundle_t *b);
+uint32_t mppe_first(const ppp_bundle_t *b);
+int mppe_hold(const ppp_bundle_t *b);
+uint32_t mppe_allowed(unsigned lens, unsigned login_lens);
 unsigned cw_bit(unsigned opt);
-void ccp_renegotiate(ppp_t *p);
-void comp_rx_error(ppp_t *p);
-void comp_reset_again(ppp_t *p);
-void mppe_rx_error(ppp_t *p);
-void encrypt_tick(ppp_t *p, uint32_t ms);
-void ccp_tick(ppp_t *p, uint32_t ms);
+void ccp_renegotiate(ppp_bundle_t *b);
+void comp_rx_error(ppp_bundle_t *b);
+void comp_reset_again(ppp_bundle_t *b);
+void mppe_rx_error(ppp_bundle_t *b);
+void encrypt_tick(ppp_bundle_t *b, uint32_t ms);
+void ccp_tick(ppp_bundle_t *b, uint32_t ms);
 extern const ppp_fsm_ops_t ccp_ops;
-void ccp_start(ppp_t *p);
-int ccp_repeated(ppp_t *p, const uint8_t *info, size_t n);
-void ccp_prescan(ppp_t *p, const uint8_t *info, size_t n);
+void ccp_start(ppp_bundle_t *b);
+int ccp_repeated(ppp_bundle_t *b, const uint8_t *info, size_t n);
+void ccp_prescan(ppp_bundle_t *b, const uint8_t *info, size_t n);
 
 /* ppp_data.c */
-void net_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n, int encrypted);
-void comp_input(ppp_t *p, const uint8_t *info, size_t n);
+void net_input(ppp_bundle_t *b, uint16_t proto, const uint8_t *info, size_t n, int encrypted);
+void comp_input(ppp_bundle_t *b, const uint8_t *info, size_t n);
 
 #endif

@@ -184,6 +184,14 @@ static int dvf99_qspi_probe(struct platform_device *pdev)
 		else
 			dev_info(dev, "writable: 0x%06x..0x%06x\n", lo, hi);
 	}
+	/*
+	 * Both "prog" partitions: our extra programs are in the one of our
+	 * set (v90nv keeps to that one). Here and not in the tree's list,
+	 * because a DVF9919 box takes its tree from the loader, which an
+	 * update from our own Firmware page does not replace.
+	 */
+	if (n > 0 && qspi_allow(&d->q, 0x8e0000, 0xf5e000))
+		dev_warn(dev, "\"prog\" is not writable\n");
 
 	d->mtd.name = "qspi";
 	d->mtd.dev.parent = dev;

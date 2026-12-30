@@ -30,27 +30,47 @@
  *   ppp_peer2 = 10.64.64.3    the same for port 2; a different address
  *   dns1 = 9.9.9.9            DNS servers offered in IPCP; `none` to omit
  *   dns2 = 1.1.1.1
+ *   wins1 = none              WINS servers offered in IPCP; `none` (the
+ *   wins2 = none              default) to omit
  *   nat = on                  on | off: masquerade the peer behind the LAN
  *
  *   [ppp]
- *   auth = none               none | pap | chap. pap and chap need a user.
+ *   auth = none               none | login. login needs a user. (pap and chap
+ *                             of older files mean login; pap also adds PAP
+ *                             to logins, unless the file has that key.)
+ *   logins = mschapv2, mschapv1, chap
+ *                             the login methods, asked for in this order
+ *                             until the client takes one; pap may be added
  *   mru = 1500                68..1500
  *   echo_interval = 30        seconds between LCP echo requests, 0 = off,
  *                             at most 3600; any frame from the caller
  *                             counts as an answer; none on a WebTV port
- *   compression = on          on | off: PPP compression (CCP) with callers
- *                             that ask for it, Deflate or MPPC
+ *   mppe = request            request | off | required: encryption for a
+ *                             client that asks for it, for nobody, or for
+ *                             everybody (a client that does not encrypt is
+ *                             disconnected). It needs mschapv2 or mschapv1.
+ *   mppe_bits = 128, 56, 40   the key lengths allowed
+ *   deflate = on              on | off: PPP compression with Deflate
+ *   mppc = on                 on | off: PPP compression with MPPC
+ *   give_dns = on             on | off: the client gets the DNS and WINS servers
+ *   vj = on                   on | off: TCP/IP header compression
+ *   field_compression = on    on | off: shorter protocol, address and
+ *                             control fields
  *   mschap1_lm_ok = off       on | off: accept a Windows 95 Dial-Up login
  *                             (MS-CHAP v1 with the LM response only) on the
  *                             right password. Off by default; such a login
- *                             is weak and makes no MPPE keys, so a port that
- *                             requires encryption still turns it away
- *   (no encryption key since 0.14: a caller that asks for MPPE gets it
- *   when it logs in with MS-CHAPv2, which auth = chap offers first; any
- *   other is served in the clear. An older file's encryption and
- *   encryption2 lines are read and ignored.)
- *   user = NAME SECRET        one line per user. NAME is 1..63 octets,
- *                             SECRET 0..64 octets.
+ *                             is weak and makes no MPPE keys, so it cannot
+ *                             go with mppe = required
+ *   (An older file's compression = off turns deflate and mppc off, unless
+ *   the file has these keys; its encryption and encryption2 lines are read
+ *   and set aside.)
+ *   multilink = off           on | off: a user may join both lines into one
+ *                             connection (RFC 1990)
+ *   user = NAME SECRET [links=N]
+ *                             one line per user. NAME is 1..63 octets,
+ *                             SECRET 0..64 octets. N: how many lines the
+ *                             user may join with multilink, 1 (as without
+ *                             it) or 2
  *
  *   NAME and SECRET are either bare words (printable ASCII without blanks,
  *   double quote or backslash) or double-quoted strings. Inside quotes the
@@ -70,7 +90,9 @@
  *   v90_level = -12           the most power in dBm0, -16..-6, that a V.90
  *                             or V.92 caller may choose for what we send it
  *   v42 = on                  on | off
- *   v42bis = on               on | off; on needs v42 = on
+ *   v42bis = on               on | off; on needs v42 = on. Modem compression
+ *                             as a whole: V.42bis, V.44, and with mnp = on
+ *                             MNP class 5
  *   v92 = on                  on | off: offer V.92 PCM upstream to callers
  *                             whose modem asks for it. Has an effect only
  *                             with v90 in modulations.
@@ -189,6 +211,27 @@
  *                             0 = none
  *   idle_timeout = 0          0..10080 minutes without IP traffic before we
  *                             hang up, 0 = none
+ *   serial_port = 0           0..65535, a TCP port on the LAN where a computer
+ *                             finds this phone port as a modem (telnet with
+ *                             RFC 2217); while it is connected, calls to the
+ *                             port's number are its to answer. 0 = off;
+ *                             written only when it is on
+ *   serial_allow = none       the IPs that may connect to it: up to 16 IPv4
+ *                             addresses and subnets (192.168.2.0/24, /1 to
+ *                             /32), commas or blanks between them, or none:
+ *                             any of the box's own network, the subnet of its
+ *                             LAN address. The host bits of a subnet are
+ *                             dropped. Written only when there are some
+ *   serial_numbers = none     the numbers, as the caller dials them, that the
+ *                             serial port answers: up to 16 with commas
+ *                             between them, each 3 to 15 digits or a pattern
+ *                             as for a service. None: calls to the port's
+ *                             number, while a computer is connected.
+ *                             With some, those alone and always: they ring
+ *                             until the caller gives up when no computer
+ *                             answers, and every other number is the box's.
+ *                             No effect while serial_port is 0. Written only
+ *                             when there are some
  *
  *   [modem2] and [line2]
  *   The box has two telephone ports. [modem] and [line] are port 1;
@@ -261,7 +304,7 @@
  *   that user (RFC 2548 2.4.4). A WebTV port's built-in login is never
  *   asked about.
  *   enabled = off             on | off. on needs a server and a secret; it
- *                             also lets auth = pap | chap stand with no user
+ *                             also lets auth = login stand with no user
  *   server = none             the server's IPv4 address, or none
  *   port = 1812               1..65535
  *   secret = ""               the shared secret, 0..64 octets written as a
@@ -274,6 +317,18 @@
  *                             Message-Authenticator (RFC 3579), the defence
  *                             against BlastRADIUS (CVE-2024-3596). Keep it on;
  *                             off only for an old server that cannot send one
+ *   accounting = off          on | off: each client's call reported to the
+ *                             RADIUS server (RFC 2866): when it starts, how
+ *                             it goes on, how it ended. In force only with
+ *                             enabled = on, with the same server and secret
+ *   accounting_port = 1813    1..65535
+ *   accounting_interval = 0   minutes between two reports of a call in
+ *                             progress, 1..1440; 0 = as the RADIUS server says
+ *                             for the user (Acct-Interim-Interval), none if
+ *                             it says nothing
+ *   An accept may limit the call: Session-Timeout, Idle-Timeout, Port-Limit
+ *   (the user's calls at a time on this server). A Framed-IP-Address other
+ *   than the port's ppp_peer is a reject.
  *
  *   [diag]
  *   Where the start-up recordings of a port with startup_recording = on go
@@ -331,6 +386,18 @@
  *                             These three are written only when they are not
  *                             the default
  *
+ *   [system]
+ *   time_zone = ""            the zone of the times on the pages, as a POSIX
+ *                             TZ rule (zone.h): "CET-1CEST,M3.5.0,M10.5.0/3";
+ *                             "" = UTC
+ *   ntp = dhcp                dhcp | servers | off: where the time comes from:
+ *                             the time servers that DHCP names, else the two
+ *                             below; the two below alone; nowhere
+ *   ntp_server1 = pool.ntp.org   a time server's name or IPv4 address, up to
+ *   ntp_server2 = ""          63 characters; "" = none
+ *   ntp_serve = off           on | off: give the time to computers on the
+ *                             local network (srv/ntpsvc.h)
+ *
  * Numbers are plain decimal without leading zeros. Addresses are dotted
  * quads without leading zeros.
  *
@@ -342,6 +409,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "zone.h"
 
 #define CFG_MAX_USERS   16
 #define CFG_NAME_MAX    63     /* longest user name (same as PPP_NAME_MAX) */
@@ -352,8 +420,11 @@
 #define CFG_SVC_NUMBER_MIN 3   /* a service's number: digits only */
 #define CFG_SVC_NUMBER_MAX 15
 #define CFG_SVC_HOST_MAX 63
+enum { CFG_NTP_DHCP, CFG_NTP_SERVERS, CFG_NTP_OFF };    /* cfg_t.ntp */
+#define CFG_NTP_SERVER "pool.ntp.org"                   /* cfg_t.ntp_server[0] preset */
 #define CFG_SVC_NAME_MAX 47
 #define CFG_RADIUS_PORT 1812   /* [radius] port's default */
+#define CFG_RADIUS_ACCT_PORT 1813   /* and accounting_port's */
 #define CFG_FAX_ID_MAX 20      /* [fax] id: T.30's field has 20 characters */
 #define CFG_FAX_ID_DEF "+1 800 555 0199"  /* a number kept for fiction: nobody has it */
 #define CFG_FAX_PAGES_MAX 100  /* [fax] max_pages: FAX_CALL_PAGES of srv/faxstore.h */
@@ -361,13 +432,19 @@
 #define CFG_DIAG_HEADER_MAX 40 /* [diag] token_header's longest */
 #define CFG_DIAG_HEADER_DEFAULT "X-Capture-Token"  /* [diag] token_header's default */
 #define CFG_PATH_MAX    255    /* longest path cfg_save takes */
+#define CFG_NETS_MAX    16     /* entries of a list of addresses */
+#define CFG_NETS_TEXT   320    /* the longest text of one, with the NUL */
+#define CFG_NETS_WHY    96     /* why one is refused, with the NUL */
+#define CFG_NUMS_MAX    16     /* entries of a list of numbers and patterns */
+#define CFG_NUMS_TEXT   320    /* the longest text of one, with the NUL */
+#define CFG_NUMS_WHY    96     /* why one is refused, with the NUL */
 #define CFG_LINE_MAX    640    /* longest line, without the line end */
-#define CFG_FILE_MAX    16384  /* largest file cfg_load reads */
+#define CFG_FILE_MAX    17408  /* largest file cfg_load reads */
 #define CFG_ERR_MAX     200    /* an error buffer of this size never truncates
                                   for file names up to 60 characters */
 /* cfg_write output never exceeds these (including the NUL) */
-#define CFG_TEXT_MAX          15360  /* with secrets */
-#define CFG_TEXT_REDACTED_MAX 10496  /* secrets redacted */
+#define CFG_TEXT_MAX          17408  /* with secrets */
+#define CFG_TEXT_REDACTED_MAX 12800  /* secrets redacted */
 
 /* return values */
 #define CFG_OK        0
@@ -438,7 +515,12 @@ enum {
 /* the key of switch i ("vfc", ...); NULL outside 0..CFG_OPT_COUNT-1 */
 const char *cfg_opt_key(int i);
 
-enum { CFG_AUTH_NONE = 0, CFG_AUTH_PAP = 1, CFG_AUTH_CHAP = 2 }; /* = PPP_AUTH_* */
+enum { CFG_AUTH_NONE = 0, CFG_AUTH_LOGIN = 1 };
+/* [ppp] logins, bits: the login methods, in the order they are asked for */
+enum { CFG_LOGIN_MSCHAPV2 = 1, CFG_LOGIN_MSCHAPV1 = 2, CFG_LOGIN_CHAP = 4, CFG_LOGIN_PAP = 8 };
+#define CFG_LOGINS_DEFAULT (CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP)
+enum { CFG_MPPE_REQUEST = 0, CFG_MPPE_OFF, CFG_MPPE_REQUIRED };     /* [ppp] mppe */
+enum { CFG_MPPE_128 = 1, CFG_MPPE_56 = 2, CFG_MPPE_40 = 4 };        /* [ppp] mppe_bits, bits */
 enum { CFG_LAW_ULAW = 0, CFG_LAW_ALAW = 1 };
 enum { CFG_TONES_US = 0, CFG_TONES_EU = 1 };
 /* service: what a caller on the port gets.
@@ -466,6 +548,9 @@ enum { CFG_LOG_ERROR = 0, CFG_LOG_WARN = 1, CFG_LOG_INFO = 2, CFG_LOG_DEBUG = 3 
 enum { CFG_SVC_RAW, CFG_SVC_TELNET, CFG_SVC_PPP, CFG_SVC_WEBTV, CFG_SVC_L2TP,
        CFG_SVC_ARCHIVE, CFG_SVC_RADIUS, CFG_SVC_COUNT };
 #define CFG_PROFILES 7
+/* an address (mask 255.255.255.255) or a subnet, host order; mask 0: the list ends before it */
+typedef struct { uint32_t addr, mask; } cfg_net_t;
+
 typedef struct {
     char name[21];
     int mods, rings;  /* overrides, zero inherits the line */
@@ -483,6 +568,7 @@ typedef struct {
 typedef struct {
     char name[CFG_NAME_MAX + 1];      /* NUL terminated, never empty */
     char secret[CFG_SECRET_MAX + 1];  /* NUL terminated, may be empty */
+    uint8_t two_links;                /* 1 = may join both lines with multilink */
 } cfg_user_t;
 
 enum { CFG_DC_LIVE, CFG_DC_NET, CFG_DC_OTHER, CFG_DC_COUNT };
@@ -535,6 +621,9 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
+    cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
+    char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
     int        dc_now, dc_lan, dc_upnp;    /* 0/1, for the dreamcast service: report to Dreamcast Now; the console
                                             * as a host on the LAN; ask the router for the game ports (UPnP) */
 } cfg_port_t;
@@ -551,6 +640,7 @@ typedef struct {
     uint32_t   ppp_local;
     uint32_t   ppp_peer;
     uint32_t   dns[2];          /* 0 = none */
+    uint32_t   wins[2];         /* the clients' WINS servers, 0 = none */
     int        nat;
     int        ipv6;            /* 1 = IPv6 on the LAN port (an address from router advertisements; #7) */
     int        dns_relay;       /* 1 = the callers' name server is the box (srv/dnsrelay.h), which asks
@@ -559,11 +649,18 @@ typedef struct {
     int        auth;            /* CFG_AUTH_* */
     int        mru;
     int        echo_interval;   /* seconds, 0 = off */
-    int        compression;     /* 1 = PPP compression (CCP: Deflate, MPPC) is negotiated */
+    int        logins;          /* CFG_LOGIN_* bits: the methods asked for with a login */
+    int        mppe;            /* CFG_MPPE_*: encryption when the client asks, never, or always */
+    int        mppe_bits;       /* CFG_MPPE_* bits: the key lengths allowed */
+    int        deflate, mppc;   /* 1 = PPP compression by that method is offered */
+    int        give_dns;        /* 1 = the client gets the DNS and WINS servers */
+    int        vj;              /* 1 = Van Jacobson's TCP/IP header compression is offered */
+    int        field_compression;   /* 1 = shorter protocol, address and control fields are offered */
+    int        multilink;       /* 1 = [ppp] multilink */
     int        mschap1_lm_ok;   /* 1 = accept an MS-CHAP v1 LM-only response (Windows 95
                                    Dial-Up Networking); off by default, no MPPE keys from it */
     int        old_encryption;  /* read only: an older file had encryption or encryption2 = on
-                                   (required), which 0.14 no longer offers; never written */
+                                   (required); never written: [ppp] mppe has its place */
     int        n_users;
     cfg_user_t users[CFG_MAX_USERS];
     /* [modem] */
@@ -599,6 +696,9 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
+    cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
+    char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
     int        dc_now, dc_lan, dc_upnp;    /* 0/1, for the dreamcast service: report to Dreamcast Now; the console
                                             * as a host on the LAN; ask the router for the game ports (UPnP) */
     /* [status] */
@@ -624,6 +724,10 @@ typedef struct {
     int        do_rfc2217_port; /* 0 = off */
     /* [system] */
     int        update_check;    /* 1 = check GitHub daily for a newer release and offer it on the Firmware page; off = never phone home */
+    char       time_zone[ZONE_MAX + 1];     /* a rule (zone.h), "" = UTC */
+    int        ntp;             /* CFG_NTP_DHCP, CFG_NTP_SERVERS, CFG_NTP_OFF */
+    char       ntp_server[2][CFG_SVC_HOST_MAX + 1];     /* "" = none */
+    int        ntp_serve;       /* 1 = the time is given to the local network */
     /* [radius] */
     int        radius_on;       /* 1 = each PPP login goes to the RADIUS server first (srv/radius.h) */
     uint32_t   radius_addr;     /* the server, host order; 0 = none */
@@ -632,6 +736,9 @@ typedef struct {
     int        radius_timeout;  /* seconds to wait for an answer, 1..10 */
     int        radius_tries;    /* times a request is sent, 1..5 */
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
+    int        radius_acct;     /* accounting (RFC 2866) */
+    int        radius_acct_port;
+    int        radius_acct_every;   /* minutes between interim records, 0 = as the RADIUS server says */
     /* [diag] */
     int        diag_full;       /* retain session audio in RAM, manual only */
     int        diag_auto;       /* explicit consent for future failures at Netstalgia */
@@ -719,6 +826,9 @@ int cfg_svc_number_match(const char *listed, const char *dialed);
 /* Dialling so far: 2 = dialed calls listed (cfg_svc_number_match), 1 =
  * dialed begins a number that would, 0 = neither. */
 int cfg_svc_number_begins(const char *listed, const char *dialed);
+/* The digits dialled against a pattern: 0 = they do not match, 1 = they begin
+ * a number that does, 2 = they match, 3 = they match and more may follow. */
+int cfg_pattern_begins(const char *pattern, const char *dialed);
 /* 1 if number is one the box answers by itself: 1 800 227 3425 and the
  * board numbers 227 + seven digits (srv/bbs.h), with or without a 1 */
 int cfg_svc_number_taken(const char *number);
@@ -726,6 +836,28 @@ int cfg_svc_number_taken(const char *number);
 /* One dotted IPv4 address, nothing around it, into host byte order.
  * Returns 0, or -1 if v is not one. */
 int cfg_parse_ip(const char *v, uint32_t *out);
+/* a list of addresses and subnets as serial_allow has it; "" and "none"
+ * are an empty one. 0, or -1 with the reason, which names the entry, in why
+ * and *out as it was */
+int cfg_parse_nets(const char *v, cfg_net_t out[CFG_NETS_MAX], char why[CFG_NETS_WHY]);
+/* 1: the address (host order) is in the list */
+int cfg_nets_have(const cfg_net_t nets[CFG_NETS_MAX], uint32_t a);
+/* a list of numbers and patterns as serial_numbers has it, the same way */
+int cfg_parse_numbers(const char *v, char out[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1], char why[CFG_NUMS_WHY]);
+/* 1: the port's serial port is on and answers the numbers of its list alone */
+int cfg_serial_listed(const cfg_t *c);
+/* how many numbers that list has, 0 while the serial port is off */
+int cfg_serial_count(const cfg_t *c);
+/* The entry of a list of n numbers and patterns that has the number dialled,
+ * or -1: a number before a pattern, of the patterns the most specific one.
+ * *progress as for cfg_serial_number. */
+int cfg_number_in(const char (*list)[CFG_SVC_NUMBER_MAX + 1], int n, const char *dialed, int *progress);
+/* Whether the serial port's list has the number dialled: CFG_SERNUM_NONE
+ * (also while cfg_serial_listed is 0), _PATTERN for one that only a pattern
+ * takes, _EXACT for one that is listed itself. *progress (may be NULL) is as
+ * cfg_route gives it. */
+enum { CFG_SERNUM_NONE = 0, CFG_SERNUM_PATTERN, CFG_SERNUM_EXACT };
+int cfg_serial_number(const cfg_t *c, const char *dialed, int *progress);
 /* [services] webtv_server: WebTV Redialed (followed by its name, srv/webtv.h),
  * HackTV's public minisrv, ZefieTV, or an IPv4 address of the owner's */
 enum { CFG_WTV_REDIALED = 0, CFG_WTV_HACKTV = 1, CFG_WTV_ZEFIE = 2, CFG_WTV_OTHER = 3, CFG_WTV_COUNT = 4 };

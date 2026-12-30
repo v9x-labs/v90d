@@ -47,7 +47,8 @@ static const char *const keys[][2] = {
     { "network", "dns1" }, { "network", "dns2" }, { "network", "nat" }, { "network", "archive" },
     { "network", "dns_relay" }, { "network", "ipv6" },
     { "ppp", "auth" }, { "ppp", "mru" }, { "ppp", "echo_interval" }, { "ppp", "user" },
-    { "ppp", "compression" }, { "ppp", "encryption" }, { "ppp", "encryption2" },
+    { "ppp", "logins" }, { "ppp", "mppe" }, { "ppp", "mppe_bits" }, { "ppp", "deflate" }, { "ppp", "mppc" }, { "ppp", "give_dns" },
+    { "ppp", "vj" }, { "ppp", "field_compression" }, { "ppp", "multilink" }, { "ppp", "compression" }, { "ppp", "encryption" }, { "ppp", "encryption2" },
     { "modem", "modulations" }, { "modem", "max_downstream" }, { "modem", "max_upstream" },
     { "modem", "tx_level" }, { "modem", "v90_level" }, { "modem", "v42" }, { "modem", "v42bis" }, { "modem", "v92" }, { "modem", "x2" },
     { "modem", "k56" }, { "modem", "bell103" }, { "modem", "bell212a" }, { "modem", "v23" }, { "modem", "mnp" },
@@ -65,6 +66,7 @@ static const char *const keys[][2] = {
     { "dialout", "raw_port" }, { "dialout", "rfc2217_port" },
     { "radius", "enabled" }, { "radius", "server" }, { "radius", "port" }, { "radius", "secret" },
     { "radius", "timeout" }, { "radius", "tries" }, { "radius", "require_message_authenticator" },
+    { "radius", "accounting" }, { "radius", "accounting_port" }, { "radius", "accounting_interval" },
     { "diag", "upload_url" }, { "diag", "token_header" }, { "diag", "upload_token" },
     { "diag", "automatic" }, { "diag", "full_call" },
     { "modem2", "modulations" }, { "modem2", "max_downstream" }, { "modem2", "max_upstream" },
@@ -177,7 +179,7 @@ static const char *const lines[] = {
     "[network]\naddress = 10.64.64.1", "[network]\naddress = 10.64.64.3", "[network]\ngateway = 192.168.1.2",
     "[network]\ngateway = 10.0.0.1", "[network]\nnetmask = 255.255.0.0", "[network]\nppp_local = 10.64.64.2",
     "[network]\nppp_peer = 10.64.64.3", "[network]\nppp_peer2 = 10.64.64.1", "[network]\nppp_peer2 = 10.64.64.2",
-    "[network]\narchive = on", "[ppp]\nauth = pap", "[ppp]\nauth = chap", "[ppp]\nuser = a b", "[ppp]\nuser = a c",
+    "[network]\narchive = on", "[ppp]\nauth = pap", "[ppp]\nauth = login", "[ppp]\nlogins = chap", "[ppp]\nmppe = required", "[ppp]\nmppe_bits = none", "[ppp]\nuser = a b", "[ppp]\nuser = a c",
     "[ppp]\nuser = c d", "[modem]\nmodulations = v90", "[modem]\nmodulations = v34", "[modem]\nmodulations = v32bis",
     "[modem]\nv42 = off", "[modem]\nv42bis = off", "[modem]\nx2 = on", "[modem]\nk56 = on", "[modem]\nmnp = on",
     "[modem]\nhst = on", "[modem]\nv8 = off", "[modem]\nterbo = on", "[modem]\nk56_v1 = on", "[modem]\nk56_v2_only = on",
@@ -234,7 +236,7 @@ static void part_random_files(void)
 static const char rich_text[] =
     "[network]\nlan = static\naddress = 192.168.5.20\nnetmask = 255.255.255.0\ngateway = 192.168.5.1\n"
     "dns1 = 8.8.8.8\ndns2 = none\nnat = off\nipv6 = off\n"
-    "[ppp]\nauth = chap\nuser = alice \"pw a\"\nuser = \"bob\\x21\" b\necho_interval = 10\n"
+    "[ppp]\nauth = login\nlogins = mschapv2, pap\nuser = alice \"pw a\"\nuser = \"bob\\x21\" b\necho_interval = 10\n"
     "[modem]\nmodulations = v90, v34, v32bis, v22\nx2 = on\nterbo = on\nmnp = on\nhst = on\nrings = 3\nlaw = alaw\n"
     "[line]\nnumber = 5551234\ntones = eu\nbusy_chance = 5\nservice = dreamcast\ndreamcast_server = other\n"
     "dreamcast_host = dc.example.org\ndreamcast_port = 2000\ndreamcast_prefixes = on\ndreamcast_now = on\n"
@@ -258,20 +260,20 @@ static const uint32_t ivals[] = { 0, 1, 2, 3, 4, 5, 10, 11, 100, 101, 300, 2399,
 #define O(f) offsetof(cfg_t, f)
 static const size_t ioffs[] = {
     O(lan_dhcp), O(lan_addr), O(lan_netmask), O(lan_gateway), O(ppp_local), O(ppp_peer), O(dns[0]), O(dns[1]),
-    O(nat), O(ipv6), O(dns_relay), O(auth), O(mru), O(echo_interval), O(compression), O(old_encryption), O(n_users),
+    O(nat), O(ipv6), O(dns_relay), O(auth), O(mru), O(echo_interval), O(logins), O(mppe), O(mppe_bits), O(deflate), O(mppc), O(give_dns), O(vj), O(field_compression), O(multilink), O(old_encryption), O(n_users),
     O(modulations), O(max_down), O(max_up), O(tx_level), O(v42), O(v42bis), O(v92), O(x2), O(k56), O(bell103),
     O(bell212a), O(v23), O(mnp), O(hst), O(v8), O(opts), O(rings), O(law), O(line_tones), O(busy_chance),
     O(drop_mean_min), O(session_limit_min), O(idle_timeout_min), O(service), O(dc.server), O(dc.port), O(dc.prefixes),
     O(dc_iwango), O(sat_match), O(dc_now), O(dc_lan), O(dc_upnp), O(status_listen), O(status_port), O(log_level),
     O(svc_netstalgia), O(svc_menu), O(webtv_server), O(webtv_addr), O(profiles[0].mods), O(profiles[0].rings),
     O(profiles[1].mods), O(lns), O(n_services), O(do_raw_port), O(do_rfc2217_port), O(update_check), O(radius_on),
-    O(radius_addr), O(radius_port), O(radius_timeout), O(radius_tries), O(radius_require_ma), O(diag_full), O(diag_auto),
+    O(radius_addr), O(radius_port), O(radius_timeout), O(radius_tries), O(radius_require_ma), O(radius_acct), O(radius_acct_port), O(radius_acct_every), O(diag_full), O(diag_auto),
     O(port2.ppp_peer), O(port2.modulations), O(port2.max_down), O(port2.max_up), O(port2.tx_level), O(port2.v42),
     O(port2.v42bis), O(port2.v92), O(port2.x2), O(port2.k56), O(port2.rings), O(port2.law), O(port2.bell103),
     O(port2.bell212a), O(port2.v23), O(port2.mnp), O(port2.hst), O(port2.v8), O(port2.opts), O(port2.line_tones),
     O(port2.busy_chance), O(port2.drop_mean_min), O(port2.session_limit_min), O(port2.idle_timeout_min),
     O(port2.service), O(port2.dc.server), O(port2.dc.port), O(port2.dc.prefixes), O(port2.dc_iwango),
-    O(port2.sat_match), O(port2.dc_now), O(port2.dc_lan), O(port2.dc_upnp),
+    O(port2.sat_match), O(serial_port), O(port2.serial_port), O(serial_allow[0]), O(port2.serial_allow[0]), O(serial_numbers[0]), O(port2.serial_numbers[0]),O(port2.dc_now), O(port2.dc_lan), O(port2.dc_upnp),
     O(line_number), O(port2.line_number), O(admin_password), O(realm), O(dc.host), O(diag_url), O(diag_header),
     O(diag_token), O(radius_secret), O(tunnel_secret), O(users[0].name), O(services[0].number),
 };
@@ -307,11 +309,12 @@ static const char *const fields[] = {
     "number", "tones", "rings", "busy_chance", "drop_mean", "session_limit", "idle_timeout", "auth",
     "mods", "mod_v90", "mod_v34", "mod_v32bis", "mod_v22bis", "mod_v22", "mod_v21", "max_downstream", "max_upstream",
     "admin_password", "admin_clear", "lan", "address", "netmask", "gateway", "dns1", "dns2", "port", "service",
-    "mod_v92", "compression", "dreamcast_server", "dreamcast_host", "dreamcast_port", "dreamcast_prefixes",
+    "mod_v92", "ppp_form", "login_pap", "mppe", "mppe_56", "deflate", "vj", "mru", "multilink", "dreamcast_server", "dreamcast_host", "dreamcast_port", "dreamcast_prefixes",
     "dreamcast_now", "dreamcast_lan", "dreamcast_upnp", "dreamcast_iwango", "saturn_matchmaking", "update_check",
     "mod_x2", "mod_k56", "netstalgia", "add", "menu", "dns_relay", "ipv6", "webtv_server", "webtv_addr",
-    "fxo_raw_port", "fxo_rfc2217_port", "radius", "radius_server", "radius_port", "radius_secret", "radius_timeout",
-    "radius_tries", "radius_require_message_authenticator", "v42", "v42bis", "mod_bell103", "mod_bell212a",
+    "fxo_raw_port", "fxo_rfc2217_port", "serial_port", "serial_allow", "serial_numbers", "radius", "radius_server", "radius_port", "radius_secret", "radius_timeout",
+    "radius_tries", "radius_require_message_authenticator", "radius_accounting", "radius_accounting_port",
+    "radius_accounting_interval", "v42", "v42bis", "mod_bell103", "mod_bell212a",
     "mod_v23", "mnp", "mod_hst", "v8", "tx_level", "diag_upload_url", "diag_token_header", "diag_upload_token",
     "diag_token_clear", "diag_auto", "diag_full", "diag_form", "startup_recording2", "daily", "daily_form",
     "lns", "tunnel_secret", "tunnel_clear", "realm", "mod_vfc", "mod_terbo",

@@ -150,7 +150,7 @@
 		 * flash has been read, so the narrowing to one set is done by
 		 * the one program that writes here (fw/tools/v90nv, on the
 		 * "all" device, with its own list). Both boot loaders,
-		 * "factory", "nvram", both "prog" and everything else of
+		 * "factory", "nvram" and everything else of
 		 * "core" stay out of reach of any program.
 		 */
 		flash@5500000 {

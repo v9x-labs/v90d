@@ -26,6 +26,9 @@ void clat_want(int on, const char *lan_if);
 /* coming up, the IPv4 route, packets for the callers */
 void clat_poll(uint32_t now_ms);
 void clat_wait(wake_t *w);
+/* the MTU of its device: the smallest of what the ports' callers take
+ * (srv_call_mtu); called when one of them has changed */
+void clat_mtu(void);
 /* a caller's IPv4 packet on port p: 1 if the translator took it (sent on,
  * answered, or dropped), 0 if it goes out as IPv4 */
 int  clat_from_caller(int p, const uint8_t *pkt, size_t len);

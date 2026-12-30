@@ -6,7 +6,7 @@
 #include "daemon.h"
 #include "faxpost.h"
 #include "faxsvc.h"
-#include "sbuf.h"
+#include "zone.h"
 
 typedef char pages_agree[CFG_FAX_PAGES_MAX == FAX_CALL_PAGES ? 1 : -1];
 #define READ_S 60                       /* a fax asked for so lately is being downloaded */
@@ -301,7 +301,7 @@ static void row(sbuf_t *b, const fax_t *f)
     char sent[200];
     int cut = fax_no_end(&m->store, f);
     sb_puts(b, "<tr><td>");
-    if (f->time) sb_time(b, f->time, ' ', ""); else sb_puts(b, "Time not known");
+    if (f->time) sb_local(b, f->time, ' ', 0); else sb_puts(b, "Time not known");
     sb_puts(b, "<small>Line "); sb_u64(b, f->port); sb_puts(b, "</small></td><td>");
     if (f->from[0]) sb_html(b, f->from, sizeof f->from, 0); else sb_putc(b, '-');
     sb_puts(b, "</td><td>"); sb_u64(b, f->n_pages);
@@ -354,7 +354,9 @@ size_t faxsvc_list(char *buf, size_t cap)
         sb_puts(&b, "<p>No faxes.</p></section>\n");
         return b.len;
     }
-    sb_puts(&b, "<table class=list><thead><tr><th>Received (UTC)</th><th>From</th><th>Pages</th><th>Result</th><th></th></tr></thead><tbody>\n");
+    sb_puts(&b, "<table class=list><thead><tr><th>Received (");
+    sb_puts(&b, zone_word());
+    sb_puts(&b, ")</th><th>From</th><th>Pages</th><th>Result</th><th></th></tr></thead><tbody>\n");
     for (i = 0; (f = fax_nth(&m->store, i)) != NULL; i++) {
         size_t before = b.len;
         if (!left) row(&b, f);

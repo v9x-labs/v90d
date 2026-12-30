@@ -21,7 +21,7 @@
  * The certificate's dates need the time of day: before CAPUP_CLOCK_FLOOR,
  * the firmware's build time (build/build_epoch.h), the clock is taken as
  * not set yet (the box has no battery clock; NTP sets it after start,
- * fw/ntpsync.sh) and nothing is tried. -D, for a box whose clock NTP has
+ * srv/ntpsvc.h) and nothing is tried. -D, for a box whose clock NTP has
  * not set (diagsvc gives it DIAGSVC_CLOCK_WAIT_MS first): the clock is not
  * looked at, and the build time stands for it: a certificate of the chain
  * that expired before it is refused, one issued after it is not (the time

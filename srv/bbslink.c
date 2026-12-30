@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -14,6 +15,7 @@
 #include <sys/wait.h>
 #include "daemon.h"
 #include "bbslink.h"
+#include "dialmark.h"
 #include "bbs.h"
 #include "telnet.h"
 #include "bbsdial.h"
@@ -117,7 +119,9 @@ static int svc_check_line(lister_t *L, const char *line, size_t n)
     svc_tab[nx][svc_n[nx]++] = e;
     return LK_OK;
 }
-static void svc_taken(lister_t *L) { (void)L; svc_cur = !svc_cur; }
+static unsigned svc_gen;
+static void svc_taken(lister_t *L) { (void)L; svc_cur = !svc_cur; svc_gen++; }
+unsigned bbslink_svc_gen(void) { return svc_gen; }
 
 /* the terminal menu's directory reads the lists themselves (srv/termsvc.c):
  * it is told when one is taken */
@@ -269,6 +273,7 @@ int bbslink_svc_known(const char *dialed)
         if ((m = cfg_svc_number_begins(svc_tab[svc_cur][i].number, dialed)) > best) best = m;
     return best;
 }
+const char *bbslink_svc_number(int i) { return i >= 0 && i < svc_n[svc_cur] ? svc_tab[svc_cur][i].number : NULL; }
 void bbslink_svc_want(int on) { svc_list.wanted = on != 0; }
 
 /* ---- one caller ---- */
@@ -592,7 +597,7 @@ static size_t esc(char *out, size_t cap, const char *s)
 struct rows { char *buf; size_t cap, n; int shown, left, skip, max; const char *q; };
 static int row_line(void *ctx, int kind, const bbs_entry *e)
 {
-    struct rows *r = ctx; char num[BBS_LOGIN_MAX + 1]; size_t need = 80 + 6 * BBS_NAME_MAX + 2 * BBS_LOGIN_MAX;
+    struct rows *r = ctx; char num[BBS_LOGIN_MAX + 1]; size_t need = 110 + 6 * BBS_NAME_MAX + 2 * BBS_LOGIN_MAX;
     if (kind != BBS_LINE_BBS || !bbs_match(e, r->q)) return 0;
     if (r->skip > 0) { r->skip--; return 0; }
     if (r->shown >= r->max || r->cap - r->n < need) { r->left++; return 0; }
@@ -600,8 +605,8 @@ static int row_line(void *ctx, int kind, const bbs_entry *e)
 #define PUT(lit) do { memcpy(r->buf + r->n, lit, sizeof(lit) - 1); r->n += sizeof(lit) - 1; } while (0)
     PUT("<tr><td>"); r->n += esc(r->buf + r->n, 6 * BBS_NAME_MAX, e->name);
     PUT("</td><td><code>"); r->n += esc(r->buf + r->n, BBS_LOGIN_MAX, e->login);
-    PUT("</code></td><td>"); r->n += esc(r->buf + r->n, BBS_LOGIN_MAX, num);
-    PUT("</td></tr>\n");
+    PUT("</code></td><td><a href=/services#board>"); r->n += esc(r->buf + r->n, BBS_LOGIN_MAX, num);
+    PUT("</a></td></tr>\n");
 #undef PUT
     r->shown++;
     return 0;
@@ -622,19 +627,25 @@ size_t bbslink_rows(void *ctx, const char *q, int skip, int max, char *buf, size
 }
 
 /* ---- the Services page: Netstalgia's numbers as rows ---- */
-size_t bbslink_svc_rows(char *buf, size_t cap, int *shown, int *left)
+#define MARK_ROOM 180          /* octets of a row's mark */
+size_t bbslink_svc_rows(const cfg_t *c, char *buf, size_t cap, int *shown, int *left)
 {
+    const int marks = settings_marks_on() && c->svc_netstalgia;
+    settings_mark_t m[SETTINGS_MARKS];
     struct rows r = { buf, cap, 0, 0, 0, 0, 0, "" };
     int i;
     *shown = 0; *left = 0;
     for (i = 0; i < svc_n[svc_cur]; i++) {
         const cfg_service_t *e = &svc_tab[svc_cur][i];
         char port[8];
-        if (r.cap - r.n < 80 + 6 * (CFG_SVC_NAME_MAX + CFG_SVC_HOST_MAX + CFG_SVC_NUMBER_MAX)) { (*left)++; continue; }
+        if (r.cap - r.n < 140 + MARK_ROOM + 6 * (CFG_SVC_NAME_MAX + CFG_SVC_HOST_MAX + CFG_SVC_NUMBER_MAX)) { (*left)++; continue; }
 #define PUT(lit) do { memcpy(r.buf + r.n, lit, sizeof(lit) - 1); r.n += sizeof(lit) - 1; } while (0)
-        PUT("<tr><td>"); r.n += esc(r.buf + r.n, 6 * CFG_SVC_NUMBER_MAX, e->number);
-        PUT("</td><td>"); r.n += esc(r.buf + r.n, 6 * CFG_SVC_NAME_MAX, e->name);
-        PUT("</td><td>"); r.n += esc(r.buf + r.n, 6, e->mode == CFG_SVC_TELNET ? "telnet" : "raw");
+        r.n += (size_t)snprintf(r.buf + r.n, r.cap - r.n, "<tr id=s%d>", i + 1);
+        PUT("<td><a href=#dialing>"); r.n += esc(r.buf + r.n, 6 * CFG_SVC_NUMBER_MAX, e->number);
+        PUT("</a>");
+        if (marks && dialmark_row(c, SETTINGS_ROW_LIST, i, m)) r.n += settings_mark_html(r.buf + r.n, MARK_ROOM, &m[0]);
+        PUT("</td><td><a href=#dialing>"); r.n += esc(r.buf + r.n, 6 * CFG_SVC_NAME_MAX, e->name);
+        PUT("</a></td><td>"); r.n += esc(r.buf + r.n, 6, e->mode == CFG_SVC_TELNET ? "telnet" : "raw");
         PUT("</td><td>"); r.n += esc(r.buf + r.n, 6 * CFG_SVC_HOST_MAX, e->host);
         snprintf(port, sizeof port, ":%u", (unsigned)e->port);
         r.n += esc(r.buf + r.n, sizeof port, port);
@@ -643,6 +654,31 @@ size_t bbslink_svc_rows(char *buf, size_t cap, int *shown, int *left)
         (*shown)++;
     }
     return r.n;
+}
+
+/* the numbers the server answers by itself, on that page */
+int bbslink_numbers(const cfg_t *c, int i, settings_number_t *n)
+{
+    static const settings_number_t fixed[] = {
+        { "bbs", BBS_NUMBER, "BBS directory", "/bbs", 0, NULL },
+        { "board", BBS_AREA " XXX XXXX", "BBS boards", "/bbs", 0, NULL },
+        { "protoweb", SRV_PROTOWEB, "Protoweb", "/line", 0, NULL },
+        { "time", SRV_ACTS, "Time service", "/network", 0, NULL },
+        { "webtv", SRV_WEBTV, "WebTV", "/webtv", 0, NULL },
+        { "webtv2", SRV_WEBTV_TF, "WebTV, toll-free", "/webtv", 0, NULL },
+        { "webtv3", SRV_WEBTV_56, "WebTV, 56K", "/webtv", 0, NULL },
+    };
+    int p;
+    if (i < 0 || (size_t)i >= sizeof fixed / sizeof fixed[0]) return 0;
+    *n = fixed[i];
+    for (p = 0; p < n_ports; p++) {
+        const int s = p ? c->port2.service : c->service, webtv = s == CFG_SERVICE_WEBTV;
+        if (i >= 4 ? webtv : i == 2 ? s == CFG_SERVICE_INTERNET || s == CFG_SERVICE_ARCHIVE : !webtv) n->lines |= 1 << p;
+    }
+    if (i == 2 && !S[0].protoweb_ok) n->off = "off: no archive gateway";
+    else if (i == 3 && time(NULL) <= 1600000000) n->off = "off: the clock is not set";
+    else if (!n->lines) n->off = i >= 4 ? "off: no line is for WebTV" : i == 2 ? "off: no Internet or Archive line" : "off: every line is for WebTV";
+    return 1;
 }
 
 /* a list's fetch still running */

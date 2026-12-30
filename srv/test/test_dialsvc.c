@@ -10,6 +10,8 @@
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #include "test.h"
 #include "waketest.h"
 #include "daemon.h"
@@ -19,6 +21,33 @@
 const char *lan_if = "lo";
 const char *spec_dir = "/nonexistent";
 void logf_(int level, const char *fmt, ...) { (void)level; (void)fmt; }
+
+/* one of the TCP ports: "AT" typed there is answered; raw: nothing but
+ * the answer comes, else telnet's opening words before it */
+static void tcp_at(int m, uint16_t port, int raw)
+{
+    struct sockaddr_in sa;
+    uint8_t b[256], blk[161] = {0};
+    size_t n = 0;
+    ssize_t r;
+    int i, fd = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_port = htons(port); sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0);
+    CHECK_EQ_I(send(fd, "AT\r", 3, 0), 3);
+    for (i = 0; i < 20; i++) {
+        CHECK(write(m, blk, sizeof blk) == (ssize_t)sizeof blk);
+        dialsvc_block();
+        dialsvc_poll(1000 + (uint32_t)i * 10);
+        usleep(1000);
+        while ((r = recv(fd, b + n, sizeof b - 1 - n, MSG_DONTWAIT)) > 0) n += (size_t)r;
+    }
+    b[n] = 0;
+    CHECK(n > 6 && memcmp(b + n - 6, "\r\nOK\r\n", 6) == 0);
+    CHECK_EQ_I(b[0] == 255, !raw);
+    close(fd);
+    dialsvc_poll(2000);
+}
 
 int main(void)
 {
@@ -77,6 +106,17 @@ int main(void)
     CHECK(dialsvc_fd() >= 0);
     CHECK_EQ_I(dialsvc_in_use(), 0);
     CHECK(dialsvc_status() == st);
+
+    /* both TCP ports, one after the other */
+    {
+        static cfg_t conf;
+        uint16_t p = (uint16_t)(20000 + getpid() % 20000);
+        conf.do_rfc2217_port = p; conf.do_raw_port = p + 1;
+        dialsvc_apply(&conf);
+        tcp_at(m, p, 0);
+        tcp_at(m, (uint16_t)(p + 1), 1);
+        while (read(m, tx, sizeof tx) > 0) ;
+    }
 
     /* going down: on hook, the line closed */
     dialsvc_stop();

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include "job.h"
 
@@ -67,6 +68,7 @@ static void child(const spawn_t *s)
         (void)sigaction(i, &sa, NULL);
     }
     if (s->flags & JOB_SETSID) (void)setsid();
+    if (s->flags & JOB_WITH_US) (void)prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
     for (i = 0; i < s->nfd; i++) {
         if (s->fds[i] < 0) continue;
         if (s->fds[i] == i) { if (fcntl(i, F_SETFD, 0) < 0) _exit(126); }    /* dup2 would leave close-on-exec */

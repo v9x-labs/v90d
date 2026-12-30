@@ -138,14 +138,14 @@
                                      one more replaces the one whose last wrong login is the oldest */
 #define HTTPD_REQ_MAX      2048   /* largest request head accepted */
 #define HTTPD_POST_MAX     SETTINGS_BODY_MAX  /* largest body of a posted
-                                     settings form (8192) */
+                                     settings form (9216) */
 #define HTTPD_HDR_RESERVE  512    /* room for our response head */
-#define HTTPD_BODY_MAX     36864  /* largest response body (>= STATUS_HTML_MAX,
+#define HTTPD_BODY_MAX     39936  /* largest response body (>= STATUS_HTML_MAX,
                                      STATUS_JSON_MAX, CFG_TEXT_REDACTED_MAX,
                                      SETTINGS_HTML_MAX) */
 #define HTTPD_TX_MAX       (HTTPD_HDR_RESERVE + HTTPD_BODY_MAX)
 #ifndef HTTPD_FW_UPLOAD_MAX   /* a box whose firmware files are larger sets its own (the OBi200 build: 16 MiB) */
-#define HTTPD_FW_UPLOAD_MAX (4u * 1024u * 1024u + 4096u)  /* largest body of POST
+#define HTTPD_FW_UPLOAD_MAX (7u * 1024u * 1024u + 4096u)  /* largest body of POST
                                      /firmware/upload: it is never read here */
 #endif
 #define HTTPD_FW_STOCK_MAX  64    /* largest body of POST /firmware/stock */
@@ -255,6 +255,13 @@ typedef struct {
     void   *ctx;
 } httpd_fax_t;
 
+/* The pages about a line's PPP (httpd_on_ppp; the daemon's is
+ * srv/ppppage.h): writes the page into buf and returns its length, -1 if it
+ * did not fit, or STATUS_NO_CALL when there is no such line or log. port 1
+ * or 2; call and group, a group of protocols, for the log only. */
+enum { HTTPD_PPP_STATUS, HTTPD_PPP_LOG, HTTPD_PPP_TEXT };
+typedef int (*httpd_ppp_t)(void *ctx, int what, int port, uint32_t call, int group, char *buf, size_t cap);
+
 /* The owner's side of the Dreamcast Now profile (httpd_on_dcnow; the
  * daemon's is srv/dcnowsvc.h): start a read (user NULL) or a save of user
  * and hash ("" keeps the site's) for box, 0 or -1 while another runs; poll
@@ -281,6 +288,8 @@ typedef struct httpd {
     int           (*save)(void *ctx, const cfg_t *newcfg);
     int           (*vpn)(void *ctx, const char *profile, size_t len); void *vpn_ctx;
     int           (*diag)(void *ctx, char *buf, size_t cap); void *diag_ctx;    /* GET /log */
+    httpd_ppp_t     ppp; void *ppp_ctx;         /* httpd_on_ppp */
+    int           (*ntp)(void *ctx, char *buf, size_t cap);     /* GET /ntp.txt */
     status_bbs_rows bbs; void *bbs_ctx;
     const char *bbs_query; size_t bbs_qlen;     /* of the request being answered */
     const char *query; size_t query_len;        /* the same, for the log of a call */
@@ -401,6 +410,15 @@ void httpd_on_fax(httpd_t *h, const httpd_fax_t *f);
  * login as the other pages. diag() writes at most cap-1 octets and a NUL into
  * buf and returns the length; without this callback /log says so. */
 void httpd_on_diag(httpd_t *h, int (*diag)(void *ctx, char *buf, size_t cap), void *ctx);
+/* GET /ppp/status and /ppp/status2, the PPP of line 1 and 2;
+ * /ppp/log?port=P&call=N with or without &group=G, the PPP log of a call, and
+ * /ppp/log.txt?port=P&call=N, the same as a file. They name users and
+ * numbers, so they have /log's guards. Without fn they are not there. */
+void httpd_on_ppp(httpd_t *h, httpd_ppp_t fn, void *ctx);
+/* GET /ntp.txt: the network time's details as plain text, for the window on
+ * the Status page; text() as diag() above, its ctx NULL. With /log's
+ * guards. Without it the page is not there. */
+void httpd_on_ntp(httpd_t *h, int (*text)(void *ctx, char *buf, size_t cap));
 
 /* Register the Firmware page's helpers (copied; NULL takes them away).
  * Without `text` the page shows the version only; without `take` it offers

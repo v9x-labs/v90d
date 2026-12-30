@@ -224,12 +224,16 @@ static int has_nocase(const char *s, size_t n, const char *word)
     return 0;
 }
 
-const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const uint8_t **img, size_t *len)
+/* one file of a container, "MODELkind.bin", deciphered in place: *fp its
+ * 512-octet header with the payload of *usedp octets behind it. *fp 0 and no
+ * reason: the container has no such file. */
+static const char *open_part(uint8_t *p, size_t n, const char *kind, unsigned id, uint32_t room, uint8_t **fp, size_t *usedp)
 {
     /* either model's file: the system is the same */
     static const char *const models[] = NV_FILE_NAMES;
     char want[16]; const char *model = 0;
-    uint8_t key[16], *f = 0; size_t at = DIR_LEN, fsize = 0, used; int i; unsigned m; const char *why;
+    uint8_t key[16], *f = 0; size_t at = DIR_LEN, fsize = 0, used; int i; unsigned m;
+    *fp = 0;
     if (n < DIR_LEN || nv_le32(p) != NV_GS_MAGIC) return "this is not a firmware file";
     /* generation 1, or 0 (the HT813's files, the same flash layout) */
     if (le16(p + 0x206) > 1) return "the firmware file is for another flash layout";
@@ -237,7 +241,7 @@ const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const u
     for (m = 0; m < sizeof models / sizeof *models && !model; m++)
         if (has_nocase((const char *)p + 4, 64, models[m])) model = models[m];
     if (!model) return "the firmware file is for another model";
-    snprintf(want, sizeof want, "%sbase.bin", model);
+    snprintf(want, sizeof want, "%s%s.bin", model, kind);
     for (i = 0; i < SLOTS; i++) {
         const char *name = (const char *)p + 4 + 64 * i; uint32_t size = nv_le32(p + 0x1C4 + 4 * i);
         if (!memchr(name, 0, 64)) return "this is not a firmware file";
@@ -246,14 +250,14 @@ const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const u
         if (size && !strcmp(name, want)) { f = p + at; fsize = size; }
         at += size;
     }
-    if (!f) return "the firmware file holds no v90d system";
-    if (fsize < LD_GS_HDR + NV_UI_HDR || (fsize - LD_GS_HDR) % 16) return "the firmware file is damaged";
+    if (!f) return 0;
+    if (fsize < LD_GS_HDR + 32 || (fsize - LD_GS_HDR) % 16) return "the firmware file is damaged";
     nv_stock_header_key(key);
     nv_aes128_decrypt_units(key, f, 32);
     if (nv_le32(f) != NV_GS_MAGIC) return "the firmware file is damaged, or enciphered for another unit";
     used = nv_le32(f + 12);
-    if (used != fsize - LD_GS_HDR || used > LD_BASE_SIZE - LD_GS_HDR) return "the firmware file is damaged";
-    if (le16(f + 0x10) != 0x0D) return "the firmware file is damaged";
+    if (used != fsize - LD_GS_HDR || used > room - LD_GS_HDR) return "the firmware file is damaged";
+    if (le16(f + 0x10) != id) return "the firmware file is damaged";
     if (f[0x34] && strcmp((const char *)f + 0x34, "dvf9918") && strcmp((const char *)f + 0x34, "any"))
         return "the firmware file is for another processor";
     if (!memchr(f + 0x34, 0, 16)) return "the firmware file is damaged";
@@ -261,10 +265,27 @@ const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const u
     for (i = 0; i < 16; i += 2) { key[i] = f[16 + i + 1]; key[i + 1] = f[16 + i]; }
     nv_aes128_decrypt_units(key, f + LD_GS_HDR, used);
     if ((uint16_t)(nv_gs_sum(f + LD_GS_HDR, used) + le16(f + 0x12)) != 0) return "the firmware file is damaged (its checksum is wrong)";
+    *fp = f; *usedp = used;
+    return 0;
+}
+
+const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const uint8_t **img, size_t *len)
+{
+    uint8_t *f; size_t used; const char *why;
+    if ((why = open_part(p, n, "base", 0x0D, LD_BASE_SIZE, &f, &used)) != 0) return why;
+    if (!f) return "the firmware file holds no v90d system";
     if (nv_be32(f + LD_GS_HDR) != NV_UI_MAGIC) return "the firmware file is not a v90d release (a stock firmware goes on the stock firmware's own page)";
     if ((why = nv_uimage_check(f + LD_GS_HDR, used, len)) != 0) return why;
     *hdr = f; *img = f + LD_GS_HDR;
     return 0;
+}
+
+const char *nv_container_pack(uint8_t *p, size_t n, nv_pack *pk)
+{
+    uint8_t *f; size_t used; const char *why;
+    memset(pk, 0, sizeof *pk);
+    if ((why = open_part(p, n, "prog", 0x0E, NV_PROG_SIZE, &f, &used)) != 0) return why;
+    return f ? nv_pack_check(f + LD_GS_HDR, used, pk) : 0;
 }
 
 /* ---- U-Boot's environment: CRC-32 (little endian), NAME=VALUE strings ---- */

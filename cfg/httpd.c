@@ -38,7 +38,7 @@
 
 enum { HC_FREE = 0, HC_RECV, HC_BODY, HC_SEND, HC_LINGER, HC_WAIT /* held for the owner: dcnow_wait */, HC_TURN };
 enum { TURN_HEAD = 0, TURN_BODY, TURN_LATE /* 408 */, TURN_LONG /* 431 */ };     /* what is to be answered */
-enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_SPEC, V_LIVE, V_LIVE_LOG };
+enum { V_ERROR = 0, V_HTML, V_JSON, V_CONFIG, V_HTML2, V_JSON2 /* port 2 */, V_CALLS, V_BBS, V_LOG, V_CALL_LOG, V_CALL_JSON, V_SYSLOG, V_CALL_SPEC, V_LIVE, V_LIVE_LOG, V_PPP, V_PPP2, V_PPP_LOG, V_PPP_TEXT, V_NTP };
 enum { M_GET, M_HEAD, M_POST, M_OTHER };
 
 #define CRED_MAX (6 + CFG_SECRET_MAX)   /* "admin:" and the longest password */
@@ -432,6 +432,20 @@ static void respond(httpd_t *h, httpd_conn_t *c, int code, int view, int head_on
         break;
     case V_SYSLOG:
         finish(h, c, code, CT_HTML, NULL, render_syslog(h, body, HTTPD_BODY_MAX), head_only, now);
+        break;
+    case V_PPP: case V_PPP2: case V_PPP_LOG: case V_PPP_TEXT: {
+        static const char *const name[] = { "port", "call", "group" };
+        uint32_t v[3] = { view == V_PPP2 ? 2 : 1, 0, 0 };
+        int log = view == V_PPP_LOG || view == V_PPP_TEXT, n = STATUS_NO_CALL;
+        if (!log || num_query(h->query, h->query_len, name, 2, v) || num_query(h->query, h->query_len, name, 3, v))
+            n = h->ppp(h->ppp_ctx, !log ? HTTPD_PPP_STATUS : view == V_PPP_LOG ? HTTPD_PPP_LOG : HTTPD_PPP_TEXT,
+                       (int)v[0], v[1], (int)v[2], body, HTTPD_BODY_MAX);
+        if (n == STATUS_NO_CALL) respond_text(h, c, 404, NULL, log ? "No PPP log for that call." : "No such line.", head_only, now);
+        else finish(h, c, code, view == V_PPP_TEXT ? CT_TEXT : CT_HTML, NULL, n, head_only, now);
+        break;
+    }
+    case V_NTP:
+        finish(h, c, code, CT_TEXT, NULL, (size_t)h->ntp(NULL, body, HTTPD_BODY_MAX), head_only, now);
         break;
     case V_LOG:
         if (h->diag)
@@ -1607,6 +1621,13 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
     else if (plen == 7 && memcmp(uri, "/config", 7) == 0) view = V_CONFIG;
     else if (plen == 4 && memcmp(uri, "/log", 4) == 0) view = V_LOG;
     else if (plen == 7 && memcmp(uri, "/syslog", 7) == 0) view = V_SYSLOG;
+    else if (h->ppp && plen == 11 && memcmp(uri, "/ppp/status", 11) == 0) view = V_PPP;
+    else if (h->ppp && plen == 12 && memcmp(uri, "/ppp/status2", 12) == 0) view = V_PPP2;
+    else if (h->ppp && ((plen == 8 && memcmp(uri, "/ppp/log", 8) == 0) || (plen == 12 && memcmp(uri, "/ppp/log.txt", 12) == 0))) {
+        view = plen == 8 ? V_PPP_LOG : V_PPP_TEXT;
+        h->query = q ? q + 1 : NULL; h->query_len = q ? ulen - plen - 1 : 0;
+    }
+    else if (h->ntp && plen == 8 && memcmp(uri, "/ntp.txt", 8) == 0) view = V_NTP;
     else if (plen == 6 && memcmp(uri, "/theme", 6) == 0) {
         /* the light and dark switch in the pages' header: no login needed, it
          * keeps nothing but the viewer's own look */
@@ -1633,12 +1654,12 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
         return;
     }
     else { respond(h, c, 404, V_ERROR, head_only, now); return; }
-    /* /config and /log carry the box's own detail (settings, logs, dmesg).
+    /* /config, /log and the PPP pages carry the box's own detail (settings, logs, dmesg, users).
      * With no admin password set they are served only to a request that named
      * the box by its address, not by a host name: a name can be pointed at the
      * box by a hostile page (DNS rebinding) to read them from a browser on the
      * LAN. */
-    if ((view == V_CONFIG || view == V_LOG || view == V_SYSLOG) && !h->cfg->admin_password[0] && !host_is_address(c->rx, n)) {
+    if ((view == V_CONFIG || view == V_LOG || view == V_SYSLOG || view >= V_PPP || view == V_NTP) && !h->cfg->admin_password[0] && !host_is_address(c->rx, n)) {
         respond_text(h, c, 403, NULL, BY_ADDRESS, head_only, now);
         return;
     }
@@ -1839,6 +1860,9 @@ void httpd_on_save(httpd_t *h, int (*save)(void *ctx, const cfg_t *newcfg), void
     h->save_ctx = ctx;
 }
 
+void httpd_on_ppp(httpd_t *h, httpd_ppp_t fn, void *ctx) { h->ppp = fn; h->ppp_ctx = ctx; }
+
+void httpd_on_ntp(httpd_t *h, int (*text)(void *ctx, char *buf, size_t cap)) { h->ntp = text; }
 void httpd_on_diag(httpd_t *h, int (*diag)(void *ctx, char *buf, size_t cap), void *ctx)
 {
     h->diag = diag;

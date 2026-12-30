@@ -1,1 +1,1 @@
-auth=chap&user0=alice&pass0=&user1=bob+smith&pass1=
+auth=login&ppp_form=1&login_mschapv2=1&login_chap=1&mppe=request&mppe_128=1&vj=1&user0=alice&pass0=&user1=bob+smith&pass1=

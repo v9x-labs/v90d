@@ -7,6 +7,7 @@
  *               and firmware file (HARDWARE.md), U-Boot's environment.
  *   nvboot.c    where our things are in flash on this box, and the four
  *               actions on them: confirm, to-stock, upgrade, settings.
+ *   nvprog.c    the extra programs, packed, in our set's "prog".
  *   nvhttp.c    the same two destructive actions as the answer to a web
  *               request the daemon hands over.
  *
@@ -16,6 +17,7 @@
 #define V90D_NV_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "boot.h"
 
 #define NV_FLASH_SIZE 0x1000000ul
@@ -25,6 +27,11 @@
 #define NV_PROG_A     0x8E0000ul
 #define NV_PROG_B     0xC1F000ul
 #define NV_PROG_SIZE  0x33F000ul
+/* a pack of programs in "prog" (mkprog.py): the stub the partition's header
+ * covers, then sectors of NV_PK_DATA octets and two that balance them */
+#define NV_PK_STUB    (NV_SECTOR - LD_GS_HDR)
+#define NV_PK_DATA    (NV_SECTOR - 2)
+#define NV_PK_HDR     32u
 #define NV_ENV        0xFBE000ul        /* U-Boot's saved environment */
 #define NV_ENV_SIZE   8192u
 #define NV_OLD_CONF   0x060000ul        /* settings of a box started the old way */
@@ -36,7 +43,7 @@
 #define NV_UI_MAGIC   0x27051956ul
 #define NV_UI_HDR     64u
 #define NV_IMAGE_MAX  (LD_BASE_SIZE - LD_GS_HDR - NV_UI_HDR)
-#define NV_FILE_MAX   0x400000ul        /* the largest file `upgrade` reads */
+#define NV_FILE_MAX   0x700000ul        /* the largest file `upgrade` reads: a full base and a full prog (v0.20.0 and before: 0x400000) */
 /* the HT80x models, each with its own image. An image names itself
  * "v90d MODEL VERSION" (mkuimage.py); nv_uimage_check takes any of these
  * models, and `upgrade` writes only the one that matches this box (nvboot). */
@@ -91,6 +98,9 @@ int  nv_image_model(const uint8_t *img, char *out, size_t cap);
  * partition header and *img, *len the system image in it (checked with
  * nv_uimage_check). Else the reason. */
 const char *nv_container_open(uint8_t *p, size_t n, const uint8_t **hdr, const uint8_t **img, size_t *len);
+/* the extra programs of such a file: 0 with pk->n 0 when it has none */
+typedef struct { const uint8_t *p; uint32_t n, id; } nv_pack;    /* the pack's sectors, their octets, the archive's CRC-32 */
+const char *nv_container_pack(uint8_t *p, size_t n, nv_pack *pk);
 void nv_aes128_decrypt_units(const uint8_t key[16], uint8_t *p, size_t n);  /* the format's CBC, 32-octet units */
 void nv_stock_header_key(uint8_t key[16]);
 
@@ -116,6 +126,7 @@ typedef struct {
     int      loader_tries;      /* starts the loader has counted and nobody confirmed */
     int      set_whole;         /* NV_LOADER: our prog is there and names our core and base */
     uint32_t core, state, conf, target;     /* target: where `upgrade` writes */
+    uint32_t prog;              /* NV_LOADER: our set's "prog", else 0 */
     uint32_t image;             /* where the next start finds its system image, 0 = nowhere */
     char     image_name[33];
     uint32_t image_len;
@@ -132,10 +143,19 @@ int  nv_confirm(nvflash *f, const nv_where *w, char *msg, size_t cap);
 int  nv_to_stock(nvflash *f, const nv_where *w, char *msg, size_t cap);
 /* check p[0..n) (an image or a firmware file; it is changed in place) */
 int  nv_upgrade_check(nvflash *f, const nv_where *w, uint8_t *p, size_t n, const uint8_t **hdr, const uint8_t **img, size_t *len,
-                      char *msg, size_t cap);
+                      nv_pack *pk, char *msg, size_t cap);
 int  nv_upgrade_write(nvflash *f, const nv_where *w, const uint8_t *hdr, const uint8_t *img, size_t len, char *msg, size_t cap);
 int  nv_conf_load(nvflash *f, const nv_where *w, const char *path);
 int  nv_conf_save(nvflash *f, const nv_where *w, const char *path);
+
+/* ---- nvprog.c ---- */
+const char *nv_pack_check(const uint8_t *p, size_t n, nv_pack *pk);
+/* the archive of the pack called id to out (0: only see whether it is
+ * there): 0 done, 1 there is no such pack, <0 flash trouble */
+int  nv_prog_read(nvflash *f, const nv_where *w, uint32_t id, FILE *out);
+int  nv_prog_write(nvflash *f, const nv_where *w, const nv_pack *pk, char *msg, size_t cap);
+/* nv_upgrade_write, then the programs of the same file */
+int  nv_install(nvflash *f, const nv_where *w, const uint8_t *hdr, const uint8_t *img, size_t len, const nv_pack *pk, char *msg, size_t cap);
 
 /* ---- nvhttp.c ---- */
 int  nv_serve(const char *what, const char *flash, int argc, char **argv);

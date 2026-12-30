@@ -24,6 +24,7 @@
 #include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <linux/ptrace.h>
@@ -221,7 +222,7 @@ int main(int argc, char **argv)
     CHECK(sh != MAP_FAILED);
 
     cfg_default(&off);
-    off.status_port = 8080; off.status_listen = CFG_LISTEN_OFF; off.dns_relay = 0; off.ipv6 = 0; off.nat = 0; off.svc_netstalgia = 0;
+    off.status_port = 8080; off.status_listen = CFG_LISTEN_OFF; off.dns_relay = 0; off.ipv6 = 0; off.nat = 0; off.svc_netstalgia = 0; off.ntp = CFG_NTP_OFF;
     off.opts &= ~(CFG_OPT(CFG_OPT_STARTUP_REC) | CFG_OPT(CFG_OPT_WIDE_BAND)); off.port2.opts = off.opts;
 
     /* a block of a line is two reads and a write; the wait for it is one poll */
@@ -232,8 +233,22 @@ int main(int argc, char **argv)
     c = off; c.ipv6 = 1; run(argv[1], argv[2], "IPv6", &c, 2, 0, print, 504, " ra 2 ");
     c = off; strcpy(c.fax_number, "329"); strcpy(c.admin_password, "pw123"); run(argv[1], argv[2], "faxes", &c, 2, 0, print, 502, "");
     c = off; c.opts |= CFG_OPT(CFG_OPT_STARTUP_REC); run(argv[1], argv[2], "the start-up recording", &c, 2, 0, print, 502, "");
-    c = off; c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+    c = off; c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
     c.radius_on = 1; c.radius_addr = 0xC0000201; strcpy(c.radius_secret, "s3"); run(argv[1], argv[2], "RADIUS", &c, 2, 0, print, 502, "");
+    c = off; c.serial_port = 2217; c.port2.serial_port = 2218; run(argv[1], argv[2], "both serial ports, nobody connected", &c, 2, 0, print, 502, "");
+    /* the network time, with a script in ntpd's place that asks once and waits;
+     * the servers are looked up every 30 s */
+    {
+        char ntpd[300], path[4400]; const char *was = getenv("PATH"); FILE *f;
+        snprintf(ntpd, sizeof ntpd - 5, "%s/ntpd", argv[2]);
+        f = fopen(ntpd, "w"); CHECK(f != NULL);
+        if (f) { fputs("#!/bin/sh\n: > \"$0.ran\"\necho 'ntpd: sending query to 192.0.2.7' >&2\nexec sleep 120\n", f); fclose(f); }
+        CHECK_EQ_I(chmod(ntpd, 0700), 0);
+        snprintf(path, sizeof path, "%s:%s", argv[2], was ? was : ""); setenv("PATH", path, 1);
+        c = off; c.ntp = CFG_NTP_SERVERS; run(argv[1], argv[2], "the network time", &c, 2, 0, print, 502, " ntp 1 ");
+        unlink(ntpd);
+        strcat(ntpd, ".ran"); CHECK_EQ_I(unlink(ntpd), 0);  /* it was started */
+    }
     /* the network device of a line in use is read when a packet is there */
     call = 1; run(argv[1], argv[2], "everything off, one line off hook", &off, 2, 0, print, 503, ""); call = 0;
     cfg_default(&c); c.status_port = 8080; run(argv[1], argv[2], "the defaults", &c, 2, 1, print, 504, " ra 2 ");

@@ -7,6 +7,10 @@
 # the daemon with -U (tests); FWUPDATE_TMP names another place for the
 # download (tests).
 #
+# With a second word, the ID of a pack of extra programs (fw/prog.sh), only
+# that pack is taken from the file: the system in flash stays, and the box
+# does not restart. HT80x only.
+#
 # One script for both images, /etc/fwupdate.sh in each (mkinitramfs.sh,
 # obi/Makefile). Which box this is, its flash tool says:
 #   HT80x    v90nv writes the inactive copy; then the init script is asked to
@@ -15,6 +19,7 @@
 #            gives it, writes what differs and restarts the box
 set -e
 ver="$1"
+pack="$2"
 repo="${V90D_REPO:-v9x-labs/v90d}"
 v90nv="${V90NV:-/usr/sbin/v90nv}"
 obinv="${OBINV:-/usr/sbin/obinv}"
@@ -36,8 +41,8 @@ else
         *) model=ht802 ;;
     esac
     url="$rel/v90d-${model}fw.bin"
-    tmp="${FWUPDATE_TMP:-/tmp/v90d-update.bin}"
-    max=4194304         # NV_FILE_MAX (tools/nv.h): the largest file v90nv upgrade reads
+    tmp="${FWUPDATE_TMP:-/tmp/v90d-update.bin}${pack:+.$$}"      # (an update may be under way beside it)
+    max=7340032         # NV_FILE_MAX (tools/nv.h): the largest file v90nv upgrade reads
 fi
 trap 'rm -f "$tmp" "$tmp.ok"' EXIT
 rm -f "$tmp" "$tmp.ok"
@@ -60,8 +65,12 @@ obi200)
     echo "fwupdate: done"
     ;;
 ht80x)
+    if [ -n "$pack" ]; then
+        V90NV_TAKE=1 "$v90nv" prog-write "$pack" "$tmp"
+        exit 0
+    fi
     echo "fwupdate: writing the flash"
-    "$v90nv" upgrade "$tmp"
+    V90NV_TAKE=1 "$v90nv" upgrade "$tmp"        # (it uses the file up)
     rm -f "$tmp"
     # the same note the Restart button leaves; fw/rcS sees it and reboots
     # into the copy just written

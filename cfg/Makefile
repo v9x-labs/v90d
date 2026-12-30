@@ -12,14 +12,14 @@ QEMU    ?= qemu-arm-static
 
 INC     := -I. -I../test -I../ppp -I$(BUILD)
 # the Gravatar hash of the Dreamcast Now profile (dcprof.c) is ppp's MD5
-LIB_SRC := config.c status.c report.c rating.c settings.c firmware.c httpd.c vpn.c sbuf.c pagetop.c dcprof.c wake.c ../ppp/ppp_md5.c
-LIB_HDR := config.h status.h report.h rating.h settings.h firmware.h httpd.h sbuf.h page.h vpn.h cfg_util.h cfg_key.h dcprof.h wake.h ../ppp/ppp_md5.h
+LIB_SRC := config.c status.c report.c rating.c settings.c firmware.c httpd.c vpn.c sbuf.c pagetop.c dcprof.c wake.c zone.c ../ppp/ppp_md5.c
+LIB_HDR := config.h status.h report.h rating.h settings.h firmware.h httpd.h sbuf.h page.h vpn.h cfg_util.h cfg_key.h dcprof.h wake.h zone.h ../ppp/ppp_md5.h
 SUP_HDR := ../test/test.h
 # the pages' style sheet and script, gzipped, for httpd.c (mkpagegz.sh);
 # made with the build machine's compiler, also for the ARM tests
 HOSTCC  ?= cc
 GEN_HDR := $(BUILD)/page_gz.h
-TESTS   := test_config test_status test_rating test_settings test_firmware test_httpd test_vpn test_sbuf test_dcprof
+TESTS   := test_config test_status test_rating test_settings test_firmware test_httpd test_vpn test_sbuf test_dcprof test_zone
 
 .PHONY: all test test-arm clean
 all: test
@@ -88,7 +88,7 @@ FUZZ_SRC_fz_settings := $(LIB_SRC)
 FUZZ_SRC_fz_vpn      := vpn.c
 FUZZ_DEPS            := $(GEN_HDR) $(LIB_HDR)
 FUZZ_MAX_fz_httpd    := 12288
-FUZZ_MAX_fz_config   := 16384
+FUZZ_MAX_fz_config   := 17408
 FUZZ_MAX_fz_settings := 8193
 FUZZ_MAX_fz_vpn      := 12288
 include ../test/fuzz.mk

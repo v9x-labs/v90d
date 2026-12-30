@@ -47,7 +47,7 @@ char page_mark[9];
 static int serve_upgrade(const char *flash, long want, const char *ctype)
 {
     static nvflash f; static nv_where w;
-    const uint8_t *hdr, *img; size_t n, len; uint8_t *p, *file; char msg[200] = "", line[320]; int r;
+    const uint8_t *hdr, *img; nv_pack pk; size_t n, len; uint8_t *p, *file; char msg[300] = "", line[420]; int r;
 
     if (want <= 0) { answer(400, "not written", "No file came with the request.", "", 0); return 1; }
     if ((unsigned long)want > BODY_MAX) { answer(413, "not written", "The file is too large to be a firmware for this box.", "", 0); return 1; }
@@ -61,7 +61,7 @@ static int serve_upgrade(const char *flash, long want, const char *ctype)
     if (n == 0) { answer(400, "not written", "No file was chosen.", "", 0); return 1; }
     if (n > NV_FILE_MAX) { answer(413, "not written", "The file is too large to be a firmware for this box.", "", 0); return 1; }
     if (nf_open(&f, flash) != NV_OK || nv_locate(&f, &w, 0) != NV_OK) { answer(500, "not written", "The flash of the box cannot be read.", "", 0); return 2; }
-    r = nv_upgrade_check(&f, &w, file, n, &hdr, &img, &len, msg, sizeof msg);
+    r = nv_upgrade_check(&f, &w, file, n, &hdr, &img, &len, &pk, msg, sizeof msg);
     if (r) { answer(400, "not written", "This file is not written to the box.", msg, 0); return 1; }
 
     snprintf(line, sizeof line, "The file is good: %s. It is being written to the flash now.", msg);
@@ -73,7 +73,7 @@ static int serve_upgrade(const char *flash, long want, const char *ctype)
     hang_up();
     snprintf(line, sizeof line, "writing %s", msg);
     note_state(line);
-    r = nv_upgrade_write(&f, &w, hdr, img, len, msg, sizeof msg);
+    r = nv_install(&f, &w, hdr, img, len, &pk, msg, sizeof msg);
     if (r) {
         snprintf(line, sizeof line, "FAILED (%d): the new firmware is not in the flash, and the old one may be gone from it too. "
                  "The system that runs now is in memory and still whole: upload the file again before the box is restarted.", r);

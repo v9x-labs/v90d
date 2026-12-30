@@ -30,6 +30,7 @@ typedef struct {
     int      service;           /* above 0: the Service-Type of an accept */
     int      login_service;     /* the same, for a login only (not a Call Check) */
     int      policy, types;     /* above 0: MS-MPPE-Encryption-Policy and -Types of an accept */
+    uint8_t  extra[600]; size_t extra_n;     /* more attributes of an accept, whole */
     int      seen, answered, bad_ma;
     uint8_t  last[RADIUS_MAX]; size_t last_n;   /* the last request read */
 } radsrv_t;
@@ -176,23 +177,74 @@ static size_t radsrv_answer(radsrv_t *f, const uint8_t *req, size_t n, uint8_t *
         radsrv_put(o, &on, 67, endpoint, sizeof endpoint);
         radsrv_put(o, &on, 69, salt, k+1);
     }
+    if (o[0] == 2 && f->extra_n) { memcpy(o + on, f->extra, f->extra_n); on += f->extra_n; }
     radsrv_seal(o, on, mapos, req, f->secret);
     return on;
 }
 
-static int radsrv_open(radsrv_t *f)
+/* Accounting (RFC 2866) on a socket of its own: every record is kept, and
+ * answered while mode is RADSRV_ANSWER. */
+#define RADACCT_KEEP 64
+typedef struct {
+    int      fd; uint16_t port;
+    const char *secret;
+    int      mode;              /* RADSRV_ANSWER or RADSRV_SILENT */
+    int      seen, bad;         /* records read, those with a wrong Request Authenticator */
+    struct { uint8_t p[RADIUS_MAX]; size_t n; } rec[RADACCT_KEEP];
+} radacct_t;
+
+static inline void radacct_poll(radacct_t *f)
+{
+    static const uint8_t zero[16];
+    struct sockaddr_in from;
+    uint8_t q[RADIUS_MAX], md[16], o[20];
+    ppp_md5_t m;
+    for (;;) {
+        socklen_t fl = sizeof from;
+        ssize_t n = recvfrom(f->fd, q, sizeof q, 0, (struct sockaddr *)&from, &fl);
+        if (n <= 0) return;
+        ppp_md5_init(&m);
+        ppp_md5_update(&m, q, 4); ppp_md5_update(&m, zero, 16);
+        if (n > 20) ppp_md5_update(&m, q + 20, (size_t)n - 20);
+        ppp_md5_update(&m, (const uint8_t *)f->secret, strlen(f->secret));
+        ppp_md5_final(&m, md);
+        if (n < 20 || q[0] != 4 || (size_t)(q[2] << 8 | q[3]) != (size_t)n || memcmp(md, q + 4, 16)) { f->bad++; continue; }
+        if (f->seen < RADACCT_KEEP) { memcpy(f->rec[f->seen].p, q, (size_t)n); f->rec[f->seen].n = (size_t)n; }
+        f->seen++;
+        if (f->mode != RADSRV_ANSWER) continue;
+        o[0] = 5; o[1] = q[1];
+        radsrv_seal(o, 20, 0, q, f->secret);
+        (void)!sendto(f->fd, o, 20, 0, (struct sockaddr *)&from, fl);
+    }
+}
+
+/* the 32-bit attribute t of record i, -1 when it is not there */
+static inline long long radacct_num(const radacct_t *f, int i, int t)
+{
+    size_t vl;
+    const uint8_t *v = i >= 0 && i < RADACCT_KEEP ? radsrv_attr(f->rec[i].p, f->rec[i].n, t, 0, &vl) : NULL;
+    return v && vl == 4 ? (long long)((uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3]) : -1;
+}
+
+static int radsrv_socket(uint16_t *port)
 {
     struct sockaddr_in a;
     socklen_t al = sizeof a;
-    f->fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
-    if (f->fd < 0) return -1;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001u);
-    if (bind(f->fd, (struct sockaddr *)&a, sizeof a) < 0 || getsockname(f->fd, (struct sockaddr *)&a, &al) < 0) {
-        close(f->fd); f->fd = -1; return -1;
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || getsockname(fd, (struct sockaddr *)&a, &al) < 0) {
+        close(fd); return -1;
     }
-    f->port = ntohs(a.sin_port);
-    return 0;
+    *port = ntohs(a.sin_port);
+    return fd;
+}
+
+static int radsrv_open(radsrv_t *f)
+{
+    f->fd = radsrv_socket(&f->port);
+    return f->fd < 0 ? -1 : 0;
 }
 
 /* read every request waiting, and answer it as the mode says */

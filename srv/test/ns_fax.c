@@ -144,7 +144,7 @@ int main(int argc, char **argv)
     snprintf(conf, sizeof conf, "%s/ns_fax.conf", argv[2]);
     cfg_default(&c);
     strcpy(c.line_number, "5551234"); strcpy(c.fax_number, "329"); strcpy(c.admin_password, "pw123"); c.rings = 1; c.status_port = 8080;
-    c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+    c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
     i = cfg_save(&c, conf, err, sizeof err); if (i != CFG_OK) printf("  %s\n", err);
     CHECK_EQ_I(i, CFG_OK);
     CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);

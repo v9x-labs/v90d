@@ -25,7 +25,7 @@
 #define QSPI_SIZE     0x1000000ul
 #define QSPI_SECTOR   4096u
 #define QSPI_PAGE     256u
-#define QSPI_MAX_ALLOW 8        /* the kernel's list has seven (dvf99-ht802.dts) */
+#define QSPI_MAX_ALLOW 8        /* the kernel's list has seven (dvf99-ht802.dts) and "prog" (dvf99-qspi.c) */
 
 /* the Macronix MX25L12833F: only in the HT812's own file */
 #if defined(V90D_HT812) || defined(CONFIG_MTD_DVF99_QSPI_MX25)

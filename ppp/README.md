@@ -3,12 +3,19 @@
 HDLC framing (`ppp_hdlc.c`), the option negotiation automaton (`ppp_fsm.c`),
 the session (`ppp.c`: phases, the transmit path, the public calls), LCP
 (`ppp_lcp.c`), PAP, CHAP-MD5, MS-CHAP v1 and v2 (`ppp_auth.c`), IPCP
-(`ppp_ipcp.c`), CCP (`ppp_ccp.c`) and the IP data path (`ppp_data.c`),
+(`ppp_ipcp.c`), CCP (`ppp_ccp.c`), multilink (`ppp_mp.c`) and the IP data path (`ppp_data.c`),
 which share `ppp_int.h`; Van Jacobson header compression (`ppp_vj.c`); the
 two compression algorithms CCP can agree on, Deflate (`ppp_deflate.c`) and
 MPPC (`ppp_mppc.c`); and encryption: MS-CHAP v1 or v2 with the MPPE cipher
 (`ppp_crypto.c`, `ppp_mppe.c`). Portable C99, integer only, no allocation,
 no OS calls.
+
+The session has two halves. The link (`ppp_t`) is what belongs to one line:
+framing, LCP, the login, the transmit buffer. The bundle (`ppp_bundle_t`) is
+what belongs to the client whatever line it is on: IPCP and the addresses,
+Van Jacobson's slots, CCP, the compressors and MPPE. Each `ppp_t` holds the
+storage of one bundle and uses that one; with multilink a second link uses
+the first one's.
 
 This file is about the compression and encryption part: what was built, from
 what, how it is bounded, and every place where the RFCs leave a choice. The
@@ -29,7 +36,7 @@ black box in `srv/test/ns_pppd.c`, and its packet log is the source of the
 
 `ppp_config_t.comp` is a mask of `PPP_COMP_DEFLATE` and `PPP_COMP_MPPC`; 0
 means CCP is not spoken at all and the protocol is rejected as before
-(`[ppp] compression = off`). CCP starts when IPCP may start (after
+(`[ppp] deflate = off`, `mppc = off`). CCP starts when IPCP may start (after
 authentication) and never holds IP up: IP flows uncompressed until CCP
 opens, and again whenever it closes.
 
@@ -78,21 +85,23 @@ the caller Acks governs what we send.
 
 ## Bounds
 
-- RAM per port, `ppp_t` complete: 176288 octets on ARM (32-bit, EABI)
-  and 176432 on a 64-bit host, with the window limit at 15
-  (`PPP_DEFLATE_MAX_WBITS`); `dce_t`, which holds it, is 349632 and
-  350560. The compressors of the two algorithms share a union, and so do
+- RAM per port, `ppp_t` complete: 177256 octets on ARM (32-bit, EABI)
+  and 177528 on a 64-bit host, with the window limit at 15
+  (`PPP_DEFLATE_MAX_WBITS`); `dce_t`, which holds it, is 350736 and
+  351808. The compressors of the two algorithms share a union, and so do
   the decompressors: of `ppp_t` the Deflate compressor is 146296 (the MPPC
   one, 32772, fits in it), the decompressors 8196 on ARM (MPPC's 8194;
-  Deflate's is smaller, see below), and the Van Jacobson slots 4196. The
-  window limit is a compile-time constant:
+  Deflate's is smaller, see below), and the Van Jacobson slots 4196. Multilink's
+  fragments and their list are 16896 more, from `cfg.mp_get`, only while a
+  second link is joined or a lone one sends packets in parts. The window
+  limit is a compile-time constant:
 
   | `PPP_DEFLATE_MAX_WBITS` | compressor | `ppp_t` ARM | `ppp_t` host | HTML ratio | text ratio |
   |---|---|---|---|---|---|
-  | 15 | 146296 | 176288 | 176432 | 3.30 | 3.04 |
-  | 14 | 97144 | 127136 | 127280 | 3.18 | 2.96 |
-  | 13 | 72568 | 102560 | 102704 | 3.03 | 2.86 |
-  | 12 | 60280 | 90272 | 90416 | 2.87 | 2.73 |
+  | 15 | 146296 | 177256 | 177528 | 3.30 | 3.04 |
+  | 14 | 97144 | 128104 | 128376 | 3.18 | 2.96 |
+  | 13 | 72568 | 103528 | 103800 | 3.03 | 2.86 |
+  | 12 | 60280 | 91240 | 91512 | 2.87 | 2.73 |
 
   The ARM sizes are the compiler's layout for the ARM target (clang,
   `--target=armv5te-unknown-linux-gnueabi`), not a build for the unit.
@@ -302,8 +311,9 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     down"), so a Nak-driven fallback never reaches v1 for it. It is known
     by its first LCP request, which is exactly ACCM, magic, PFC, ACFC and
     callback by CBCP (13, operation 6), in that order and nothing else;
-    Windows XP adds MRRU and an endpoint discriminator, pppd asks for no
-    callback. With both MS-CHAP versions allowed, our first LCP request
+    set to use two modems it also has an MRRU of 1500 and an endpoint
+    discriminator of class 1 with 16 octets. Windows XP's MRRU is 1614,
+    pppd asks for no callback. With both MS-CHAP versions allowed, our first LCP request
     waits for the caller's (a second at most; callers send theirs at once)
     and offers v1 first for that shape, v2 for anything else
     (`ppp_counters_t.win98` says which). Linux pppd must get v2: 2.5.0 to
@@ -507,6 +517,51 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     call against pppd and the kernel's slhc with it on (and one with
     `novj`).
 
+## Multilink (RFC 1990)
+
+Off unless `cfg.multilink` is set; then every option of it is Rejected.
+
+- Our request carries the MRRU, 1500, and our endpoint discriminator, never
+  the short sequence number option; a Nak that asks for that one gets it. In
+  the peer's request an MRRU below 68 is Naked with 1500, and either number
+  format and every discriminator is taken. Fragments are sent only where
+  both MRRUs were agreed, and taken where the peer has Acked ours.
+- A second link joins when both have multilink and a login, the names are
+  the same and the discriminators too (none, or the null class, on both is
+  the same). It ends with `PPP_END_LINKS` when its user may have no more
+  links, and with `PPP_END_MEMORY` when `cfg.mp_get` has no memory for the
+  fragments; the first link goes on as it was. A client with another name or discriminator gets a session of its
+  own. Keys, addresses and compression stay those of the first link.
+- LCP, the login, IPCP and CCP go without a multilink header, IPCP and CCP
+  on the first link. IP packets, after compression and encryption, get one
+  once a second link has joined, and keep it when one of the two has gone.
+  Before that only a packet longer than the link's MRU has one, and goes in
+  fragments.
+- The longest IP packet (`ppp_session_mru`) is the peer's MRRU as agreed on
+  the first link, which is the MRU of the bundle (section 5.1.1). It is the
+  same before a second link joins, with it and after either has gone. A
+  joining link must offer the same MRRU; when it offers another one, that
+  is not used.
+- The first fragment has number 0. After a link has joined, a fragment is
+  sent out on the old link before any goes on the new one (section 6), and
+  that one waits until the client has used it, a second at most: a client may
+  drop what comes before it has put the link into its bundle.
+- A packet is cut so that both links are done with what they hold at the same
+  time (`ppp_set_line`); less than 64 octets are not split off, and a small
+  packet goes whole. Empty fragments are never sent, but taken.
+- Received fragments are kept in the order of their numbers, 16384 octets and
+  64 of them, in memory from `cfg.mp_get` that goes back with `cfg.mp_put`
+  when the session ends. A missing one is given up when every link has gone past it
+  (section 4.1), when the room is used up, or after 3 seconds; then a link
+  that has sent nothing meanwhile is not waited for until it does. Duplicates
+  and numbers already given up are dropped; after 64 of those in a row the
+  peer's new count is followed. Of LCP only echoes, Discard-Request and
+  Protocol-Reject are taken out of fragments.
+- When a link goes, the other one carries the session on with the state it
+  had. Windows 98 has its addresses on its first link only: when that one
+  goes, the other one is ended.
+- No BAP or BACP (RFC 2125).
+
 ## Windows callers: assumed, not tested
 
 No Windows dial-up client was available. The code assumes, from RFC 2118
@@ -566,6 +621,11 @@ the full length), `make bench` (ratios on the sample files).
   The same with `test/far_step.h`, a model of how Windows 98 and XP keep in
   step (one key change however many are due, a Reset-Request for every packet
   out of step), with flag packets, resets and their answers lost.
+- `test/test_mp.c`: multilink with two links and a strict scripted client:
+  the options, who may join, equal and unequal speeds, fragments of any size,
+  empty, twice, in disorder and lost, both number formats, a line that drops
+  and comes back while MPPE, MPPC inside MPPE or Deflate runs, the longest
+  packet with one link and two, no memory for the fragments, and any fragments at random.
 - `test/test_crypto.c`: the RFC 2759 and 3079 vectors (NT-Response,
   authenticator, master and session keys).
 - `test/test_mppe.c`: the RFC 3079 RC4 sample, round trips at 128/40/56-bit,

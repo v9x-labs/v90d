@@ -54,7 +54,7 @@ file /etc/v90d.conf $fw/v90d.conf 600 0 0
 file /etc/v90d.bbs.gz $fw/build/v90d.bbs.gz 644 0 0
 file /etc/v90d.svc $top/lists/services.txt 644 0 0
 file /etc/bbsfetch.sh $fw/bbsfetch.sh 755 0 0
-file /etc/ntpsync.sh $fw/ntpsync.sh 755 0 0
+file /etc/ntp.script $fw/ntp.script 755 0 0
 file /etc/updatecheck.sh $fw/updatecheck.sh 755 0 0
 file /etc/fwupdate.sh $fw/fwupdate.sh 755 0 0
 file /etc/confpack.sh $fw/confpack.sh 644 0 0
@@ -67,9 +67,13 @@ LIST
 # the archive mode gateway (arch/), when it has been built
 [ -f "$top/arch/build/v90arch-arm" ] || { echo "build the archive gateway first (make -C arch v90arch-arm)" >&2; exit 1; }
 echo "file /usr/sbin/v90arch $top/arch/build/v90arch-arm 755 0 0"
-# OpenVPN, as it is (fw/mkvpn.sh): the tunnel to the IWANGO games' network
+# OpenVPN, as it is (fw/mkvpn.sh): the tunnel to the IWANGO games' network.
+# Not in the image but packed in the flash partition "prog", unpacked when it
+# is wanted (fw/prog.sh); the image carries the pack's ID
 [ -f "$fw/build/vpn/openvpn" ] || { echo "build OpenVPN first (sh fw/mkvpn.sh; fw/setup.sh does it)" >&2; exit 1; }
-echo "file /usr/sbin/openvpn $fw/build/vpn/openvpn 755 0 0"
+[ -f "$fw/build/prog/id" ] || { echo "make build/prog/id first" >&2; exit 1; }
+echo "file /etc/v90d.prog $fw/build/prog/id 644 0 0"
+echo "file /usr/sbin/openvpn $fw/prog.sh 755 0 0"
 if [ -n "$dvf9919" ]; then
     p=$fw/probe
     cat <<LIST

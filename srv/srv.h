@@ -61,6 +61,8 @@ typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
 /* srv_link(): a call to the time service (srv/acts.h, srv/actsvc.c) */
 #define SRV_LINK_ACTS 19
 #define SRV_LINK_L2TP 20
+/* srv_link(): a call that a computer on the port answered (srv_set_host) */
+#define SRV_LINK_HOST 21
 /* the time service's number: NIST's ACTS number, which period time-setting
  * programs and the NTP ACTS driver come set to. Fixed; on every port, with
  * or without a 1 in front, while the box's clock is set (srv_set_clock). */
@@ -82,6 +84,13 @@ typedef struct srv {
     int        echo_delay;
     int        rx_linear, max_tx_code;  /* bench settings: srv_set_rx_linear, srv_set_max_tx_code */
     int        originate;               /* bench setting: srv_set_originate */
+    /* multilink (srv_set_pair) */
+    struct srv *mate;           /* the other port */
+    int        line_bit;        /* the port in status_t.ml_lines: 1 or 2 */
+    void     (*swap)(void);
+    uint8_t    disc[7], disc_n; /* the endpoint discriminator, as in ppp_config_t */
+    uint32_t   with_call;       /* the other port's call whose line is or was joined with this one's, 0 = none */
+    int        rad_links;       /* how many links the last RADIUS accept in this call allows, 0 = none came */
     void     (*ppp_trace)(void *ctx, int out, uint32_t ms, uint16_t proto,
                           const uint8_t *pkt, size_t pn, size_t len);   /* srv_set_ppp_trace */
     int       *heavy_slot;      /* shared across ports: calls now offering a heavy modulation, x2 or K56flex (NULL = no guard) */
@@ -93,6 +102,7 @@ typedef struct srv {
     int        episode;         /* the line is off hook and not yet in the history */
     int        hangup_sent;
     int        operator_end;    /* this call was ended from the web page (srv_operator_hangup) */
+    int        operator_ended;  /* the same for the last call that was over, kept until the next one is */
     tel_state  last_tel;
     int        sub;             /* samples into the current second */
     int64_t    rx_pow, rx_pow_last;    /* received power: sum of squares this second, mean of the last */
@@ -124,11 +134,17 @@ typedef struct srv {
     srv_svc_fn svc_known;       /* Netstalgia's numbers of services, NULL = none */
     int        protoweb_ok;     /* the box has the archive gateway: SRV_PROTOWEB answers */
     uint8_t    entropy[32]; size_t entropy_n;   /* srv_set_entropy: for the next call's PPP */
+    int        host_there;      /* srv_set_host */
+    int        host;            /* the call in progress is the computer's: SRV_HOST_* */
+    int        host_only;       /* it is to a number of [line] serial_numbers: the box never answers it */
+    void     (*host_narrow)(void *ctx, dce_cfg_t *c); void *host_ctx;      /* srv_host_answer's */
     int        protoweb;        /* the call in progress came in on SRV_PROTOWEB */
     int        webtv;           /* the call in progress is a WebTV box's (srv_webtv) */
     /* srv_set_login_check: a login handed to the owner first (RADIUS) */
     int      (*login_fn)(void *ctx, struct srv *s, const ppp_login_t *l);
     void      *login_ctx;
+    void     (*mtu_fn)(void *ctx);          /* srv_set_mtu_fn */
+    void      *mtu_ctx;
     uint8_t    pkt[1500];
     /* octets cleared or initialised in the last srv_tick: the call object,
      * the start-up picture (the tests' measure of a sample's work) */
@@ -156,6 +172,13 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t rx);
 /* n samples, with the same result as srv_tick_lin for each. In data mode,
  * when nothing is due between them, the modem takes up to 8 at once. */
 void srv_run_lin(srv_t *s, int offhook, const int16_t *rx, uint8_t *tx, int n);
+/* The two ports, for a client that joins both lines with multilink (RFC 1990).
+ * mac is the device's hardware address, by which such a client tells that
+ * both lines end here; NULL: not known. When the line that the connection
+ * began on goes and the other keeps it, swap is called: the owner lets the
+ * ports exchange their TUN devices and calls srv_swap_address. */
+void    srv_set_pair(srv_t *a, srv_t *b, const uint8_t mac[6], void (*swap)(void));
+void    srv_swap_address(srv_t *a, srv_t *b);
 /* An IP packet for the caller. 0 = queued; PPP_ERR_DOWN (nobody there),
  * PPP_ERR_SIZE, PPP_ERR_FULL (try again later). */
 int     srv_send_ip(srv_t *s, const uint8_t *pkt, size_t len);
@@ -244,6 +267,28 @@ int     srv_operator_hangup(srv_t *s);
  * SRV_LINK_BBS for it; srv_dialed() is what was dialled in the call in
  * progress (which of the numbers). */
 const char *srv_dialed(const srv_t *s);
+/* A computer on the network has the port as its modem (sersvc.h). While it
+ * is there (on = 1), a call to the port's own number is not answered by the
+ * box but rings until srv_host_answer(), and then carries octets, with error
+ * control as [modem] says (srv_set_raw, srv_send_raw, SRV_LINK_HOST). Calls
+ * to the numbers of boards and services, the numbers with a service of
+ * their own and all of a saturn port's stay as they are. When it goes while
+ * a call rings, the box answers that call itself.
+ * With [line] serial_numbers those numbers are the computer's instead, on a
+ * port of any service: a call to one rings until srv_host_answer() or the
+ * caller's end, whether a computer is there or not, and every other call is
+ * the box's.
+ * srv_host: SRV_HOST_NONE, _CALLING (srv_host_ringing: 1 during each burst
+ * of ringing), or _UP from the answer to the end of the call.
+ * srv_host_answer: 0, or -1 when nobody is calling; narrow (may be NULL) is
+ * called with ctx and the call's modem settings before it starts, to take from
+ * them; one that leaves no modulation ends the call. */
+enum { SRV_HOST_NONE = 0, SRV_HOST_CALLING, SRV_HOST_UP };
+void    srv_set_host(srv_t *s, int on);
+int     srv_host(const srv_t *s);
+int     srv_host_ringing(const srv_t *s);
+int     srv_host_answer(srv_t *s, void (*narrow)(void *ctx, dce_cfg_t *c), void *ctx);
+void    srv_host_hangup(srv_t *s);
 /* The numbers of services ([services] in config.h) answer like the bulletin
  * board numbers, on a port of any service, unless the number is the port's
  * own: the call carries octets (srv_set_raw, srv_send_raw, srv_hangup) and
@@ -254,6 +299,29 @@ const char *srv_dialed(const srv_t *s);
 enum { SRV_SVC_OWN = 1, SRV_SVC_LIST = 2 };
 void    srv_set_svc_lookup(srv_t *s, srv_svc_fn known);
 int     srv_svc_number(const srv_t *s, const char *dialed);
+/* What decides where a dialled number goes on a port. srv_dial_of() fills it
+ * for port (0 or 1) of c from what the daemon knows now (s: the clock, the
+ * proxy, the lists, the fax). srv_dial_tel() gives the telephony layer's
+ * question with it (tel_dialed); d and t are used together. srv_dial_where()
+ * says where a complete number goes; *own is the owner's entry of
+ * SRV_TO_OWN, NULL otherwise. */
+typedef struct {
+    const cfg_t *cfg;           /* the owner's numbers and the fax number */
+    const char  *number;        /* the port's own number, "" = any */
+    const char  *other;         /* the other port's */
+    int          serial;        /* the entries of serial_num: the numbers of the port's serial port */
+    const char (*serial_num)[CFG_SVC_NUMBER_MAX + 1];
+    int          service;       /* CFG_SERVICE_* of the port */
+    int          prefixes;      /* *68 and *69 (Dreamcast) */
+    int          fax, protoweb, acts;   /* 1 = that number answers on the port */
+    srv_svc_fn   listed;        /* Netstalgia's numbers, NULL = none */
+} srv_dial_t;
+enum { SRV_TO_LINE, SRV_TO_WEBTV, SRV_TO_FAX, SRV_TO_BBS, SRV_TO_OWN, SRV_TO_LIST, SRV_TO_PROTOWEB, SRV_TO_ACTS, SRV_TO_SERIAL };
+void    srv_dial_of(const srv_t *s, const cfg_t *c, int port, srv_dial_t *d);
+void    srv_dial_tel(srv_dial_t *d, tel_cfg *t);
+int     srv_dial_where(const srv_dial_t *d, const char *dialed, const cfg_service_t **own);
+/* the entry of serial_num that has the number of SRV_TO_SERIAL */
+const char *srv_dial_serial(const srv_dial_t *d, const char *dialed);
 /* SRV_PROTOWEB, with or without a 1 in front, on a port whose service is
  * internet or archive, unless it is the port's own number: the dial-up
  * connection as on the port's own number (its PPP login), with the web,
@@ -319,8 +387,10 @@ void        srv_stop_mods(int modulation, int conn, const dce_stop_t *k, st_mod_
 int     srv_tun_mtu(const cfg_t *c);
 /* The MTU for the call there is: srv_tun_mtu's, or less when the client's
  * MRU is smaller, less MPPE's 4 octets in the same way. srv_tun_mtu's while
- * no call carries IP. */
+ * no call is that far. fn is called when it may have changed: LCP has agreed
+ * the MRU or is negotiated again, or the call has ended. */
 int     srv_call_mtu(const srv_t *s);
+void    srv_set_mtu_fn(srv_t *s, void (*fn)(void *ctx), void *ctx);
 /* the packet sizes of a call for its log: each side's MRU, the TCP SYNs
  * clamped to fit (ppp_mss_clamp) and the packets too big for the caller;
  * "" (0) when both took 1500 and nothing was clamped or dropped */

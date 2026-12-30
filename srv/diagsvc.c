@@ -29,11 +29,6 @@ static time_t (*clock_fn)(void);
 static uint32_t clock_wait = DIAGSVC_CLOCK_WAIT_MS;
 static int      clock_unset;            /* a recording found the clock not set, and it is still not */
 static uint32_t clock_unset_ms;         /* since then */
-static const char *ntp_cmd = DIAGSVC_NTP_CMD;  /* asked while it is not set; NULL never */
-static uint32_t ntp_every = DIAGSVC_NTP_EVERY_MS;
-static int      ntp_kicked;             /* NTP has been asked, at ntp_kick_ms */
-static uint32_t ntp_kick_ms;
-static job_t    ntp_job;                /* the one asking now (reaped by diagsvc_poll) */
 #define NO_DATES_NOTE "certificate dates not checked: clock not set"
 
 /* the child's exit status beyond the TLS client's own (CAPUP_*) */
@@ -74,10 +69,6 @@ void diagsvc_set_waits(const uint32_t *ms)
 }
 void diagsvc_set_clock(time_t (*now)(void)) { clock_fn = now; }
 void diagsvc_set_clock_wait(uint32_t ms) { clock_wait = ms ? ms : DIAGSVC_CLOCK_WAIT_MS; clock_unset = 0; }
-void diagsvc_set_ntp(const char *cmd, uint32_t every_ms)
-{
-    ntp_cmd = cmd; ntp_every = every_ms ? every_ms : DIAGSVC_NTP_EVERY_MS; ntp_kicked = 0;
-}
 static time_t wall(void) { return clock_fn ? clock_fn() : time(NULL); }
 
 size_t diagsvc_field(char dst[DIAGSVC_FIELD_MAX + 1], const char *src)
@@ -617,34 +608,14 @@ static void ended(int st, uint32_t now_ms)
     failed(why, now_ms, 0);
 }
 
-/* NTP asked once more (ntp_cmd, through sh, in the background: it sets the
- * clock or gives up by itself in some 10 s), not more than once in
- * ntp_every, and not while the last one still asks; fw/ntpsync.sh asks
- * too, from the start */
-static void ntp_kick(uint32_t now_ms)
-{
-    int nul, fds[3];
-    if (!ntp_cmd || (ntp_kicked && (uint32_t)(now_ms - ntp_kick_ms) < ntp_every)) return;
-    if (job_poll(&ntp_job) == JOB_RUNNING) return;
-    ntp_kicked = 1; ntp_kick_ms = now_ms;
-    /* a session of its own, its words to /dev/null, nothing else of ours */
-    nul = open("/dev/null", O_RDWR | O_CLOEXEC);
-    fds[0] = fds[1] = fds[2] = nul;
-    (void)job_shell(&ntp_job, ntp_cmd, fds, 3, JOB_CLOSE_REST | JOB_SETSID);
-    if (nul >= 0) close(nul);
-    logf_(CFG_LOG_INFO, "start-up recording: the clock is not set: NTP asked (%s)", ntp_cmd);
-}
-
 /* 1 while the clock is not set and has not been for clock_wait yet: the
  * recording waits (said, rechecked in CLOCK_RECHECK_MS). 0: go, *no_dates
- * 1 when the clock is still not set after the wait. While it is not set
- * NTP is asked (ntp_kick) */
+ * 1 when the clock is still not set after the wait */
 static int clock_waits(uint32_t now_ms, int *no_dates)
 {
     uint32_t gone;
     *no_dates = 0;
     if (wall() >= CAPUP_CLOCK_FLOOR) { clock_unset = 0; return 0; }
-    ntp_kick(now_ms);
     if (!clock_unset) { clock_unset = 1; clock_unset_ms = now_ms; }
     gone = now_ms - clock_unset_ms;
     if (gone >= clock_wait) { *no_dates = 1; return 0; }
@@ -657,7 +628,6 @@ static int clock_waits(uint32_t now_ms, int *no_dates)
 
 void diagsvc_wait(int lines_free, uint32_t current_seq, wake_t *w)
 {
-    if (ntp_job.pid > 0) wake_in(w, WAKE_CHILD_MS);
     if (!q.have) return;
     if (current_seq != q.seq) wake_in(w, 0);
     else if (q.pid > 0) {
@@ -674,7 +644,6 @@ void diagsvc_poll(uint32_t now_ms, int lines_free, uint32_t current_seq)
     unsigned port = 0;
     size_t est;
 
-    (void)job_poll(&ntp_job);
     if (!q.have) return;
     if (current_seq != q.seq) { diagsvc_drop(); return; }      /* a newer one took its place */
     if (q.pid > 0) {

@@ -86,7 +86,7 @@ static void call(unsigned modulations, int realistic, const char *what)
     for (n = 0; n < MS(30000); n++) {
         if (!dce_tick(&O, rx, &tx)) break;
         rx = v32line_tick(L, tx, peer, NULL);
-        if (!sent && O.state == DCE_ONLINE && A.state == DCE_ONLINE) {
+        if (!sent && O.line.now.state == DCE_ONLINE && A.line.now.state == DCE_ONLINE) {
             dce_raw_write(&O, (const uint8_t *)up, sizeof up - 1);
             dce_raw_write(&A, (const uint8_t *)down, sizeof down - 1);
             if (twin) dce_raw_write(&Z, (const uint8_t *)down, sizeof down - 1);
@@ -134,7 +134,7 @@ static void decision_ring(void)
         r.seq = i;
         dce_note_decision(&d, &r);
     }
-    CHECK_EQ_I((int)d.dec_lost, 3);
+    CHECK_EQ_I((int)dce_take_dec_lost(&d), 3);
     for (i = 4; i <= DCE_DEC_RING + 3; i++) {
         CHECK_EQ_I(dce_take_decision(&d, &r), 1);
         CHECK_EQ_I((int)r.seq, (int)i);
@@ -165,9 +165,9 @@ static void b1u_once(void)
     CHECK_EQ_I(dce_take_b1u(&d, &fit, &min, &ms), 0);
     dce_note_b1u(&d, -1, 100);                  /* B1u not yet in */
     CHECK_EQ_I(dce_take_b1u(&d, &fit, &min, &ms), 0);
-    d.call_ms = 4321;
+    d.line.now.call_ms = 4321;
     dce_note_b1u(&d, 87, 100);                  /* rejected: under the gate */
-    d.call_ms = 4331;
+    d.line.now.call_ms = 4331;
     dce_note_b1u(&d, 87, 100);                  /* the same record, 10 ms on */
     CHECK_EQ_I(dce_take_b1u(&d, &fit, &min, &ms), 1);
     CHECK_EQ_I(fit, 87); CHECK_EQ_I(min, 100); CHECK_EQ_I((int)ms, 4321);
@@ -175,7 +175,7 @@ static void b1u_once(void)
     dce_note_b1u(&d, 87, 100);                  /* still the old record */
     CHECK_EQ_I(dce_take_b1u(&d, &fit, &min, &ms), 0);
     dce_note_b1u(&d, -1, 100);                  /* the retrain's Phase 2 replaced it */
-    d.call_ms = 9000;
+    d.line.now.call_ms = 9000;
     dce_note_b1u(&d, 131, 100);
     CHECK_EQ_I(dce_take_b1u(&d, &fit, &min, &ms), 1);
     CHECK_EQ_I(fit, 131); CHECK_EQ_I((int)ms, 9000);
@@ -196,13 +196,13 @@ static void detection(int t400_ms, uint32_t min, uint32_t max)
     memset(&s_orig, 0, sizeof s_orig); memset(&s_ans, 0, sizeof s_ans);
     memset(&O, 0, sizeof O); memset(&A, 0, sizeof A);
     dce_init(&O, &oc); dce_init(&A, &ac);
-    for (n = 0; n < MS(20000) && O.state != DCE_ONLINE; n++) {
+    for (n = 0; n < MS(20000) && O.line.now.state != DCE_ONLINE; n++) {
         if (!dce_tick(&O, rx, &tx)) break;
         dce_tick(&A, tx, &rx);
     }
-    took = O.call_ms - O.connect_ms;
+    took = O.line.now.call_ms - O.line.now.connect_ms;
     printf("  calling a modem without error control, T400 %d: online %u ms after the connect\n", t400_ms, (unsigned)took);
-    CHECK_EQ_I(O.state, DCE_ONLINE);
+    CHECK_EQ_I(O.line.now.state, DCE_ONLINE);
     CHECK(took >= min && took <= max);
 }
 
@@ -223,7 +223,7 @@ int main(void)
     call(V90M_MOD_V22 | V90M_MOD_V21, 0, "V.22bis, clean line");
     call(V90M_MOD_V22 | V90M_MOD_V21, 1, "V.22bis, loss, echoes, noise");
     call(V90M_MOD_V34 | V90M_MOD_V22 | V90M_MOD_V21, 0, "V.34, clean line");
-    CHECK_EQ_I(O.modulation, V90M_CONN_V34);
+    CHECK_EQ_I(O.line.now.modulation, V90M_CONN_V34);
     CHECK_EQ_I(armed(&O), 1);
     CHECK_EQ_I(armed(&A), 1);
     /* no V.92 start-up in a V.34 call: no B1u fit for the log */

@@ -90,7 +90,9 @@ struct ppp_fsm {
     uint8_t   answered;       /* our last Configure-Request has had its Ack,
                                  Nak or Reject: a copy of that answer (to a
                                  copy of the request) is discarded, not a
-                                 new event. (Last: it fills what was padding.) */
+                                 new event. */
+    uint8_t   peer_id, peer_seen;  /* identifier of the peer's last Configure-Request */
+    uint16_t  again, peer_again;   /* requests sent again by the timer; the peer's with that identifier again */
 };
 
 void ppp_fsm_init(ppp_fsm_t *f, const ppp_fsm_ops_t *ops, void *ctx,

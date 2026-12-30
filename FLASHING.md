@@ -65,6 +65,11 @@ are not kept across that).
 On the v90d pages: Firmware, upload the new file for your box (`v90d-ht801fw.bin`,
 `v90d-ht802fw.bin`, `v90d-ht812fw.bin` or `v90d-ht813fw.bin`). Settings are kept.
 
+The clock is set from the time servers your network's DHCP names, or from
+those entered under Administration, System; pool.ntp.org is preset there. If
+the Status page says "Unsynchronized: no time server set", the field is
+empty: enter one there.
+
 The box can also tell you when there is a newer release and fetch it for
 you. On the Settings page, under System, turn "Check for updates" on (it is
 off to start with, so the box contacts no one unless you ask). Once a day

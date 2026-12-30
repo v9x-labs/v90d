@@ -8,13 +8,22 @@
 
 #include <stddef.h>
 #include "config.h"
+#include "sbuf.h"
 
 /* value names of the config file; the index is the stored value */
 extern const char *const cfg_n_onoff[2];
 extern const char *const cfg_n_lan[2];          /* lan_dhcp */
-extern const char *const cfg_n_auth[3];         /* CFG_AUTH_* */
+extern const char *const cfg_n_auth[2];         /* CFG_AUTH_* */
+extern const char *const cfg_n_mppe[3];         /* CFG_MPPE_* */
 extern const char *const cfg_n_tones[2];        /* CFG_TONES_* */
 extern const char *const cfg_n_service[CFG_SERVICE_COUNT];
+extern const char *const cfg_n_ntp[3];          /* CFG_NTP_* */
+
+/* an entry of a list of addresses, and all of it with ", " between them (config.c) */
+void cfg_put_net(sbuf_t *s, const cfg_net_t *n);
+void cfg_put_nets(sbuf_t *s, const cfg_net_t nets[CFG_NETS_MAX]);
+/* a list of numbers and patterns (CFG_NUMS_MAX entries) likewise, safe in HTML */
+void cfg_put_numbers(sbuf_t *s, const char (*nums)[CFG_SVC_NUMBER_MAX + 1]);
 
 static inline int cfg_is_blank(char ch) { return ch == ' ' || ch == '\t'; }
 

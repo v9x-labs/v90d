@@ -6,6 +6,7 @@
 #include "status.h"
 #include "report.h"
 #include "rating.h"
+#include "zone.h"
 
 #define IP(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
@@ -132,6 +133,10 @@ static void fill(status_t *s)
     s->tx_octets = 18446744073709551615ull;
     s->rx_packets = 1001; s->tx_packets = 2002;
     s->rx_errors = 3; s->tx_errors = 4;
+    s->serial.state = ST_SER_CONNECTED; s->serial.tcp_port = 65535; s->serial.host = IP(192, 168, 100, 200); s->serial.since_s = 4294967295u;
+    { int k; for (k = 0; k < CFG_NETS_MAX; k++) { s->serial.allow[k].addr = IP(192, 168, 100, 128) + ((uint32_t)k << 8); s->serial.allow[k].mask = 0xFFFFFF80u; } }
+    s->serial.baud = 4294967295u; s->serial.data_bits = 8; s->serial.parity = 1; s->serial.stop = 3; s->serial.mode = 3;
+    s->serial.from_host = s->serial.to_host = 18446744073709551615ull;
 }
 
 static void test_checker(void)
@@ -191,16 +196,16 @@ static void test_idle(void)
         }
         /* The header, navigation, help and port links all stay local. */
 
-        CHECK_EQ_I(n_links, 26);
+        CHECK_EQ_I(n_links, 28);
     }
     CHECK(has(html, "<meta http-equiv=\"refresh\" content=\"5\">"));
     /* the look: the router's frame, the line in a box with its state in
      * the title bar, the last calls, the buttons at the foot */
     CHECK(has(html, "<link rel=\"stylesheet\" href=\"/ui.css?v=" V90D_VERSION "\">"));
-    CHECK(has(html, "<nav class=\"tb\"><a class=\"sel\" href=\"/\">Status</a><a href=\"/line\">Phone Lines</a>"
-                    "<a href=\"/modem\">Modem</a><a href=\"/users\">Users</a><a href=\"/services\">Services</a>"
+    CHECK(has(html, "<nav class=\"tb\"><a class=\"sel\" href=\"/\">Status</a><a href=\"/services\">Dialplan</a><a href=\"/line\">Phone Lines</a>"
+                    "<a href=\"/modem\">Modem</a><a href=\"/users\">Users</a><a href=\"/profiles\">Services</a>"
                     "<a href=\"/network\">Administration</a></nav>"));
-    CHECK(has(html, "href=\"/\">Lines</a><a href=\"/calls\">Call Log</a><a href=\"/fax\">Fax</a><a href=\"/syslog\">System Log</a>"));
+    CHECK(has(html, "href=\"/\">Lines</a><a href=\"/calls\">Call Log</a><a href=\"/ppp/status\">PPP</a><a href=\"/fax\">Fax</a><a href=\"/syslog\">System Log</a>"));
 
     CHECK(has(html, "<title>V.9x-OS status</title>"));
     CHECK(has(html, "<div class=name>" PAGE_LOGO "<div><strong>V.9x-OS</strong><small>Dial-up Access Server &middot; v90d</small></div>"));
@@ -212,6 +217,56 @@ static void test_idle(void)
     CHECK(!has(html, "\xe2\x80\x94"));
 }
 
+/* the port as a serial port: no section while it is off, else the same rows
+ * whether a computer is connected or not */
+static int rows(const char *h)
+{
+    int n = 0;
+    const char *p = strstr(h, "Serial port<a "), *end = p ? strstr(p, "</table>") : NULL;
+    for (; p && (p = strstr(p, "<tr")) != NULL && p < end; p += 3) n++;
+    return n;
+}
+
+static void test_serial(void)
+{
+    status_t s;
+    int n;
+    memset(&s, 0, sizeof s);
+    status_init(&s);
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(!has(html, "Serial port<a "));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"serial\":{\"state\":\"off\",\"tcp_port\":0,\"allowed\":[],\"host\":null}"));
+    s.serial.state = ST_SER_LISTENING; s.serial.tcp_port = 2217;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "Waiting on TCP port 2217") && has(html, "Any on your network") && has(html, "Nobody")
+          && has(html, "title=\"DTR off\"") && has(html, "title=\"DSR off\""));
+    n = rows(html);
+    CHECK_EQ_I(n, 9);
+    s.serial.state = ST_SER_CONNECTED; s.serial.host = 0xC0A80709; s.serial.since_s = 725;
+    s.serial.allow[0].addr = 0xC0A80709; s.serial.allow[0].mask = 0xFFFFFFFFu; s.serial.allow[1].addr = 0xC0A80800; s.serial.allow[1].mask = 0xFFFFFF00u;
+    s.serial.baud = 115200; s.serial.data_bits = 8; s.serial.parity = 1; s.serial.stop = 1;
+    s.serial.dtr = s.serial.dcd = 1; s.serial.mode = 2; s.serial.from_host = 1234; s.serial.to_host = 5678;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK_EQ_I(rows(html), n);
+    CHECK(has(html, "115200 8N1") && has(html, "Connected on TCP port 2217")
+          && has(html, "192.168.7.9, for 00:12:05") && has(html, "Allowed IPs") && has(html, ">192.168.7.9, 192.168.8.0/24<"));
+    CHECK(has(html, "<span role=img title=\"DTR on\" aria-label=\"DTR on\"><i class=on></i>DTR</span>")
+          && has(html, "<span role=img title=\"RTS off\" aria-label=\"RTS off\"><i></i>RTS</span>")
+          && has(html, "title=\"DSR on\"") && has(html, "title=\"CTS on\"") && has(html, "title=\"DCD on\"") && has(html, "title=\"RI off\""));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"allowed\":[\"192.168.7.9\",\"192.168.8.0/24\"],\"host\":\"192.168.7.9\",\"connected_s\":725,\"modem\":\"Online\",\"baud\":115200,") && has(json, "\"octets_from\":1234,\"octets_to\":5678}"));
+    /* a list too long for the row: the first and how many more */
+    s.serial.allow[2] = s.serial.allow[1];
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK_EQ_I(rows(html), n);
+    CHECK(has(html, "<span title=\"192.168.7.9, 192.168.8.0/24, 192.168.8.0/24\">192.168.7.9 and 2 more</span>"));
+    s.serial.state = ST_SER_CLOSED;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "Cannot open TCP port 2217"));
+}
+
+static void a_time(sbuf_t *b) { sb_puts(b, "Not set<br>x"); }
 static void test_values(void)
 {
     status_t s;
@@ -345,6 +400,7 @@ static void test_values(void)
     CHECK(has(html, "Peer name</th><td>alice"));
     CHECK(has(html, "Peer address</th><td>10.64.64.2"));
     CHECK(has(html, "<tr><th>Up time</th><td>2 days, 03:04:05</td></tr>"));
+    CHECK(!has(html, "<th>Time</th>"));
     CHECK(has(html, "<td>V.90</td>"));
     CHECK(has(html, "<span id=v-up>31200 bit/s</span>"));
     CHECK(has(html, "<span id=v-rtd>12 ms</span>"));
@@ -356,6 +412,12 @@ static void test_values(void)
     CHECK(has(html, "<td>10.64.64.1</td>"));
     CHECK(has(html, "<td>123456789012</td>"));
     CHECK(has(html, "<td>18446744073709551615</td>"));
+
+    /* the time, by whoever knows it */
+    status_time(a_time);
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Time</th><td>Not set<br>x</td></tr>"));
+    status_time(NULL);
 
     /* fixed-point corners */
     s.rx_level_x10 = -5; s.snr_x10 = 0;
@@ -600,6 +662,14 @@ static void test_calls(void)
     CHECK(has(html, "<td>2023-11-15 04:53:20</td><td>1</td><td title=\"Dialed: 5551234, answered, 40024 / 30024 bit/s\">V.90</td><td>1:57:04</td><td>caller hung up</td>"));
 
     CHECK(!has(html, "<td>30004</td>"));
+
+    /* with a time zone the page has its time, the JSON UTC */
+    zone_set("CET-1CEST,M3.5.0,M10.5.0/3");
+    CHECK(calls_html(&s) > 0);
+    CHECK(has(html, "<th>Start (local)</th>") && has(html, "<td>2023-11-15 05:53:20</td>"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(has(json, "\"start\":\"2023-11-15T04:53:20Z\",\"start_unix\":1700024000,"));
+    zone_set("");
 
     /* the dashboard has no table of calls any more: they are on /calls */
     CHECK(status_render_html(&s, html, sizeof html) > 0);
@@ -850,6 +920,8 @@ static unsigned count_of(const char *hay, const char *needle)
     return n;
 }
 
+static int every_ppp_log(int port, uint32_t number) { (void)port; (void)number; return 1; }
+
 /* the page of the last calls of both ports together */
 static void test_history(void)
 {
@@ -925,20 +997,23 @@ static void test_history(void)
             s->calls[k] = c;
         }
     }
+    status_ppp_logs(every_ppp_log);
     n = status_render_calls(both, html, sizeof html);
-    CHECK(n > 0 && n < STATUS_HTML_MAX);
+    CHECK(n > 0 && n < STATUS_HTML_MAX && has(html, "/ppp/log?port=1&amp;call="));
     printf("  largest call history: %d octets of %d\n", n, STATUS_HTML_MAX);
     CHECK_EQ_I(status_render_calls(both, html, 2000), -1);
+    status_ppp_logs(NULL);
 }
 
 /* a fax call links to its fax's log, for as long as that fax is kept */
 static uint32_t kept_fax;
 static int is_kept(uint32_t id) { return id == kept_fax; }
+static int only_1_1(int port, uint32_t number) { return port == 1 && number == 1; }
 static void test_fax_link(void)
 {
     static const char link[] = "<a href=\"/fax/log?id=7\" data-pop>";
     static status_t p1;
-    const status_t *one[STATUS_PORTS] = { &p1, NULL, NULL };
+    const status_t *one[STATUS_PORTS] = { &p1, NULL, NULL }, *two[STATUS_PORTS] = { &p1, &p1, NULL };
     st_call_t c;
     memset(&c, 0, sizeof c); memset(&p1, 0, sizeof p1);
     c.start_time = 1; c.modulation = ST_MOD_FAX; c.up_bps = 9600; c.tel_result = ST_TEL_ANSWERED; c.end = ST_END_CALLER_HANGUP;
@@ -954,6 +1029,12 @@ static void test_fax_link(void)
     CHECK(status_render_calls(one, html, sizeof html) > 0 && !has(html, "/fax/log"));
     CHECK(status_render_html(&p1, html, sizeof html) > 0 && !has(html, "/fax/log"));
     status_faxes(NULL);
+    /* a call with a PPP log links to it */
+    CHECK(!has(html, "/ppp/log"));
+    status_ppp_logs(only_1_1);
+    CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, " &middot; <a href=\"/ppp/log?port=1&amp;call=1\">PPP</a>"));
+    CHECK(status_render_calls(two, html, sizeof html) > 0 && !has(html, "/ppp/log?port=2"));
+    status_ppp_logs(NULL);
 }
 
 /* a call whose log is as full as it can be */
@@ -1619,6 +1700,18 @@ static void test_call_log(void)
         CHECK(has(json, "{\"at_ms\":64900,\"dur_ms\":30010,\"since_ip_ms\":8460,\"kind\":\"retrain\",\"cause\":\"far\","
                         "\"mod_before\":null,\"tx_before\":28800,\"rx_before\":28800,\"open\":true,"
                         "\"mod_after\":null,\"tx_after\":null,\"rx_after\":null}],\"events_dropped\":0,"));
+        {   /* the same with class 5 */
+            st_call_t w = v;
+            static status_t p5;
+            const status_t *five[STATUS_PORTS] = { &p5, NULL, NULL };
+            status_init(&p5);
+            w.neg.link.algorithm = ST_MODEM_MNP5;
+            status_add_call(&p5, &w);
+            CHECK(status_render_call_log(five, 1, 1, 0, html, sizeof html) > 0);
+            CHECK(has(html, "\nError control: MNP\nModem compression: MNP 5\nRetransmits: 12\n"));
+            CHECK(status_render_call_log(five, 1, 1, 1, json, sizeof json) > 0 && json_ok(json));
+            CHECK(has(json, "\"error_control\":\"mnp\",\"modem_compression\":\"mnp5\""));
+        }
         CHECK(status_render_json(&pr, json, sizeof json) > 0 && json_ok(json));
         CHECK(has(json, "\"end\":\"retrain_failed\",\"retrains\":3}"));
         CHECK(status_render_calls(only, html, sizeof html) > 0);
@@ -1929,8 +2022,44 @@ static void test_encryption_end(void)
     CHECK(has(html, "encryption required, not agreed"));
 }
 
+/* A connection over both lines is shown at each of them, with the speed of
+ * both together, and at the one that is left when the other has ended. */
+static void test_multilink(void)
+{
+    static status_t p1, p2;
+    const status_t *both[2] = { &p1, &p2 };
+    status_init(&p1); status_init(&p2);
+    p1.line = p2.line = ST_LINE_CONNECTED; p1.modulation = p2.modulation = ST_MOD_V34;
+    p1.down_bps = p1.up_bps = p2.down_bps = 33600; p2.up_bps = 31200;
+    CHECK(status_render_ports(both, 0, html, sizeof html) > 0 && !has(html, "Multilink"));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"multilink\":null"));
+    p1.ml_lines = p2.ml_lines = 3; p1.ml_down_bps = p2.ml_down_bps = 67200; p1.ml_up_bps = p2.ml_up_bps = 64800;
+    CHECK(status_render_ports(both, 0, html, sizeof html) > 0);
+    CHECK(has(html, ">Line 1</a></td><td><i class=led></i>Connected, V.34 33600 / 33600<small>"));
+    CHECK(has(html, "<small><a href=/ppp/status>Multilink: lines 1 and 2, 67200 / 64800 together</a></small></td>"));
+    CHECK(has(html, "</i>Connected, V.34 33600 / 31200<small><a href=/ppp/status2>Multilink: lines 1 and 2, 67200 / 64800 together</a></small></td>"));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"multilink\":{\"lines\":[1,2],\"down_bps\":67200,\"up_bps\":64800}"));
+    status_init(&p1);
+    p2.ml_lines = 2; p2.ml_down_bps = 33600; p2.ml_up_bps = 31200;
+    CHECK(status_render_ports(both, 1, html, sizeof html) > 0);
+    CHECK(has(html, "<small><a href=/ppp/status2>Multilink: 1 of 2 lines, 33600 / 31200</a></small></td>") && !has(html, "status>Multilink"));
+    CHECK(status_render_json(&p2, json, sizeof json) > 0 && json_ok(json) && has(json, "\"multilink\":{\"lines\":[2],"));
+    {
+        st_call_t c;
+        const status_t *three[STATUS_PORTS] = { &p1, &p2 };
+        memset(&c, 0, sizeof c);
+        c.neg.valid = 1; c.modulation = ST_MOD_V34; c.ml_line = 1; status_add_call(&p2, &c);
+        CHECK(status_render_json(&p2, json, sizeof json) > 0 && json_ok(json) && has(json, "\"multilink_line\":1"));
+        CHECK(status_render_call_log(three, 2, 1, 0, html, sizeof html) > 0 && has(html, "\nMultilink with line 1\n"));
+        c.ml_line = 0; status_add_call(&p2, &c);
+        CHECK(status_render_call_log(three, 2, 2, 0, html, sizeof html) > 0 && !has(html, "Multilink"));
+    }
+}
+
 int main(void)
 {
+    test_multilink();
     test_hang_up();
     test_encryption_end();
     test_startup_rec();
@@ -1942,6 +2071,7 @@ int main(void)
     test_checker();
     test_idle();
     test_values();
+    test_serial();
     test_enums();
     test_escaping();
     test_calls();

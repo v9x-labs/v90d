@@ -23,6 +23,7 @@
 #include <net/if.h>
 #include <linux/if_packet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -439,7 +440,7 @@ static int upload(const uint8_t *img, size_t n, char *resp, size_t cap)
 
 int main(int argc, char **argv)
 {
-    static uint8_t new_img[60000]; size_t new_len = 0; static char fw_note[300], fw_state[300], fw_where[300], cmd[1000];
+    static uint8_t new_img[60000]; size_t new_len = 0; static char fw_note[300], fw_ask[300], fw_run[300], fw_state[300], fw_where[300], cmd[1000];
     const char *fw_nv = argc >= 6 ? argv[3] : NULL;
     static const double one[1] = { 1.0 };
     static char resp[40000], conf[300], err[CFG_ERR_MAX], post[400];
@@ -457,11 +458,27 @@ int main(int argc, char **argv)
         snprintf(fw_note, sizeof fw_note, "%s/ns_fw.restart", argv[2]);
         snprintf(fw_state, sizeof fw_state, "%s/ns_fw.state", argv[2]);
         snprintf(fw_where, sizeof fw_where, "%s/ns_fw.where", argv[2]);
-        unlink(fw_note); unlink(fw_state);
+        snprintf(fw_ask, sizeof fw_ask, "%s/ns_fw.ask", argv[2]);
+        snprintf(fw_run, sizeof fw_run, "%s/ns_fw.sh", argv[2]);
+        unlink(fw_note); unlink(fw_ask); unlink(fw_state);
+        /* The daemon takes a restart note it finds when the tool ends for a
+         * restart under way, and from then on refuses the Firmware page.
+         * Nothing restarts here, so the tool runs in a script that moves the
+         * note (fw_ask) to where the test looks for it (fw_note) before the
+         * daemon can see the tool end. The script lets go of the connection
+         * at once: the browser's answer ends when the tool closes it. */
+        f = fopen(fw_run, "w");
+        CHECK(f != NULL);
+        if (f) {
+            fprintf(f, "#!/bin/sh\nexec 4<&0\n'%s' \"$@\" <&4 4<&- &\nexec </dev/null >/dev/null 3<&- 4<&-\n"
+                       "wait $!; rc=$?\n[ ! -e '%s' ] || mv '%s' '%s'\nexit $rc\n", fw_nv, fw_ask, fw_ask, fw_note);
+            fclose(f);
+        }
+        CHECK_EQ_I(chmod(fw_run, 0755), 0);
         /* what the boot script does first, and what the daemon and the tool go by */
         snprintf(cmd, sizeof cmd, "%s -f %s where > %s", fw_nv, fw_flash, fw_where);
         CHECK_EQ_I(system(cmd), 0);
-        setenv("V90NV_FLASH", fw_flash, 1); setenv("V90NV_RESTART_NOTE", fw_note, 1);
+        setenv("V90NV_FLASH", fw_flash, 1); setenv("V90NV_RESTART_NOTE", fw_ask, 1);
         setenv("V90NV_STATE", fw_state, 1); setenv("V90D_WHERE", fw_where, 1);
     }
 
@@ -478,7 +495,7 @@ int main(int argc, char **argv)
 
     cfg_default(&c);
     strcpy(c.line_number, "5551234"); c.rings = 1;
-    c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+    c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
     c.status_port = 8080;
     CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
 
@@ -488,7 +505,7 @@ int main(int argc, char **argv)
         close(wan_fd);                          /* it may well be descriptor 3 */
         if (sv[1] != 3) { dup2(sv[1], 3); close(sv[1]); }
         close(sv[0]);
-        execl(argv[1], "v90d", "-c", conf, "-l", "fd:3", "-i", "lo", "-t", "ppp0", "-A", "", "-N", fw_nv ? fw_nv : "/nonexistent", (char *)NULL);
+        execl(argv[1], "v90d", "-c", conf, "-l", "fd:3", "-i", "lo", "-t", "ppp0", "-A", "", "-N", fw_nv ? fw_run : "/nonexistent", (char *)NULL);
         _exit(127);
     }
     close(sv[1]); line_fd = sv[0];
@@ -549,7 +566,7 @@ int main(int argc, char **argv)
     CHECK(http("GET / HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     CHECK(strstr(resp, "<th>Compressed to caller</th><td>Deflate") != NULL);
     CHECK(http("GET /settings HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
-    CHECK(strstr(resp, "<select name=\"compression\">") != NULL);
+    CHECK(strstr(resp, "<select name=\"mppe\">") != NULL);
 
     /* the page's live values, with the levels of the received signal, and on
      * request of the sent one; the log has the call's line at connect */
@@ -566,7 +583,7 @@ int main(int argc, char **argv)
     run_ms(4000);                                       /* the last seconds of a call are not in its figures */
 
     /* 3. the settings form during the call: accepted, written once the line is free */
-    body = "number=42&busy_chance=0&service=archive&compression=off";
+    body = "number=42&busy_chance=0&service=archive&deflate=0&mppc=0";
     snprintf(post, sizeof post, "POST /settings HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
              (int)strlen(body), body);
     CHECK(http(post, resp, sizeof resp) > 0);
@@ -594,7 +611,11 @@ int main(int argc, char **argv)
         CHECK(strstr(resp, " 400 ") != NULL && strstr(resp, "checksum is wrong") != NULL);
         run_ms(300);
         CHECK(!flash_is(0x2E0200, new_img, 64) && access(fw_note, F_OK) != 0);
-        CHECK(upload(new_img, new_len, resp, sizeof resp) > 0);
+        for (i = 0; i < 50; i++) {      /* 409 until the daemon has seen the refused one's tool end */
+            CHECK(upload(new_img, new_len, resp, sizeof resp) > 0);
+            if (!strstr(resp, " 409 ")) break;
+            usleep(20000); run_ms(100);
+        }
         CHECK(strstr(resp, " 200 ") != NULL && strstr(resp, "being written to the flash now") != NULL);
         for (i = 0; i < 100 && access(fw_note, F_OK) != 0; i++) run_ms(100);
         CHECK(access(fw_note, F_OK) == 0);
@@ -624,7 +645,7 @@ int main(int argc, char **argv)
      * our socket), and the answer goes back as if that server had given it */
     CHECK(file_has(conf, "service = archive"));
     CHECK(file_has(conf, "v92 = on"));
-    CHECK(file_has(conf, "compression = off"));
+    CHECK(file_has(conf, "deflate = off") && file_has(conf, "mppc = off"));
     CHECK(http("GET /status.json HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     CHECK(strstr(resp, "\"service\":\"archive\"") != NULL);
     CHECK(strstr(resp, "\"v92\":true") != NULL);
@@ -703,7 +724,11 @@ int main(int argc, char **argv)
         run_ms(300);
         CHECK(flash_is(0x060000, "\xF9\x7A\xC9\x23", 4) && access(fw_note, F_OK) != 0);
         snprintf(cmd, sizeof cmd, "%sContent-Length: 13\r\n\r\nconfirm=stock", STOCK);
-        CHECK(http(cmd, resp, sizeof resp) > 0);
+        for (i = 0; i < 50; i++) {      /* as with the upload */
+            CHECK(http(cmd, resp, sizeof resp) > 0);
+            if (!strstr(resp, " 409 ")) break;
+            usleep(20000); run_ms(100);
+        }
         CHECK(strstr(resp, " 200 ") != NULL && strstr(resp, "restarting into the stock firmware") != NULL);
         for (i = 0; i < 100 && access(fw_note, F_OK) != 0; i++) run_ms(100);
         CHECK(access(fw_note, F_OK) == 0);
@@ -731,7 +756,7 @@ int main(int argc, char **argv)
         c.port2.service = CFG_SERVICE_DREAMCAST;   /* port 2 is a game console's */
         c.webtv_server = CFG_WTV_ZEFIE;            /* the WebTV server: WebTV for Dreamcast's too */
         c.port2.dc_now = 1;                         /* and reports to Dreamcast Now */
-        c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+        c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
         c.status_port = 8080;
         CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
         CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
@@ -1123,7 +1148,7 @@ int main(int argc, char **argv)
         { FILE *f = fopen(nowcmd, "w"); if (f) { fprintf(f, "#!/bin/sh\n: > %s\n", mark); fclose(f); chmod(nowcmd, 0755); } }
         cfg_default(&c);
         strcpy(c.line_number, "5551234"); c.rings = 1;
-        c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland"); c.auth = CFG_AUTH_CHAP;
+        c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland"); c.auth = CFG_AUTH_LOGIN;
         c.service = CFG_SERVICE_INTERNET; c.dc_now = 1; c.dc_lan = 1; c.dc_upnp = 1; c.dc_iwango = 1;
         { char pf[320]; FILE *f; snprintf(pf, sizeof pf, "%s/ns_inert.vpn", argv[2]); f = fopen(pf, "w"); if (f) { fputs("client\nremote a 1\n", f); fclose(f); } }
         c.status_port = 8080;
@@ -1415,7 +1440,7 @@ int main(int argc, char **argv)
         { char tried[320]; snprintf(tried, sizeof tried, "%s.tried", fetched); unlink(tried); }
         cfg_default(&c);
         strcpy(c.line_number, "5551234"); c.rings = 1; c.status_port = 8080;
-        c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+        c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
         CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
         CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
         snprintf(lanlog, sizeof lanlog, "%s/ns_bbs.log", argv[2]);
@@ -1488,7 +1513,7 @@ int main(int argc, char **argv)
         CHECK(file_has(lanlog, "bbs: fetched list with 3 boards"));
         CHECK(file_has(live, "newboard"));
         CHECK(http("GET /bbs HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
-        CHECK(strstr(resp, "<td><code>newboard</code></td><td>227 639 2627</td>") != NULL);
+        CHECK(strstr(resp, "<td><code>newboard</code></td><td><a href=/services#board>227 639 2627</a></td>") != NULL);
         CHECK(strstr(resp, "n.example") == NULL);
         CHECK(strstr(resp, "Boards 1 to 3 of 3") != NULL);
         /* the page's search, by name or by number; a page past the end */
@@ -1577,7 +1602,7 @@ int main(int argc, char **argv)
         unlink(live); unlink(infolive);
         cfg_default(&c);
         strcpy(c.line_number, "5551234"); c.rings = 1; c.status_port = 8080; c.svc_menu = 1;
-        c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+        c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
         CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
         CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
         snprintf(lanlog, sizeof lanlog, "%s/ns_menu.log", argv[2]);
@@ -1662,6 +1687,84 @@ int main(int argc, char **argv)
         CHECK(wait_ip(60000) > 0);
         CHECK(file_has(lanlog, "menu: Start PPP"));
         hang_up();
+        quiet_exit = 1;
+        kill(pid, SIGTERM);
+        for (i = 0; i < 400 && !dead; i++) step(0);
+        close(line_fd);
+        CHECK_EQ_I(waitpid(pid, &st, 0), pid);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+    /* 13c. a phone port as a serial port ([line] serial_port): a computer's
+     * modem commands are answered while the line is on hook, a call rings
+     * there and is answered (S0), data go both ways, the computer hangs up,
+     * and with nobody connected the same number is PPP. */
+    {
+        static char lanlog[300], got[4096]; size_t got_n; int host, seen;
+        struct sockaddr_in sa;
+        cfg_default(&c);
+        strcpy(c.line_number, "5551234"); c.rings = 1; c.status_port = 8080; c.serial_port = 2217;
+        c.auth = CFG_AUTH_LOGIN; c.logins = CFG_LOGIN_CHAP; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
+        CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
+        CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+        snprintf(lanlog, sizeof lanlog, "%s/ns_ser.log", argv[2]);
+        unlink(lanlog);
+        pid = fork();
+        if (pid == 0) {
+            int a = fcntl(sv[1], F_DUPFD, 20), lfd = open(lanlog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            dup2(a, 3); if (lfd >= 0) dup2(lfd, 2);
+            for (i = 4; i < 64; i++) close(i);
+            execl(argv[1], "v90d", "-c", conf, "-l", "fd:3", "-i", "lo", "-t", "ppp0", "-A", "", "-B", "/dev/null", "-b", "", (char *)NULL);
+            _exit(127);
+        }
+        close(sv[1]);
+        line_fd = sv[0]; idle_fd = -1;
+        dead = quiet_exit = 0; hook = modem_on = 0; blk_n = 0; c_tx = 0; c_rx_pw = 0;
+        channel_init(&CH, &cc);
+        memset(prev_tx, 0xFF, sizeof prev_tx);
+        run_ms(1500);
+        host = socket(AF_INET, SOCK_STREAM, 0);
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET; sa.sin_port = htons(2217); sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK_EQ_I(connect(host, (struct sockaddr *)&sa, sizeof sa), 0);
+        /* the call runs faster than the clock on the wall: no octet may wait for an acknowledgement */
+        i = 1; CHECK_EQ_I(setsockopt(host, IPPROTO_TCP, TCP_NODELAY, &i, sizeof i), 0);
+#define HOST_SAYS(s) CHECK_EQ_I(send(host, s, strlen(s), MSG_NOSIGNAL), (int)strlen(s))
+#define HOST_SEES(want, ms) do { \
+        for (i = 0, seen = 0; i < (ms) && !dead && !seen; i += 20) { \
+            ssize_t r = recv(host, got + got_n, sizeof got - got_n, MSG_DONTWAIT); \
+            if (r > 0) got_n += (size_t)r; \
+            seen = memmem(got, got_n, want, strlen(want)) != NULL; \
+            if (!seen) { run_ms(20); usleep(1000); } \
+        } \
+        CHECK(seen); } while (0)
+        got_n = 0; HOST_SAYS("ATS0=1\r"); HOST_SEES("OK", 1000);
+        got_n = 0;
+        hook = 1; run_ms(500);
+        dial("5551234"); HOST_SEES("RING", 10000);
+        {   /* it answers with the first ring */
+            caller_cfg_t t;
+            caller_cfg_default(&t);
+            t.raw_rx = bt_rx; t.raw_tx = bt_tx;
+            caller_init(&C, &t);
+            modem_on = 1; bt_got_n = bt_at = bt_n = 0;
+        }
+        HOST_SEES("CONNECT", 30000); run_ms(1000);
+        got_n = 0; bt_type("from the caller"); HOST_SEES("from the caller", 5000);
+        HOST_SAYS("from the computer"); CHECK(bt_wait("from the computer", 5000));
+        run_ms(1500); got_n = 0; HOST_SAYS("+++"); run_ms(1500); HOST_SEES("OK", 1000);
+        got_n = 0; HOST_SAYS("ATH\r"); HOST_SEES("OK", 15000);
+        hang_up();
+        close(host);
+        run_ms(500);
+        CHECK(file_has(lanlog, "the computer has gone (closed)"));
+        hook = 1; run_ms(500);
+        dial("5551234");
+        run_ms(3000 + 2000 + 300);
+        start_modem(0);
+        CHECK(wait_ip(60000) > 0);
+        hang_up();
+#undef HOST_SAYS
+#undef HOST_SEES
         quiet_exit = 1;
         kill(pid, SIGTERM);
         for (i = 0; i < 400 && !dead; i++) step(0);
@@ -1782,7 +1885,7 @@ int main(int argc, char **argv)
         /* (e) the page: the owner's rows and Netstalgia's list */
         CHECK(http("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
         CHECK(strstr(resp, "name=\"snum1\" size=\"13\" maxlength=\"15\" value=\"5550002\"") != NULL);
-        CHECK(strstr(resp, "<tr><td>13855961775</td><td>NWN</td><td>raw</td><td>nwn.example:5000</td></tr>") != NULL);
+        CHECK(strstr(resp, "<td><a href=#dialing>13855961775</a></td><td><a href=#dialing>NWN</a></td><td>raw</td><td>nwn.example:5000</td></tr>") != NULL);
         /* (f) the switch off: Netstalgia's numbers no longer answer, the owner's do */
         snprintf(post, sizeof post, "POST /services HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
                  (int)strlen(body), body);
@@ -1791,9 +1894,20 @@ int main(int argc, char **argv)
         run_ms(500);
         CHECK_EQ_I(bt_call("13855961775"), 0);
         hang_up();
+        /* (g) the marks of the Dialplan page: settings saved in a call are gone through when the line is free */
+        CHECK(http("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+        CHECK(!strstr(resp, "Being checked") && !strstr(resp, "Never reached"));
         CHECK_EQ_I(bt_call("5550002"), 1);
         CHECK(bt_wait("Calling Talker ...", 5000));
+        CHECK(http("POST /line HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\r\nnumber=555",
+                   resp, sizeof resp) > 0);
+        CHECK(strstr(resp, " 303 ") != NULL || strstr(resp, "Settings saved") != NULL);
+        run_ms(500);
+        CHECK(http("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+        CHECK(strstr(resp, "Being checked") && !strstr(resp, "Never reached"));
         hang_up();
+        CHECK(http("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+        CHECK(!strstr(resp, "Being checked") && strstr(resp, "Never reached: <a href=#line1>555</a> (Line 1) connects first"));
         quiet_exit = 1;
         kill(pid, SIGTERM);
         for (i = 0; i < 400 && !dead; i++) step(0);
@@ -1935,7 +2049,7 @@ int main(int argc, char **argv)
         static char lanlog[300], ruleset[300], cmd[700];
         cfg_default(&c);
         strcpy(c.line_number, "5551234"); c.rings = 1; c.status_port = 8080; c.service = CFG_SERVICE_WEBTV;
-        c.auth = CFG_AUTH_CHAP; c.n_users = 1; strcpy(c.users[0].name, "bob"); strcpy(c.users[0].secret, "builder");
+        c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "bob"); strcpy(c.users[0].secret, "builder");
         c.log_level = CFG_LOG_DEBUG;        /* for the PPP trace, (e) below */
         CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
         CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);

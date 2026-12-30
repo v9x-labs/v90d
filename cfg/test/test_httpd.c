@@ -161,12 +161,28 @@ static int code_of_n(const void *req, size_t n)
 }
 static int code_of(const char *req) { return code_of_n(req, strlen(req)); }
 
+/* the body of a page, empty if its answer is not 200 */
+static const char *got(const char *uri)
+{
+    char q[120]; const char *b;
+    snprintf(q, sizeof q, "GET %s HTTP/1.0\r\n\r\n", uri);
+    if (code_of(q) != 200 || !(b = strstr(resp, "\r\n\r\n"))) return "";
+    return b + 4;
+}
+/* a PPP page: what it was asked for; there is no log of call 9 */
+static int ppp_stub(void *ctx, int what, int port, uint32_t call, int group, char *buf, size_t cap)
+{
+    (void)ctx;
+    if (call == 9) return STATUS_NO_CALL;
+    return snprintf(buf, cap, "ppp %d %d %u %d", what, port, (unsigned)call, group);
+}
+
 static void fixture(void)
 {
     st_call_t call;
     int i;
     cfg_default(&C);
-    C.auth = CFG_AUTH_CHAP;
+    C.auth = CFG_AUTH_LOGIN;
     C.n_users = 2;
     strcpy(C.users[0].name, "alice"); strcpy(C.users[0].secret, "TOPSECRET-A");
     strcpy(C.users[1].name, "bob");   strcpy(C.users[1].secret, "TOPSECRET-B");
@@ -1033,9 +1049,9 @@ static void test_settings_post(void)
     CHECK(memcmp(&C, &before, sizeof C) == 0);
     CHECK_EQ_I(post("", "busy_chance=101"), 400);
     CHECK(strstr(resp, "Not saved:</b> [line] busy_chance: 101 is out of range 0..100</p>") != NULL);
-    CHECK_EQ_I(post("", "auth=none&user0=&user1=&auth=chap"), 400);       /* (auth twice: malformed) */
+    CHECK_EQ_I(post("", "auth=none&user0=&user1=&auth=login"), 400);       /* (auth twice: malformed) */
     CHECK_EQ_I(post("", "user0=&user1="), 400);
-    CHECK(strstr(resp, "[ppp] auth: chap needs at least one user") != NULL);
+    CHECK(strstr(resp, "[ppp] auth: login needs at least one user") != NULL);
     CHECK(memcmp(&C, &before, sizeof C) == 0);
 
     /* a body that is not a form of ours: plain 400 */
@@ -1275,7 +1291,7 @@ static void test_settings_size(void)
         n = snprintf(big, sizeof big, "number=%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A%%2A"
                      "&tones=eu&rings=10&busy_chance=100&drop_mean=10080&session_limit=10080"
                      "&idle_timeout=10080&mods=1&mod_v90=1&mod_v22bis=1&mod_v22=1&mod_v21=1"
-                     "&max_downstream=56000&max_upstream=48000&mod_v92=0&auth=chap");
+                     "&max_downstream=56000&max_upstream=48000&mod_v92=0&auth=login");
         for (i = 0; i < CFG_MAX_USERS; i++) {
             n += snprintf(big + n, sizeof big - (size_t)n, "&user%d=%c", i, 'a' + i);
             for (k = 1; k < CFG_NAME_MAX; k++) n += snprintf(big + n, sizeof big - (size_t)n, "%%22");
@@ -1487,10 +1503,38 @@ static void test_settings_origin(void)
     CHECK_EQ_I(code_of("GET /settings HTTP/1.1\r\nHost: 10.0.0.7:8080\r\n\r\n"), 200);
     CHECK_EQ_I(code_of("GET /config HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n"), 200);
     CHECK_EQ_I(code_of("GET /log HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n"), 200);
+    /* the network time's details: not there without their function */
+    CHECK_EQ_I(code_of("GET /ntp.txt HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n"), 404);
+    httpd_on_ntp(&H, diag_stub);
+    CHECK_EQ_I(code_of("GET /ntp.txt HTTP/1.1\r\nHost: evil.example\r\n\r\n"), 403);
+    CHECK(exchange("GET /ntp.txt HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, " 200 ") && strstr(resp, "Content-Type: text/plain") && strstr(resp, "DIAGTEST line two"));
+    httpd_on_ntp(&H, NULL);
     CHECK_EQ_I(code_of("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"), 200);     /* the status page tells no secrets */
     CHECK_EQ_I(sv.calls, calls);
+    /* the PPP pages: not there without their function; they name users */
+    CHECK_EQ_I(code_of("GET /ppp/status HTTP/1.0\r\n\r\n"), 404);
+    httpd_on_ppp(&H, ppp_stub, NULL);
+    {
+        static const char *const page[] = { "/ppp/status", "/ppp/status2", "/ppp/log?port=1&call=5", "/ppp/log.txt?port=1&call=5" };
+        char q[120]; int k;
+        for (k = 0; k < 4; k++) {
+            snprintf(q, sizeof q, "GET %s HTTP/1.1\r\nHost: evil.example\r\n\r\n", page[k]); CHECK_EQ_I(code_of(q), 403);
+            snprintf(q, sizeof q, "GET %s HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n", page[k]); CHECK_EQ_I(code_of(q), 200);
+        }
+    }
+    CHECK(!strcmp(got("/ppp/status"), "ppp 0 1 0 0")); CHECK(!strcmp(got("/ppp/status2"), "ppp 0 2 0 0"));
+    CHECK(!strcmp(got("/ppp/log?port=2&call=5"), "ppp 1 2 5 0")); CHECK(!strcmp(got("/ppp/log?group=3&call=5&port=1"), "ppp 1 1 5 3"));
+    CHECK(!strcmp(got("/ppp/log.txt?port=1&call=7"), "ppp 2 1 7 0")); CHECK(strstr(resp, "text/plain") != NULL);
+    CHECK_EQ_I(code_of("GET /ppp/log?port=1&call=9 HTTP/1.0\r\n\r\n"), 404);     /* the stub has none */
+    CHECK_EQ_I(code_of("GET /ppp/log HTTP/1.0\r\n\r\n"), 404); CHECK_EQ_I(code_of("GET /ppp/log?port=1 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("GET /ppp/log?port=1&call=5&group=x HTTP/1.0\r\n\r\n"), 404); CHECK_EQ_I(code_of("GET /ppp/log?port=1&call=5&a=1 HTTP/1.0\r\n\r\n"), 404);
+    CHECK_EQ_I(code_of("POST /ppp/status HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
     /* with an admin password a name is fine: the hostile page has no credentials */
     strcpy(C.admin_password, "pw");
+    CHECK(code_of("GET /ppp/log.txt?port=1&call=5 HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n") != 200);
+    CHECK(code_of("GET /ppp/status HTTP/1.1\r\nHost: 10.0.0.7\r\n\r\n") != 200);
+    httpd_on_ppp(&H, NULL, NULL);
     CHECK_EQ_I(post("Host: v90d.lan\r\nOrigin: http://v90d.lan\r\nAuthorization: Basic YWRtaW46cHc=\r\n", "rings=2"), 303);
     CHECK_EQ_I(post("Host: v90d.lan\r\n", "rings=2"), 401);
     C = before;
@@ -1996,14 +2040,14 @@ static void test_two_ports(void)
     /* the Consoles tab shows for a dreamcast or a saturn port, and the page
      * carries both the dreamcast switches and the saturn one */
     C.port2.service = CFG_SERVICE_DREAMCAST;
-    len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    len = exchange("GET /profiles HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a>") != NULL);         /* down the side of the Services pages */
     len = exchange("GET /dreamcast2 HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(parse_resp(resp, len, &r) && r.code == 200 && strstr(resp, "<select name=\"dreamcast_lan\">") != NULL
           && strstr(resp, "<select name=\"saturn_matchmaking\">") != NULL);
     C.port2.service = CFG_SERVICE_INTERNET;
     C.service = CFG_SERVICE_SATURN;
-    len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    len = exchange("GET /profiles HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/dreamcast\">Consoles</a>") != NULL);         /* down the side of the Services pages */
     len = exchange("GET /bbs HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/l2tp\">L2TP</a><a href=\"/webtv\">WebTV</a><a class=\"sel\" aria-current=page href=\"/bbs\">BBS Directory</a><a href=\"/dreamcast\">Consoles</a>") != NULL);
@@ -3634,7 +3678,7 @@ static void test_settings_fuzz(void)
         "Authorization: Basic YWRtaW46cHc=\r\nContent-Type: application/x-www-form-urlencoded\r\n"
         "Content-Length: 47\r\n\r\nnumber=5551234&user3=dave&pass3=d%20d&mod_v21=0",
         "POST /settings HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-        "Content-Length: 40\r\n\r\nauth=pap&user0=&pass0=&admin_password=pw",
+        "Content-Length: 40\r\n\r\nauth=none&user0=&pass0=&admin_password=p",
         "GET /settings?saved=1 HTTP/1.0\r\nAuthorization: Basic YWRtaW46cHc=\r\n\r\n",
         "POST /settings HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\n"
         "Authorization: Basic YWRtaW46cHc=\r\nContent-Length: 21\r\n\r\nadmin_clear=1&rings=2",
@@ -3807,8 +3851,8 @@ static void test_bbs_page(void)
     CHECK_EQ_I(code_of("POST /bbs HTTP/1.0\r\nContent-Length: 0\r\n\r\n"), 405);
     /* the other pages lead to it (the Services section) */
     len = exchange("GET / HTTP/1.0\r\n\r\n", resp, sizeof resp);
-    CHECK(strstr(resp, "<a href=\"/services\">Services</a>") != NULL);
-    len = exchange("GET /services HTTP/1.0\r\n\r\n", resp, sizeof resp);
+    CHECK(strstr(resp, "<a href=\"/profiles\">Services</a>") != NULL);
+    len = exchange("GET /profiles HTTP/1.0\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<a href=\"/bbs\">BBS Directory</a>") != NULL);
     httpd_on_bbs(&H, NULL, NULL);
 }

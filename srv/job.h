@@ -24,6 +24,7 @@ typedef struct {
 #define JOB_CLOSE_REST 1u   /* every descriptor from 3 (or nfd, if more) to 1023 is closed in the child */
 #define JOB_SETSID     2u   /* the child is a session of its own (setsid) */
 #define JOB_PATH       4u   /* a prog without '/' is looked for in PATH, as execvp does */
+#define JOB_WITH_US    8u   /* the program gets SIGTERM when this process ends, however it ends */
 
 /* job_poll, job_wait */
 #define JOB_NONE    (-2)    /* nothing started, or it was reaped already */

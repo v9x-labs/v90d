@@ -37,7 +37,7 @@ static void test_v22bis_lapm(void)
     call_begin(&sc, &cc, &line_clean);
     CHECK(run_until(p_ended, 30000) > 0);
     CHECK_EQ_I(status()->end_reason, DCE_END_NO_CARRIER);
-    CHECK(!D.v42_on && !D.ppp_up);
+    CHECK(!D.line.now.v42_on && !D.ppp_up);
     sc.exact_conn = V90M_CONN_HST;
     sc.modulations = V90M_MOD_V22 | V90M_MOD_HST;
     sc.options |= V90M_OPT_HST_XID;
@@ -45,7 +45,7 @@ static void test_v22bis_lapm(void)
     call_begin(&sc, &cc, &line_clean);
     CHECK(run_until(p_ended, 30000) > 0);
     CHECK_EQ_I(status()->end_reason, DCE_END_NO_CARRIER);
-    CHECK(D.v42_on && !D.ppp_up);
+    CHECK(D.line.now.v42_on && !D.ppp_up);
     server_cfg(&sc); client_cfg(&cc);
     sc.exact_conn = V90M_CONN_V22BIS;
     cc.v42.lapm.v44_tx = cc.v42.lapm.v44_rx = 0;       /* a caller from before V.44 */
@@ -683,7 +683,7 @@ static int p_cli_terminated(void) { return C.ppp.terminated; }
 static int want_rt = 1;
 static int p_retrained(void)
 {
-    return v90m__answer(D.modem)->retrains == want_rt && !v90m__answer(D.modem)->retraining && C.retrains == want_rt && C.stage == CALLER_ST_P34
+    return v90m__answer(D.line.modem)->retrains == want_rt && !v90m__answer(D.line.modem)->retraining && C.retrains == want_rt && C.stage == CALLER_ST_P34
         && C.p34.tx_ready && C.p34.rx_ready;
 }
 
@@ -766,6 +766,17 @@ static void test_other_endings(void)
            dce_end_name(s->end_reason), s->v42_reason);
     CHECK_EQ_I(s->end_reason, DCE_END_V42_FAILED);
     CHECK_EQ_I(s->v42_reason, V42LAPM_R_N400);
+    {
+        char b[80];
+        dce_status_t e = *s;
+        CHECK(!strcmp(dce_end_text(&e, b, sizeof b), "error control failed (reason 4, no answer)"));
+        e.v42_reason = V90M_EC_R_COMPRESSION;
+        CHECK(!strcmp(dce_end_text(&e, b, sizeof b), "error control failed (reason 17, compression error)"));
+        e.v42_reason = 99;                     /* one a later library adds */
+        CHECK(!strcmp(dce_end_text(&e, b, sizeof b), "error control failed (reason 99)"));
+        e.end_reason = DCE_END_LOCAL;          /* any other ending: its name alone */
+        CHECK(!strcmp(dce_end_text(&e, b, sizeof b), "local hangup"));
+    }
     check_all_down();
 
     /* nobody there at all */
@@ -1013,13 +1024,13 @@ static void test_v90_caller_hangs_up(void)
     CHECK(run_until(p_cli_p34, 30000) > 0);
     run_ms(1000);
     CHECK_EQ_I(status()->state, DCE_TRAINING);
-    CHECK_EQ_I(v90m__answer(D.modem)->phase, ANS_P3);
+    CHECK_EQ_I(v90m__answer(D.line.modem)->phase, ANS_P3);
     caller_hangup(&C);
     t = run_until(p_ended, 30000);
     CHECK(t > 0);
     s = status();
     printf("    during Phase 3: ended after %.1f s: %s (modem error %d)\n", t / 1000.0,
-           dce_end_name(s->end_reason), v90m__answer(D.modem)->p34.error);
+           dce_end_name(s->end_reason), v90m__answer(D.line.modem)->p34.error);
     CHECK_EQ_I(s->end_reason, DCE_END_NO_CARRIER);
     CHECK_EQ_I(s->modulation, ANS_MOD_NONE);
     CHECK_EQ_I(s->online_ms, 0);
@@ -1143,7 +1154,7 @@ static void test_v90_endings(void)
             if (status()->retraining) {
                 seen_rt = 1;
                 CHECK_EQ_I((int)status()->retrains, 1);
-                if (D.stopped) {
+                if (D.line.now.stopped) {
                     CHECK_EQ_I((int)dce_stop_log(&D, lg, DCE_STOP_LOG, &total), 1); CHECK_EQ_I((int)total, 1);
                     CHECK_EQ_I(lg[0].open, 1); CHECK_EQ_I(lg[0].retrain, 1); CHECK_EQ_I(lg[0].tx_after, 0);
                 }
@@ -1163,7 +1174,7 @@ static void test_v90_endings(void)
         printf("    caller retrains: data again after %d ms, state %d, %d bit/s down, %d up\n",
                t, (int)s->state, s->bitrate, s->rx_bitrate);
         CHECK(t > 0);
-        CHECK_EQ_I(v90m__answer(D.modem)->retrains, 1);
+        CHECK_EQ_I(v90m__answer(D.line.modem)->retrains, 1);
         CHECK_EQ_I(s->state, DCE_ONLINE);
         CHECK(traffic(TEXT, 20, 20, 60000, r) > 0);
         CHECK_EQ_I(status()->state, DCE_ONLINE);
@@ -1175,7 +1186,7 @@ static void test_v90_endings(void)
     {
         long r[2];
         dce_stop_t k;
-        CHECK_EQ_I(answer_retrain(v90m__answer(D.modem)), 0);
+        CHECK_EQ_I(answer_retrain(v90m__answer(D.line.modem)), 0);
         t = run_until(p_retrained, 30000);
         printf("    we retrain: data again after %d ms\n", t);
         CHECK(t > 0);
@@ -1252,8 +1263,8 @@ static void check_ppp_rates(const dce_status_t *s, uint32_t cfg_restart)
 
     CHECK_EQ_I((int)D.ppp.cfg.restart_ms, (int)restart);
     CHECK_EQ_I((int)D.ppp.lcp.restart_ms, (int)restart);
-    CHECK_EQ_I((int)D.ppp.ipcp.restart_ms, (int)restart);
-    CHECK_EQ_I((int)D.ppp.ccp.restart_ms, (int)restart);
+    CHECK_EQ_I((int)D.ppp.b->ipcp.restart_ms, (int)restart);
+    CHECK_EQ_I((int)D.ppp.b->ccp.restart_ms, (int)restart);
     CHECK_EQ_I((int)D.ppp.cfg.comp_reset_ms, (int)(restart + 15000000u / tx + 15000000u / rx));
     CHECK_EQ_I((int)D.ppp.comp_queue, (int)q);
 }
@@ -1290,7 +1301,7 @@ static void test_v90_rate_change_ppp(void)
         CHECK_EQ_I(p34a_renegotiate(&C.p34, 0, 0), 0);
         run_ms(2000);
         s = status();
-        v90m_get_state(D.modem, &ms);
+        v90m_get_state(D.line.modem, &ms);
         CHECK_EQ_I(C.p34.renegs, 1);
         CHECK_EQ_I(s->state, DCE_ONLINE);
         CHECK_EQ_I(s->bitrate, before);
@@ -1303,7 +1314,7 @@ static void test_v90_rate_change_ppp(void)
 
     /* to a lower one: everything derived from it moves, and PPP goes on
      * where it was (no new negotiation, the same session) */
-    sent = D.ppp.cnt.tx_ip;
+    sent = D.ppp.b->cnt.tx_ip;
     n = s->rate_changes;
     CHECK_EQ_I(p34a_renegotiate(&C.p34, C.p34.cfg.Kd - 6, 0), 0);
     run_ms(2000);
@@ -1318,8 +1329,8 @@ static void test_v90_rate_change_ppp(void)
     check_ppp_rates(s, 1);
     CHECK_EQ_I(D.ppp.phase, PPP_PHASE_NETWORK);
     CHECK_EQ_I(D.ppp.lcp.state, PPP_FSM_OPENED);
-    CHECK_EQ_I(D.ppp.ipcp.state, PPP_FSM_OPENED);
-    CHECK(D.ppp.cnt.tx_ip >= sent);
+    CHECK_EQ_I(D.ppp.b->ipcp.state, PPP_FSM_OPENED);
+    CHECK(D.ppp.b->cnt.tx_ip >= sent);
 
     /* and the caller's V.34 upstream alone, as the answering modem does on a
      * line gone noisy (libv90modem modem/sup90d.c: a lower rate in our MP,
@@ -1327,11 +1338,11 @@ static void test_v90_rate_change_ppp(void)
     {
         v90m_state ms;
         int down = s->bitrate, up = s->rx_bitrate;
-        v90m__answer(D.modem)->p34.mp.max_rate = (uint8_t)(up / 2400 - 2);
-        CHECK_EQ_I(v90m_renegotiate(D.modem), V90M_OK);
+        v90m__answer(D.line.modem)->p34.mp.max_rate = (uint8_t)(up / 2400 - 2);
+        CHECK_EQ_I(v90m_renegotiate(D.line.modem), V90M_OK);
         run_ms(2000);
         s = status();
-        v90m_get_state(D.modem, &ms);
+        v90m_get_state(D.line.modem, &ms);
         printf("    renegotiated %d -> %d bit/s up, down as it was\n", up, ms.rx_bps);
         CHECK_EQ_I(ms.rx_bps, up - 4800);
         CHECK_EQ_I(s->bitrate, down);
@@ -1481,7 +1492,7 @@ static void test_v90_alaw(void)
         CHECK(traffic(RANDOM, 30, 15, 60000, r));
         CHECK_EQ_I(F[DN].n_bad + F[UP].n_bad, 0);
         show_rates2("incompressible, both ways at once:", r, s);
-        printf("    (frames damaged upstream: %lu; rate lowered %d times, now %d bit/s up; receiver error %d, limit %d, at connect SNR %d)\n", status()->lapm_rx_bad, v90m__answer(D.modem)->p34.rate_drops, v90m__answer(D.modem)->p34.up_rate, (int)v90m__answer(D.modem)->p34.up.rx.mse, (int)v90m__answer(D.modem)->p34.up.mse_limit, (int)v90m__answer(D.modem)->p34.snr_db10);
+        printf("    (frames damaged upstream: %lu; rate lowered %d times, now %d bit/s up; receiver error %d, limit %d, at connect SNR %d)\n", status()->lapm_rx_bad, v90m__answer(D.line.modem)->p34.rate_drops, v90m__answer(D.line.modem)->p34.up_rate, (int)v90m__answer(D.line.modem)->p34.up.rx.mse, (int)v90m__answer(D.line.modem)->p34.up.mse_limit, (int)v90m__answer(D.line.modem)->p34.snr_db10);
         CHECK(r[DN] * 800 / s->bitrate >= 88);
         caller_hangup(&C);
         CHECK(run_until(p_ended, 5000) > 0);
@@ -1504,7 +1515,7 @@ static void v92_cfgs(dce_cfg_t *sc, caller_cfg_t *cc)
 static int want_rt92 = 1;
 static int p_retrained92(void)
 {
-    return v90m__answer(D.modem)->retrains == want_rt92 && !v90m__answer(D.modem)->retraining && C.vc.retrains == want_rt92
+    return v90m__answer(D.line.modem)->retrains == want_rt92 && !v90m__answer(D.line.modem)->retraining && C.vc.retrains == want_rt92
         && !C.vc.retraining && v92call_data(&C.vc) && status()->modem_connected;
 }
 
@@ -1546,7 +1557,7 @@ static void test_v92_lapm(void)
     check_v92_online(s);
     /* V.92 9.3.1: the caller sent no ODP, and it is LAPM all the same */
     CHECK_EQ_I(C.odp_bypass, 1);
-    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.modem)), 1);
+    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.line.modem)), 1);
     CHECK_EQ_I(s->v42_state, V42EC_CONNECTED);
     CHECK_EQ_I(s->error_control, 1);
     CHECK_EQ_I(s->comp_tx, 1);
@@ -1613,14 +1624,14 @@ static void test_v92_lapm(void)
     printf("    caller renegotiates: %d bit/s down, %d up, state %d\n", s->bitrate, s->rx_bitrate, (int)s->state);
     CHECK_EQ_I(s->state, DCE_ONLINE);
     CHECK_EQ_I(s->modulation, ANS_MOD_V92);
-    CHECK_EQ_I(v90m__answer(D.modem)->retrains, 0);
+    CHECK_EQ_I(v90m__answer(D.line.modem)->retrains, 0);
     CHECK(traffic(TEXT, 20, 20, 60000, r) > 0);
 
     /* our receiver asks for less (as its bad frame watch does): a rate
      * renegotiation of ours that changes the upstream rate alone, and the
      * status follows it */
-    v90m__answer(D.modem)->u.v92.cfg.max_up_rate = 30000;
-    CHECK_EQ_I(v92d_renegotiate(&v90m__answer(D.modem)->u.v92), 0);
+    v90m__answer(D.line.modem)->u.v92.cfg.max_up_rate = 30000;
+    CHECK_EQ_I(v92d_renegotiate(&v90m__answer(D.line.modem)->u.v92), 0);
     run_ms(9000);       /* the CPd design is paced for the unit's processor (V92_DESIGN_PACE) */
     s = status();
     printf("    we renegotiate with a ceiling of 30000: %d bit/s down, %d up, state %d\n", s->bitrate, s->rx_bitrate, (int)s->state);
@@ -1649,7 +1660,7 @@ static void test_v92_lapm(void)
 
     /* we retrain (9.7.1) */
     want_rt92 = 2;
-    CHECK_EQ_I(answer_retrain(v90m__answer(D.modem)), 0);
+    CHECK_EQ_I(answer_retrain(v90m__answer(D.line.modem)), 0);
     t = run_until(p_retrained92, 40000);
     s = status();
     printf("    we retrain: data again after %d ms, state %d, %d bit/s down, %d up\n",
@@ -1772,7 +1783,7 @@ static void test_v92_other(void)
     CHECK_EQ_I(s->modulation, ANS_MOD_V90);
     CHECK_EQ_I(C.vc.d_v92, 0);
     CHECK_EQ_I(C.odp_bypass, 0);
-    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.modem)), 0);
+    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.line.modem)), 0);
     CHECK_EQ_I(s->error_control, 1);
 
     /* callers without V.92 against the V.92-enabled server: the V.90 modem
@@ -1787,7 +1798,7 @@ static void test_v92_other(void)
     CHECK_EQ_I(s->modulation, ANS_MOD_V90);
     CHECK_EQ_I(s->bitrate, 50666);
     CHECK(s->rx_bitrate >= 19200 && s->rx_bitrate <= 33600);
-    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.modem)), 0);
+    CHECK_EQ_I(answer_odp_bypass(v90m__answer(D.line.modem)), 0);
     CHECK_EQ_I(s->error_control, 1);
     CHECK(traffic(RANDOM, 20, 10, 60000, r));
     CHECK_EQ_I(F[DN].n_bad + F[UP].n_bad, 0);

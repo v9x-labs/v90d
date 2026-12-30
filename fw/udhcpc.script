@@ -1,12 +1,14 @@
 #!/bin/sh
 # Lease handler for BusyBox udhcpc, the same on the HT80x (fw/rcS) and the
 # OBi200 (fw/obi/obi). Ours; written for this image.
-# udhcpc sets: interface ip subnet broadcast router dns. The box's start
-# script may set:
+# udhcpc sets: interface ip subnet broadcast router dns ntpsrv. The box's
+# start script may set:
 #   V90D_RESOLV  the resolv.conf that /etc/resolv.conf links to
 #                (default /tmp/resolv.conf)
+#   V90D_NTP     the file for the time servers (default /tmp/ntp.servers)
 #   V90D_LED     a light's brightness file, lit while there is an address
 RESOLV=${V90D_RESOLV:-/tmp/resolv.conf}
+NTP=${V90D_NTP:-/tmp/ntp.servers}
 led() { if [ -n "$V90D_LED" ]; then echo $1 > "$V90D_LED" 2>/dev/null; fi; }
 case "$1" in
 deconfig)
@@ -14,15 +16,18 @@ deconfig)
     led 0
     ;;
 bound|renew)
+    # before the address: v90d looks at both files when it changes;
+    # whole or not at all: a reader never sees half a file
+    : > $RESOLV.new
+    for d in $dns; do echo "nameserver $d" >> $RESOLV.new; done
+    mv $RESOLV.new $RESOLV
+    # the time servers (option 42), or an empty file, for v90d (srv/ntpsvc.h)
+    echo "$ntpsrv" > $NTP.new && mv $NTP.new $NTP
     ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" ${broadcast:+broadcast $broadcast}
     if [ -n "$router" ]; then
         while route del default dev "$interface" 2>/dev/null; do :; done
         for r in $router; do route add default gw "$r" dev "$interface"; break; done
     fi
-    # whole or not at all: a name lookup never sees half a file
-    : > $RESOLV.new
-    for d in $dns; do echo "nameserver $d" >> $RESOLV.new; done
-    mv $RESOLV.new $RESOLV
     logger -t udhcpc "$interface $ip" 2>/dev/null
     led 1
     ;;

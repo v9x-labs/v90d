@@ -91,12 +91,12 @@ static void snapshot(st_report_t *r, const dce_t *d, const dce_status_t *ds)
     int i;
     p->down_bps = (uint32_t)ds->bitrate; p->up_bps = (uint32_t)ds->rx_bitrate;
     p->rtd_ms = ds->rtd > 0 ? s16((ds->rtd + 4) / 8) : ST_NO_FIGURE;
-    if (v90m_get_status(d->modem, &s, sizeof s) >= 0) {
+    if (dce_modem_status(d, &s) >= 0) {
         p->down_sym = s16(s.tx_sym_rate); p->up_sym = s16(s.rx_sym_rate);
         p->near_x10 = s.echo.near_loss_db10 >= 0 ? s16(s.echo.near_loss_db10) : ST_NO_FIGURE;
         p->far_x10 = s.echo.far_loss_db10 >= 0 ? s16(s.echo.far_loss_db10) : ST_NO_FIGURE;
     }
-    if (v90m_get_line(d->modem, &n, sizeof n) >= 0) {
+    if (dce_modem_line(d, &n) >= 0) {
         coding(&p->down, &n.tx); coding(&p->up, &n.rx);
         p->pwr_red = s16(n.tx_pwr_red);
         p->clock_x10 = n.clock_ppm10;
@@ -134,7 +134,7 @@ static void counts(st_report_t *r, const dce_t *d, const dce_status_t *ds)
     if (ds->ec_protocol == V90M_EC_PROTO_LAPM) r->protocol = ST_V42_LAPM;
     else if (ds->ec_protocol == V90M_EC_PROTO_MNP) r->protocol = ST_V42_MNP;
     else { r->protocol = ST_V42_OFF; return; }
-    v90m_ec_get_status(d->v42, &v);
+    (void)dce_ec_status(d, &v);
     r->block_tx = (uint16_t)v.n401_tx; r->block_rx = (uint16_t)v.n401_rx;
     r->window_tx = (uint16_t)v.k_tx; r->window_rx = (uint16_t)v.k_rx;
     r->blocks_tx = (uint32_t)v.tx_i; r->blocks_again = (uint32_t)v.tx_i_retx;
@@ -143,7 +143,7 @@ static void counts(st_report_t *r, const dce_t *d, const dce_status_t *ds)
     r->compressed = ds->agreed_alg != V90M_EC_COMP_NONE;
     r->comp_in = (uint32_t)v.comp_in; r->comp_out = (uint32_t)v.comp_out;
     r->decomp_in = (uint32_t)v.decomp_in; r->decomp_out = (uint32_t)v.decomp_out;
-    r->id_len = v90m_ec_get_remote_id(d->v42, r->id, sizeof r->id);
+    r->id_len = dce_remote_id(d, r->id, sizeof r->id);
     if (r->id_len < 0) r->id_len = 0;
 }
 
@@ -182,7 +182,7 @@ static void rate(linerep_t *l, const st_report_t *r, uint8_t *rating, st_mod_t m
 void linerep_second(linerep_t *l, st_report_t *r, status_t *s, const dce_t *d, const dce_status_t *ds, int level_x10,
                     st_mod_t modulation)
 {
-    uint32_t ms = d->modem ? dce_moving_ms(d) : 0;
+    uint32_t ms = dce_moving_ms(d);
     int up = ds->state == DCE_NEGOTIATING || ds->state == DCE_ONLINE;
     r->steady = 0;
     levels(l, &s->live, up && ms > 0);

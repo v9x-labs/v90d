@@ -100,6 +100,17 @@ int main(void)
     CHECK(la[0].ip == ip);
     CHECK(vp_job.pid == vpn && !vp_stopping);
 
+    /* the ports change devices in a connection of both lines: each device
+     * keeps its MTU, and is not given it again */
+    tun_fd[0] = 1000; tun_mtu[0] = 1400; tun_fd[1] = 1001; tun_mtu[1] = 1500;
+    netsvc_swap_tun();
+    CHECK(tun_fd[0] == 1001 && tun_fd[1] == 1000 && !strcmp(tun_name[0], "ppp1") && !strcmp(tun_name[1], "ppp0"));
+    CHECK(tun_mtu[0] == 1500 && tun_mtu[1] == 1400);
+    S[0].in_call = 0; last[0] = '\0';
+    tun_mtu[0] = srv_call_mtu(&S[0]); netsvc_mtu(&S[0]);
+    CHECK(last[0] == '\0');
+    tun_fd[0] = tun_fd[1] = -1;
+
     job_kill(&vp_job);
     unlink(prof); unlink(prog); rmdir(dir);
     T_REPORT("netsvc");

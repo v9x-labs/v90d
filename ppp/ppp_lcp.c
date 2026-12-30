@@ -23,8 +23,9 @@ static const struct {
 
 /* Windows 98 SE Dial-Up Networking's first LCP request, and only it: ACCM,
  * magic number, PFC, ACFC and callback by CBCP (13, operation 6), in that
- * order, nothing else. (Windows ME, 2000 and XP add options; pppd asks for
- * no callback.) */
+ * order. Set to use two modems it adds an MRRU of 1500 and an Endpoint
+ * Discriminator of class 1 with 16 octets. Nothing else. (Windows ME, 2000
+ * and XP add options; pppd asks for no callback.) */
 int is_win98_lcp(const uint8_t *o, size_t len)
 {
     static const uint8_t want[5][2] = {
@@ -34,6 +35,9 @@ int is_win98_lcp(const uint8_t *o, size_t len)
     const uint8_t *val;
 
     while (ppp_fsm_next_option(o, len, &pos, &type, &val, &vlen)) {
+        if ((type == LCP_OPT_MRRU && vlen == 2 && get16(val) == 1500) ||
+            (type == LCP_OPT_DISC && vlen == 17 && val[0] == 1))
+            continue;
         if (i == 5 || type != want[i][0] || vlen + 2 != want[i][1])
             return 0;
         if (type == 13 && val[0] != 6)
@@ -78,6 +82,9 @@ static void lcp_reset(ppp_fsm_t *f)
         p->w_auth = PPP_AUTH_NONE;
     p->auth_tried = p->w_auth;
     p->loop_count = 0;
+    p->w_mrru = p->cfg.multilink ? PPP_MAX_MRU : 0;
+    p->w_disc = p->w_mrru && p->cfg.disc_n;
+    p->w_short = p->mrru_naks = 0;
 }
 
 static size_t lcp_build_cr(ppp_fsm_t *f, uint8_t *o, size_t max)
@@ -85,7 +92,7 @@ static size_t lcp_build_cr(ppp_fsm_t *f, uint8_t *o, size_t max)
     ppp_t *p = (ppp_t *)f->ctx;
     size_t n = 0, i;
 
-    (void)max;   /* at most 25 octets; the scratch area is far larger */
+    (void)max;   /* at most 54 octets; the scratch area is far larger */
     if (p->w_mru) {
         o[n++] = LCP_OPT_MRU;
         o[n++] = 4;
@@ -120,19 +127,45 @@ static size_t lcp_build_cr(ppp_fsm_t *f, uint8_t *o, size_t max)
         o[n++] = LCP_OPT_ACFC;
         o[n++] = 2;
     }
+    if (p->w_mrru) {
+        o[n++] = LCP_OPT_MRRU;
+        o[n++] = 4;
+        o[n++] = (uint8_t)(p->w_mrru >> 8);
+        o[n++] = (uint8_t)p->w_mrru;
+    }
+    if (p->w_short) {
+        o[n++] = LCP_OPT_SHORT;
+        o[n++] = 2;
+    }
+    if (p->w_disc) {
+        o[n++] = LCP_OPT_DISC;
+        o[n++] = (uint8_t)(2 + p->cfg.disc_n);
+        memcpy(o + n, p->cfg.disc, p->cfg.disc_n);
+        n += p->cfg.disc_n;
+    }
     return n;
 }
 
-static int lcp_judge(ppp_t *p, uint8_t type, const uint8_t *val, size_t vlen,
+static int lcp_judge(ppp_fsm_t *f, uint8_t type, const uint8_t *val, size_t vlen,
                      uint8_t *sugg, size_t *slen)
 {
+    ppp_t *p = (ppp_t *)f->ctx;
+
+    if (type >= LCP_OPT_MRRU && type <= LCP_OPT_DISC && !p->cfg.multilink)
+        return PPP_CONF_REJ;
     switch (type) {
+    case LCP_OPT_MRRU:
     case LCP_OPT_MRU: {
         unsigned mru = vlen == 2 ? ((unsigned)val[0] << 8) | val[1] : 0;
         if (mru >= PPP_MIN_MRU) {
             /* a larger MRU than we can ever fill is fine: we just never
              * send more than PPP_MAX_MRU */
-            p->pend_mru = (uint16_t)(mru > PPP_MAX_MRU ? PPP_MAX_MRU : mru);
+            if (mru > PPP_MAX_MRU)
+                mru = PPP_MAX_MRU;
+            if (type == LCP_OPT_MRU)
+                p->pend_mru = (uint16_t)mru;
+            else
+                p->pend_mrru = (uint16_t)mru;
             return PPP_CONF_ACK;
         }
         sugg[0] = (uint8_t)(PPP_MAX_MRU >> 8);
@@ -167,6 +200,18 @@ static int lcp_judge(ppp_t *p, uint8_t type, const uint8_t *val, size_t vlen,
             return PPP_CONF_REJ;
         p->pend_acfc = 1;
         return PPP_CONF_ACK;
+    case LCP_OPT_SHORT:
+        if (vlen != 0)
+            return PPP_CONF_REJ;
+        p->pend_short = 1;
+        return PPP_CONF_ACK;
+    case LCP_OPT_DISC:
+        /* never Naked (RFC 1990 5.1.3); the null class is as none */
+        if (vlen == 0 || vlen > PPP_DISC_MAX)
+            return PPP_CONF_REJ;
+        p->pend_disc_n = (uint8_t)(val[0] ? vlen : 0);
+        memcpy(p->pend_disc, val, vlen);
+        return PPP_CONF_ACK;
     default:
         /* includes Authentication-Protocol (we are the authenticator and
          * do not authenticate ourselves) and Quality-Protocol */
@@ -187,6 +232,8 @@ static int lcp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
     p->pend_accm = 0xffffffffu;
     p->pend_magic = 0;
     p->pend_pfc = p->pend_acfc = 0;
+    p->pend_mrru = 0;
+    p->pend_short = p->pend_disc_n = 0;
 
     /* Loopback detection (RFC 1661 6.4): a request carrying the magic
      * number of our own last request may be that request coming back. A
@@ -209,7 +256,7 @@ static int lcp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
             p->loop_count = 0;
         }
     }
-    return negotiate(p, f, lcp_judge, opts, len, out, max, outlen);
+    return negotiate(f, lcp_judge, opts, len, out, max, outlen);
 }
 
 /* The peer will not do the method we asked for. Pick another one we are
@@ -220,8 +267,10 @@ static void lcp_auth_refused(ppp_t *p, unsigned suggestion)
     unsigned left = p->cfg.auth & ~(unsigned)p->auth_tried;
     unsigned next = 0;
 
-    if (p->cfg.encrypt) {
-        /* MPPE is keyed from MS-CHAPv2 only. Falling back to another login
+    if (p->cfg.encrypt)
+        left &= PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2;
+    if (p->cfg.encrypt && !left) {
+        /* MPPE is keyed from MS-CHAP only. Falling back to another login
          * would have the caller send its password (in clear, for PAP) for a
          * link that is then ended for want of keys: end it now. */
         request_close(p, PPP_END_ENCRYPT_REQUIRED);
@@ -281,6 +330,19 @@ static void lcp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
                 lcp_auth_refused(p, sug);
             }
             break;
+        case LCP_OPT_MRRU:
+            if (p->w_mrru && vlen == 2) {
+                unsigned v = get16(val);
+                p->w_mrru = (uint16_t)(++p->mrru_naks > 3 ? 0 : v >= PPP_MIN_MRU && v < PPP_MAX_MRU ? v : PPP_MAX_MRU);
+                p->w_disc &= p->w_mrru != 0;
+            }
+            break;
+        case LCP_OPT_SHORT:
+            p->w_short = p->w_mrru != 0;
+            break;
+        case LCP_OPT_DISC:
+            p->w_disc = 0;
+            break;
         case LCP_OPT_MAGIC:
             if (p->w_magic)
                 p->magic = new_magic(p, p->magic);
@@ -307,6 +369,9 @@ static void lcp_recv_rej(ppp_fsm_t *f, const uint8_t *opts, size_t len)
         case LCP_OPT_MAGIC: p->w_magic = 0; p->magic = 0; break;
         case LCP_OPT_PFC:   p->w_pfc = 0; break;
         case LCP_OPT_ACFC:  p->w_acfc = 0; break;
+        case LCP_OPT_MRRU:  p->w_mrru = 0; p->w_short = p->w_disc = 0; break;
+        case LCP_OPT_SHORT: p->w_short = 0; break;
+        case LCP_OPT_DISC:  p->w_disc = 0; break;
         case LCP_OPT_AUTH:
             /* the peer will not do this method: some old stacks Reject a
              * method they do not know (MS-CHAPv2) where they should Nak.
@@ -333,15 +398,22 @@ static void lcp_up(ppp_fsm_t *f)
     p->tx_pfc = p->pend_pfc;
     p->tx_acfc = p->pend_acfc;
     p->lcp.peer_mru = p->peer_mru;
-    p->ipcp.peer_mru = p->peer_mru;
-    p->ccp.peer_mru = p->peer_mru;
+    p->b->ipcp.peer_mru = p->peer_mru;
+    p->b->ccp.peer_mru = p->peer_mru;
     p->cnt.peer_mru = p->peer_mru;
     p->cnt.our_mru = p->mru;
-    p->cnt.mss = (uint16_t)ppp_link_mss(p);
+    p->b->cnt.mss = (uint16_t)ppp_link_mss(p);
     /* ... and what we asked for governs what we accept */
     p->rx.rx_accm = p->w_accm ? p->accm : 0xffffffffu;
     p->rx_pfc = p->w_pfc;
     p->rx_acfc = p->w_acfc;
+    /* fragments are sent only where both sides have multilink */
+    p->mp_rx = p->w_mrru != 0;
+    p->mp_mrru = p->mp_rx ? p->pend_mrru : 0;
+    p->mp_rx_short = p->w_short;
+    p->mp_tx_short = p->pend_short;
+    p->peer_disc_n = p->pend_disc_n;
+    memcpy(p->peer_disc, p->pend_disc, sizeof p->peer_disc);
 
     p->echo_timer = 0;
     p->echo_pending = 0;
@@ -360,7 +432,11 @@ static void lcp_down(ppp_fsm_t *f)
 {
     ppp_t *p = (ppp_t *)f->ctx;
 
-    network_stop(p);
+    if (!bundle_leave(p)) {
+        network_stop(p->b);
+        bundle_forget(p->b);
+    }
+    p->mp_mrru = p->mp_rx = 0;
     p->auth_proto = PPP_AUTH_NONE;
     p->auth_done = p->auth_ok = 0;
     p->login_wait = 0;
@@ -368,15 +444,12 @@ static void lcp_down(ppp_fsm_t *f)
     p->mppe_have = 0;
     p->mppe_v1 = 0;
     p->login_mppe = p->login_lens = 0;
-    p->mppe_started = 0;
-    p->enc_wait_ms = 0;
     /* the keys of this login do not outlive it */
     ppp_wipe(p->mppe_send, sizeof p->mppe_send);
     ppp_wipe(p->mppe_recv, sizeof p->mppe_recv);
     ppp_wipe(p->mppe_short_send, sizeof p->mppe_short_send);
     ppp_wipe(p->mppe_short_recv, sizeof p->mppe_short_recv);
     ppp_wipe(p->mschap2_resp, sizeof p->mschap2_resp);
-    ppp_mppe_reset(&p->mppe);
     /* back to the default framing */
     p->peer_mru = PPP_MAX_MRU;
     p->tx_accm = 0xffffffffu;
@@ -423,24 +496,24 @@ static int lcp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
             return PPP_FSM_EXT_RXJ_BAD;
         if (proto == PPP_PROTO_VJC || proto == PPP_PROTO_VJUC) {
             /* it will not take VJ after all: plain IP from now on */
-            ppp_vj_tx_init(&p->vj, 0, 0);
-            p->cnt.vj_tx_slots = 0;
+            ppp_vj_tx_init(&p->b->vj, 0, 0);
+            p->b->cnt.vj_tx_slots = 0;
             return PPP_FSM_EXT_NONE;
         }
         if (proto == PPP_PROTO_IPCP || proto == PPP_PROTO_IP) {
             /* without IP this link has no purpose */
             if (p->phase == PPP_PHASE_NETWORK)
-                ppp_fsm_protocol_rejected(&p->ipcp);
+                ppp_fsm_protocol_rejected(&p->b->ipcp);
             request_close(p, PPP_END_IPCP_FAILED);
         } else if (proto == PPP_PROTO_CCP) {
             /* the peer has no CCP: the link goes on uncompressed -- unless
              * we require encryption, which only CCP can bring */
-            ppp_fsm_protocol_rejected(&p->ccp);
-            if (mppe_need(p))
+            ppp_fsm_protocol_rejected(&p->b->ccp);
+            if (login_must_encrypt(p))
                 request_close(p, PPP_END_ENCRYPT_REQUIRED);
         } else if (proto == PPP_PROTO_COMP) {
             /* it will not take compressed datagrams after all */
-            ppp_fsm_close(&p->ccp);
+            ppp_fsm_close(&p->b->ccp);
         } else if ((proto == PPP_PROTO_PAP && p->auth_proto == PPP_AUTH_PAP) ||
                    (proto == PPP_PROTO_CHAP && is_chap(p->auth_proto))) {
             if (!p->auth_ok)
@@ -460,6 +533,7 @@ static int lcp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
             put32(m, ours);
             if (dn > room)
                 dn = room;
+            p->cnt.echo_peer++;
             f->ops->send(f, LCP_ECHO_REP, id, m, 4, data + 4, dn);
         }
         return PPP_FSM_EXT_RXR;
@@ -467,11 +541,18 @@ static int lcp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
         if (f->state == PPP_FSM_OPENED && len >= 4) {
             /* a reply with our own magic number is our request coming
              * back, not a live peer */
-            if (ours == 0 || get32(data) != ours)
+            if (ours == 0 || get32(data) != ours) {
                 p->echo_pending = 0;
+                if (p->echo_open && id == p->echo_id) {
+                    p->echo_open = 0;
+                    p->cnt.echo_rx++;
+                    p->cnt.echo_ms = p->echo_timer;
+                }
+            }
         }
         return PPP_FSM_EXT_RXR;
     case LCP_DISCARD_REQ:
+    case LCP_IDENT:             /* RFC 1570 1.1: there is no response to it */
         return PPP_FSM_EXT_RXR;
     default:
         return PPP_FSM_EXT_RUC;
@@ -504,6 +585,9 @@ void keepalive_tick(ppp_t *p, uint32_t ms)
         return;
     }
     p->echo_pending++;
+    p->cnt.echo_tx++;
+    p->echo_open = 1;
+    p->echo_id = ppp_fsm_new_id(&p->lcp);
     put32(m, p->w_magic ? p->magic : 0);
-    tx_cp(p, PPP_PROTO_LCP, LCP_ECHO_REQ, ppp_fsm_new_id(&p->lcp), m, 4, NULL, 0);
+    tx_cp(p, PPP_PROTO_LCP, LCP_ECHO_REQ, p->echo_id, m, 4, NULL, 0);
 }

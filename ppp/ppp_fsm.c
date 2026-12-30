@@ -228,14 +228,17 @@ static void timeout(ppp_fsm_t *f)
         case PPP_FSM_CLOSING:
         case PPP_FSM_STOPPING:
             str(f);
+            f->again++;
             break;
         case PPP_FSM_ACK_RCVD:
             set_state(f, PPP_FSM_REQ_SENT);
             scr(f);
+            f->again++;
             break;
         case PPP_FSM_REQ_SENT:
         case PPP_FSM_ACK_SENT:
             scr_id(f, 1);
+            f->again++;
             break;
         default:
             break;
@@ -571,6 +574,10 @@ void ppp_fsm_input(ppp_fsm_t *f, const uint8_t *pkt, size_t len)
 
     switch (code) {
     case PPP_CONF_REQ:
+        if (f->peer_seen && f->peer_id == id)
+            f->peer_again++;
+        f->peer_seen = 1;
+        f->peer_id = id;
         if (ppp_fsm_options_ok(data, dlen))
             rcr(f, id, data, dlen);
         break;

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run by ntpd (-S) with an event: unsync is the one that ntpd does not print
+# itself, no server answers any more. v90d reads it with ntpd's own lines.
+echo "ntp.script: $1" >&2

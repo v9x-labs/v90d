@@ -753,8 +753,172 @@ static void test_policy(void)
     }
 }
 
+/* what an accept says of the call, and its Class */
+static void test_call_attributes(void)
+{
+    uint8_t ra[16], req[RADIUS_REQ_MAX], rep[RADIUS_MAX], a[1024];
+    ppp_login_t l;
+    radius_result_t r;
+    size_t m, i, n = 0;
+    static const uint8_t bad[][6] = { { 27, 5, 0, 0, 9 }, { 28, 2 }, { 62, 3, 1 }, { 8, 5, 10, 0, 0 }, { 85, 4, 0, 60 } };
+    static const uint8_t t[] = {
+        27, 6, 0, 0, 14, 16,  28, 6, 0, 0, 0, 90,  62, 6, 0, 0, 0, 2,  8, 6, 10, 64, 64, 2,  85, 6, 0, 0, 2, 88,
+        25, 5, 'a', 0, 'b',  1, 5, 'Z', 'e', 'd',  25, 3, 0xff };
+    static const uint8_t both[] = { 25, 5, 'a', 0, 'b', 25, 3, 0xff }, other[] = { 18, 3, 'x' };
+
+    for (i = 0; i < 16; i++) ra[i] = (uint8_t)(i + 3);
+    memset(&l, 0, sizeof l);
+    l.method = PPP_AUTH_PAP; l.user = (const uint8_t *)"nemo"; l.ulen = 4;
+    l.value = (const uint8_t *)"arctangent"; l.vlen = 10;
+    CHECK(mk_req(req, &l, 9, ra, NULL) > 0);
+    m = seal_reply(rep, 2, req, t, sizeof t, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK_EQ_I(r.malformed, 0);
+    CHECK_EQ_I(r.session_s, 3600); CHECK_EQ_I(r.idle_s, 90); CHECK_EQ_I(r.interim_s, 600);
+    CHECK(r.has_ports && r.ports == 2); CHECK(r.has_ip && r.ip == 0x0A404002u);
+    CHECK(r.ulen == 3 && memcmp(r.user, "Zed", 3) == 0);
+    /* every Class, whole and in its order */
+    CHECK(r.clen == sizeof both && memcmp(r.cls, both, sizeof both) == 0);
+    CHECK_EQ_I(r.class_lost, 0);
+    /* nothing said: no limits */
+    m = seal_reply(rep, 2, req, other, sizeof other, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(!r.session_s && !r.idle_s && !r.interim_s && !r.has_ports && !r.has_ip && !r.clen && !r.ulen);
+    /* a reject's attributes count for nothing */
+    m = seal_reply(rep, 3, req, t, sizeof t, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(!r.session_s && !r.has_ip && !r.clen);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        m = seal_reply(rep, 2, req, bad[i], bad[i][1], 1);
+        CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+        CHECK_EQ_I(r.malformed, bad[i][0]);
+    }
+    /* more Class than there is room for: whole attributes only */
+    for (i = 0; i < 3; i++) { a[n] = 25; a[n + 1] = 255; memset(a + n + 2, (int)i, 253); n += 255; }
+    m = seal_reply(rep, 2, req, a, n, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(r.clen == 510 && memcmp(r.cls, a, 510) == 0); CHECK_EQ_I(r.class_lost, 1);
+}
+
+static struct { uint32_t session; int status, answered, tries; } acct_log[32];
+static int acct_n;
+static void on_acct(void *ctx, uint32_t session, int status, int answered, int tries)
+{
+    (void)ctx;
+    if (acct_n >= 32) return;
+    acct_log[acct_n].session = session; acct_log[acct_n].status = status;
+    acct_log[acct_n].answered = answered; acct_log[acct_n++].tries = tries;
+}
+
+static void test_accounting(void)
+{
+    static radacct_t f;
+    static radius_acct_t c;
+    radius_record_t q;
+    uint8_t p[RADIUS_ACCT_MAX], o[20], cls[RADIUS_CLASS_MAX], user[253];
+    uint32_t now = 0xffffff00u, t0;
+    size_t n, vl;
+    const uint8_t *v;
+    int i, seen;
+
+    memset(&f, 0, sizeof f);
+    f.secret = (const char *)SECRET;
+    f.fd = radsrv_socket(&f.port);
+    CHECK(f.fd >= 0);
+    memset(&q, 0, sizeof q);
+    q.status = RADIUS_START; q.id = "0123456789ABCDEF00000001"; q.user = (const uint8_t *)"zed"; q.ulen = 3;
+    q.remote = 1; q.nas_port = 2; q.called = "5551234"; q.client_ip = 0x0A404003u;
+    q.seconds = 77; q.in_octets = 0x300000005ull; q.out_octets = 0xffffffffull; q.in_packets = 9; q.out_packets = 8;
+    q.cause = RADIUS_CAUSE_IDLE;
+
+    radius_acct_init(&c, on_acct, NULL);
+    CHECK_EQ_I(radius_acct_send(&c, 1, &q, now), -1);           /* off */
+    CHECK_EQ_I(radius_acct_set(&c, 0x7f000001u, f.port, SECRET, SL, 3000), 0);
+
+    /* a start has no figures, a stop has them and the cause */
+    CHECK_EQ_I(radius_acct_send(&c, 1, &q, now), 0);
+    radacct_poll(&f);
+    CHECK_EQ_I(f.seen, 1); CHECK_EQ_I(f.bad, 0);
+    CHECK_EQ_I(radacct_num(&f, 0, 40), 1); CHECK_EQ_I(radacct_num(&f, 0, 45), 1);
+    CHECK_EQ_I(radacct_num(&f, 0, 5), 2); CHECK_EQ_I(radacct_num(&f, 0, 8), 0x0A404003);
+    CHECK_EQ_I(radacct_num(&f, 0, 42), -1); CHECK_EQ_I(radacct_num(&f, 0, 49), -1); CHECK_EQ_I(radacct_num(&f, 0, 46), -1);
+    CHECK_EQ_I(radacct_num(&f, 0, 55), -1);                     /* no clock */
+    v = radsrv_attr(f.rec[0].p, f.rec[0].n, 44, 0, &vl); CHECK(v && vl == 24 && memcmp(v, q.id, 24) == 0);
+    radius_acct_poll(&c, now += 10);
+    CHECK_EQ_I(acct_n, 1); CHECK(acct_log[0].answered && acct_log[0].tries == 1);
+    q.status = RADIUS_STOP; q.time = 1700000000u; q.remote = 0;
+    CHECK_EQ_I(radius_acct_send(&c, 1, &q, now), 0);
+    radacct_poll(&f); radius_acct_poll(&c, now += 10);
+    CHECK_EQ_I(acct_n, 2);
+    CHECK_EQ_I(radacct_num(&f, 1, 40), 2); CHECK_EQ_I(radacct_num(&f, 1, 45), 2); CHECK_EQ_I(radacct_num(&f, 1, 46), 77);
+    CHECK_EQ_I(radacct_num(&f, 1, 42), 5); CHECK_EQ_I(radacct_num(&f, 1, 52), 3);
+    CHECK_EQ_I(radacct_num(&f, 1, 43), 0xffffffffLL); CHECK_EQ_I(radacct_num(&f, 1, 53), 0);
+    CHECK_EQ_I(radacct_num(&f, 1, 47), 9); CHECK_EQ_I(radacct_num(&f, 1, 48), 8);
+    CHECK_EQ_I(radacct_num(&f, 1, 49), 4); CHECK_EQ_I(radacct_num(&f, 1, 55), 1700000000);
+    CHECK(f.rec[1].p[1] != f.rec[0].p[1]);                      /* another identifier */
+
+    /* the largest record fits, one octet less room and it does not */
+    memset(cls, 1, sizeof cls); cls[0] = 25; cls[1] = 255; cls[255] = 25; cls[256] = 255;
+    memset(user, 'u', sizeof user);
+    q.cls = cls; q.clen = 510; q.user = user; q.ulen = 253; q.nas_ip = 0x0a000001u;
+    q.multi = "0123456789ABCDEF00000001"; q.links = 2;
+    n = radius_acct_build(p, sizeof p, 1, SECRET, SL, &q);
+    CHECK(n > 0 && memcmp(p + n - 510, cls, 510) == 0);
+    CHECK_EQ_I(radius_acct_build(p, n - 1, 1, SECRET, SL, &q), 0);
+    n = radius_acct_build(p, sizeof p, 1, SECRET, SL, &q);
+
+    /* an answer: its code, identifier and authenticator have to be right */
+    o[0] = 5; o[1] = p[1];
+    radsrv_seal(o, 20, 0, p, (const char *)SECRET);
+    CHECK_EQ_I(radius_acct_reply(o, 20, p, SECRET, SL), 0);
+    CHECK_EQ_I(radius_acct_reply(o, 19, p, SECRET, SL), -1);
+    for (i = 0; i < 20; i++) { o[i] ^= 1; CHECK_EQ_I(radius_acct_reply(o, 20, p, SECRET, SL), -1); o[i] ^= 1; }
+    q.cls = NULL; q.clen = 0; q.user = (const uint8_t *)"zed"; q.ulen = 3;
+
+    /* no answer: the same packet again after 3, 6, 12 ... s, at most a minute
+     * apart, ten times; the stop waits until the start is given up */
+    f.mode = RADSRV_SILENT; seen = f.seen; acct_n = 0;
+    q.status = RADIUS_START; CHECK_EQ_I(radius_acct_send(&c, 2, &q, now), 0);
+    q.status = RADIUS_INTERIM; CHECK_EQ_I(radius_acct_send(&c, 2, &q, now), 0);
+    q.status = RADIUS_STOP; CHECK_EQ_I(radius_acct_send(&c, 2, &q, now), 0);
+    t0 = now;
+    for (i = 0; i < 100000 && !acct_n; i++) {
+        radacct_poll(&f);
+        if (now - t0 == 2990) CHECK_EQ_I(f.seen - seen, 1);
+        if (now - t0 == 3010) CHECK_EQ_I(f.seen - seen, 2);
+        if (now - t0 == 9010) CHECK_EQ_I(f.seen - seen, 3);
+        radius_acct_poll(&c, now += 10);
+    }
+    CHECK_EQ_I(f.seen - seen, 10);
+    for (i = 1; i < 10; i++)
+        CHECK(f.rec[seen + i].n == f.rec[seen].n && memcmp(f.rec[seen + i].p, f.rec[seen].p, f.rec[seen].n) == 0);
+    CHECK(acct_log[0].status == RADIUS_START && !acct_log[0].answered && acct_log[0].tries == 10);
+    printf("  a record without an answer is given up after %u s\n", (unsigned)(now - t0) / 1000);
+    /* the server is back: the stop, and never the interim record it replaced */
+    f.mode = RADSRV_ANSWER;
+    for (i = 0; i < 500 && acct_n < 2; i++) { radacct_poll(&f); radius_acct_poll(&c, now += 10); }
+    CHECK_EQ_I(acct_n, 2); CHECK(acct_log[1].status == RADIUS_STOP && acct_log[1].answered);
+    CHECK_EQ_I(f.seen - seen, 11); CHECK_EQ_I(radacct_num(&f, f.seen - 1, 40), 2);
+    CHECK_EQ_I(radius_acct_waiting(&c, 2), 0);
+
+    /* more records than fit: the oldest is given up */
+    f.mode = RADSRV_SILENT; acct_n = 0; q.status = RADIUS_START;
+    for (i = 0; i < RADIUS_ACCT_SLOTS + 1; i++) CHECK_EQ_I(radius_acct_send(&c, 10 + (uint32_t)i, &q, now), 0);
+    CHECK_EQ_I(acct_n, 1); CHECK(acct_log[0].session == 10 && !acct_log[0].answered);
+    /* the end of the program: what has not gone out goes out once */
+    q.status = RADIUS_STOP; CHECK_EQ_I(radius_acct_send(&c, 14, &q, now), 0);
+    radacct_poll(&f); seen = f.seen;
+    radius_acct_flush(&c, now); radacct_poll(&f);
+    CHECK_EQ_I(f.seen - seen, 1); CHECK_EQ_I(radacct_num(&f, f.seen - 1, 40), 2);
+    CHECK_EQ_I(f.bad, 0);
+    radius_acct_close(&c);
+    close(f.fd);
+}
+
 int main(void)
 {
+    test_call_attributes();
+    test_accounting();
     test_policy();
     test_service();
     test_hmac();

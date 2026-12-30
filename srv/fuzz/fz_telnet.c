@@ -45,9 +45,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         while (n) {
             size_t piece = 1 + d[0] % 64, data_n = 0, rep_n = 0, took = 0, k;
             if (piece > n) piece = n;
+            t.purge = 0;
             rfc2217_rx(&t, d, piece, data, &data_n, rep, &rep_n, sizeof rep);
             if (data_n > piece || rep_n > sizeof rep) abort();
-            k = rfc2217_tx(data, data_n, tx, sizeof tx, &took);
+            k = rfc2217_tx(&t, data, data_n, tx, sizeof tx, &took);
             if (took > data_n || k > sizeof tx) abort();
             sink += (unsigned)rfc2217_modemstate(&t, d[0] & 1, d[0] & 2, rep, sizeof rep);
             sink += (unsigned)rfc2217_dtr(&t, &changed);

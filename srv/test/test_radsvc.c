@@ -48,6 +48,8 @@ static srv_t S;
 static caller_t C;
 static channel_t CH;
 static radsrv_t F;
+static radacct_t G;
+static srv_t S2;                        /* port 2, no line: its login is made by hand */
 static int hook, modem_on;
 static uint8_t s_tx = 0xFF;
 static double c_tx;
@@ -69,6 +71,8 @@ static void line_init(void)
 
 uint32_t loop_ms; int loop_changed;
 static wake_t W;
+static int seen, seen_was;             /* of the port, as port_state() of the daemon */
+static long svc_runs;
 /* one sample; every 10 ms the daemon's loop and the RADIUS server get theirs */
 static void step(double tone)
 {
@@ -81,11 +85,13 @@ static void step(double tone)
     else c_tx = tone;
     if (++now % 80 == 0) {
         radsrv_poll(&F);
+        if (G.port) radacct_poll(&G);
         loop_ms = (uint32_t)(now / 8);
+        seen = (S.tel.state << 2) | (!!S.in_call << 1) | !!srv_ip_up(&S) | (!!S2.in_call << 8);
         /* asked only after a change, as the daemon's loop does */
-        if (loop_changed || W.n || W.timed || S.tel.hold_answer) {
-            loop_changed = 0;
-            if (wake_step(&W, radsvc_wait, loop_ms)) radsvc_poll(loop_ms);
+        if (loop_changed || W.n || W.timed || S.tel.hold_answer || seen != seen_was) {
+            loop_changed = 0; seen_was = seen;
+            if (wake_step(&W, radsvc_wait, loop_ms)) { radsvc_poll(loop_ms); svc_runs++; }
         }
     }
 }
@@ -174,7 +180,7 @@ static void test_calls(void)
     F.secret = "testing123"; F.users = users; F.n_users = 2;
     CHECK_EQ_I(radsrv_open(&F), 0);
 
-    base_cfg(&c, CFG_AUTH_PAP);
+    base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
     line_init();
     srv_init(&S, &c, 77, lan_rx, NULL);
     srv_set_clock(&S, 1700000000u);
@@ -262,7 +268,7 @@ static void test_calls(void)
 
     /* 5. CHAP-MD5, accepted there (the port offers CHAP; this caller can
      * do nothing else) */
-    c.auth = CFG_AUTH_CHAP;
+    c.auth = CFG_AUTH_LOGIN;
     srv_reconfigure(&S, &c);
     radsvc_apply(&c);
     ms = call(PPPC_AUTH_CHAP, "zed", "elsewhere");
@@ -389,7 +395,7 @@ static void test_calls(void)
     {
         static const radsrv_user_t numbers[] = { { "5554444", "" } };
         int i;
-        base_cfg(&c, CFG_AUTH_PAP);
+        base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
         c.n_services = 1; strcpy(c.services[0].number, "5554444");
         c.services[0].mode = CFG_SVC_RADIUS;
         F.users = numbers; F.n_users = 1;
@@ -440,9 +446,296 @@ static void test_calls(void)
     close(F.fd);
 }
 
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+/* one more attribute for the next accepts */
+static void say32(int t, uint32_t v)
+{
+    F.extra[F.extra_n] = (uint8_t)t; F.extra[F.extra_n + 1] = 6;
+    put32(F.extra + F.extra_n + 2, v);
+    F.extra_n += 6;
+}
+
+/* port 2's client logs in with PAP and the RADIUS server lets it in */
+static void second_port(const char *user, const char *pass)
+{
+    ppp_config_t pc;
+    ppp_login_t l;
+    ppp_t *p = &S2.dce.ppp;
+    ppp_config_default(&pc);
+    pc.auth = PPP_AUTH_PAP;
+    ppp_init(p, &pc);
+    memset(&l, 0, sizeof l);
+    l.method = PPP_AUTH_PAP; l.serial = 1; l.user = (const uint8_t *)user; l.ulen = strlen(user);
+    l.value = (const uint8_t *)pass; l.vlen = strlen(pass);
+    S2.in_call = 1;
+    p->phase = PPP_PHASE_AUTHENTICATE; p->auth_proto = PPP_AUTH_PAP;
+    p->login_wait = 1; p->login_serial = 1; p->login_ulen = (uint8_t)l.ulen; memcpy(p->login_user, user, l.ulen);
+    CHECK_EQ_I(S2.login_fn(S2.login_ctx, &S2, &l), PPP_CHECK_PENDING);
+    run_ms(60);
+    CHECK_EQ_I(srv_login_how(&S2), ST_LOGIN_RADIUS_OK);
+}
+
+static void acct_calls(void)
+{
+    static const uint8_t cls[] = { 25, 6, 'g', 0, 1, 2, 25, 3, 7 }, short_limit[] = { 27, 5, 0, 0, 9 };
+    uint8_t ip[60];
+    cfg_t c;
+    long ms, t0, quick, runs;
+    size_t vl;
+    const uint8_t *v, *w;
+    char id1[25] = "", id2[25] = "";
+    int n, i;
+
+    memset(&F, 0, sizeof F); memset(&G, 0, sizeof G);
+    F.secret = G.secret = "testing123"; F.users = users; F.n_users = 2;
+    CHECK_EQ_I(radsrv_open(&F), 0);
+    G.fd = radsrv_socket(&G.port);
+    CHECK(G.fd >= 0);
+    base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
+    c.radius_acct_port = G.port;
+    line_init();
+    srv_init(&S, &c, 77, lan_rx, NULL); srv_init(&S2, &c, 78, lan_rx, NULL);
+    srv_set_clock(&S, 1700000000u);
+    radsvc_attach(&S, 0); radsvc_attach(&S2, 1);
+    radsvc_apply(&c);
+    run_ms(200);
+    log_n = 0; logbuf[0] = 0;
+
+    /* off, as it comes: nothing is reported */
+    CHECK_EQ_I(c.radius_acct, 0);
+    quick = call(PPPC_AUTH_PAP, "zed", "elsewhere");
+    CHECK(quick > 0);
+    hang_up();
+    CHECK_EQ_I(G.seen, 0);
+
+    /* on: a start when the IP is up, interim records, a stop */
+    c.radius_acct = 1;
+    radsvc_apply(&c);
+    F.extra[0] = 1; F.extra[1] = 5; memcpy(F.extra + 2, "Zed", 3);
+    memcpy(F.extra + 5, cls, sizeof cls); F.extra_n = 5 + sizeof cls;
+    say32(85, 5);                       /* under the least there may be: 60 s */
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    run_ms(1100);
+    CHECK_EQ_I(G.seen, 1); CHECK_EQ_I(radacct_num(&G, 0, 40), 1);
+    CHECK_EQ_I(radacct_num(&G, 0, 45), 1); CHECK_EQ_I(radacct_num(&G, 0, 8), c.ppp_peer);
+    CHECK_EQ_I(radacct_num(&G, 0, 61), 0); CHECK_EQ_I(radacct_num(&G, 0, 6), 2); CHECK_EQ_I(radacct_num(&G, 0, 7), 1);
+    CHECK(radacct_num(&G, 0, 55) > 1700000000);
+    v = radsrv_attr(G.rec[0].p, G.rec[0].n, 1, 0, &vl); CHECK(v && vl == 3 && memcmp(v, "Zed", 3) == 0);
+    v = radsrv_attr(G.rec[0].p, G.rec[0].n, 30, 0, &vl); CHECK(v && vl == 7 && memcmp(v, "5551234", 7) == 0);
+    CHECK(G.rec[0].n > sizeof cls && memcmp(G.rec[0].p + G.rec[0].n - sizeof cls, cls, sizeof cls) == 0);
+    v = radsrv_attr(G.rec[0].p, G.rec[0].n, 44, 0, &vl); CHECK(v && vl == 24);
+    if (v && vl == 24) memcpy(id1, v, 24);
+    memset(ip, 0, sizeof ip); ip[0] = 0x45; ip[3] = sizeof ip; ip[8] = 64; ip[9] = 17;
+    put32(ip + 12, c.ppp_peer); put32(ip + 16, 0x0A000001u);
+    for (i = 0; i < 3; i++) CHECK_EQ_I(caller_send_ip(&C, ip, sizeof ip), 0);
+    put32(ip + 16, c.ppp_peer); put32(ip + 12, 0x0A000001u);
+    CHECK_EQ_I(srv_send_ip(&S, ip, sizeof ip), 0);
+    {
+        /* a packet that is too big is an error, one without a client is not */
+        static uint8_t big[1600] = { 0x45 };
+        const uint64_t was = S.status.tx_errors;
+        const uint8_t phase = S.dce.ppp.phase;
+        CHECK_EQ_I(srv_send_ip(&S, big, sizeof big), PPP_ERR_SIZE); CHECK_EQ_I(S.status.tx_errors, was + 1);
+        S.dce.ppp.phase = PPP_PHASE_AUTHENTICATE;
+        CHECK_EQ_I(srv_send_ip(&S, ip, sizeof ip), PPP_ERR_DOWN); CHECK_EQ_I(S.status.tx_errors, was + 1);
+        S.dce.ppp.phase = phase;
+    }
+    run_ms(2000);
+    S.status.rx_octets += 2ull << 32;
+    run_ms(54000); CHECK_EQ_I(G.seen, 1);
+    run_ms(6000); CHECK_EQ_I(G.seen, 2); CHECK_EQ_I(radacct_num(&G, 1, 40), 3);
+    CHECK(radacct_num(&G, 1, 46) >= 60 && radacct_num(&G, 1, 46) <= 61); CHECK_EQ_I(radacct_num(&G, 1, 49), -1);
+    pppc_close(&C.ppp);                 /* the client ends its PPP */
+    run_ms(4000);
+    CHECK_EQ_I(G.seen, 3); CHECK_EQ_I(radacct_num(&G, 2, 40), 2); CHECK_EQ_I(radacct_num(&G, 2, 49), 1);
+    CHECK_EQ_I(radacct_num(&G, 2, 42), 180); CHECK_EQ_I(radacct_num(&G, 2, 52), 2); CHECK_EQ_I(radacct_num(&G, 2, 47), 3);
+    CHECK_EQ_I(radacct_num(&G, 2, 43), 60); CHECK_EQ_I(radacct_num(&G, 2, 53), 0); CHECK_EQ_I(radacct_num(&G, 2, 48), 1);
+    v = radsrv_attr(G.rec[2].p, G.rec[2].n, 44, 0, &vl); CHECK(v && vl == 24 && memcmp(v, id1, 24) == 0);
+    CHECK(G.rec[2].n > sizeof cls && memcmp(G.rec[2].p + G.rec[2].n - sizeof cls, cls, sizeof cls) == 0);
+    hang_up();
+    CHECK_EQ_I(G.seen, 3);
+
+    /* the interval set here goes before the accept's; the client's line is
+     * gone; the local list's user; another session, another name */
+    c.radius_acct_every = 2; radsvc_apply(&c);
+    CHECK(call(PPPC_AUTH_PAP, "alice", "wonderland") > 0);
+    /* packets that pass before the start has gone out count too */
+    CHECK_EQ_I(srv_send_ip(&S, ip, sizeof ip), 0);
+    put32(ip + 12, c.ppp_peer); put32(ip + 16, 0x0A000001u);
+    CHECK_EQ_I(caller_send_ip(&C, ip, sizeof ip), 0);
+    put32(ip + 16, c.ppp_peer); put32(ip + 12, 0x0A000001u);
+    run_ms(70000);
+    CHECK_EQ_I(G.seen, 4); CHECK_EQ_I(radacct_num(&G, 3, 45), 2);
+    v = radsrv_attr(G.rec[3].p, G.rec[3].n, 1, 0, &vl); CHECK(v && vl == 5 && memcmp(v, "alice", 5) == 0);
+    v = radsrv_attr(G.rec[3].p, G.rec[3].n, 25, 0, &vl); CHECK(!v);
+    v = radsrv_attr(G.rec[3].p, G.rec[3].n, 44, 0, &vl); CHECK(v && vl == 24 && memcmp(v, id1, 16) == 0 && memcmp(v, id1, 24) != 0);
+    runs = svc_runs; run_ms(40000); CHECK_EQ_I(svc_runs, runs);     /* nothing due, nothing called */
+    run_ms(15000);
+    CHECK_EQ_I(G.seen, 5);
+    hang_up();
+    CHECK_EQ_I(G.seen, 6); CHECK_EQ_I(radacct_num(&G, 5, 49), 2);
+    CHECK_EQ_I(radacct_num(&G, 5, 47), 1); CHECK_EQ_I(radacct_num(&G, 5, 48), 1); CHECK_EQ_I(radacct_num(&G, 5, 43), 60);
+    c.radius_acct_every = 0; radsvc_apply(&c);
+
+    /* Session-Timeout, from the login on */
+    F.extra_n = 0; say32(27, 20);
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    run_ms(15000); CHECK_EQ_I(S.in_call, 1);
+    run_ms(9000); CHECK_EQ_I(S.in_call, 0);
+    CHECK_EQ_I(radacct_num(&G, G.seen - 1, 49), 5);
+    CHECK(radacct_num(&G, G.seen - 1, 46) >= 15 && radacct_num(&G, G.seen - 1, 46) <= 22);
+    hang_up();
+    { const st_call_t *h = status_call(&S.status, 0); CHECK(h && h->tel_result == ST_TEL_SESSION_LIMIT); }
+
+    /* Idle-Timeout, shorter than the start of the call took: counted from
+     * the login, and from the last packet */
+    F.extra_n = 0; say32(28, 4);
+    ms = call(PPPC_AUTH_PAP, "zed", "elsewhere");
+    CHECK(ms > 4000);
+    run_ms(2500); CHECK_EQ_I(srv_send_ip(&S, ip, sizeof ip), 0);
+    run_ms(2800); CHECK_EQ_I(S.in_call, 1);
+    run_ms(5000); CHECK_EQ_I(S.in_call, 0);
+    CHECK_EQ_I(radacct_num(&G, G.seen - 1, 49), 4);
+    hang_up();
+
+    /* the next call has no limit of the last one's; ended from the web page */
+    F.extra_n = 0;
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    run_ms(25000); CHECK_EQ_I(S.in_call, 1);
+    CHECK_EQ_I(srv_operator_hangup(&S), 1);
+    run_ms(5000);
+    CHECK_EQ_I(radacct_num(&G, G.seen - 1, 40), 2); CHECK_EQ_I(radacct_num(&G, G.seen - 1, 49), 6);
+    hang_up();
+    n = G.seen; runs = svc_runs; run_ms(3000); CHECK_EQ_I(G.seen, n); CHECK_EQ_I(svc_runs, runs);
+
+    /* a login that fails has no session */
+    CHECK_EQ_I(call(PPPC_AUTH_PAP, "zed", "nothing"), -1);
+    hang_up();
+    CHECK_EQ_I(G.seen, n);
+
+    /* a dead accounting server: the call comes up as fast, stays, ends, and
+     * the next one too; once it is back it gets every record, a session's
+     * start before its stop */
+    G.mode = RADSRV_SILENT;
+    ms = call(PPPC_AUTH_PAP, "zed", "elsewhere");
+    CHECK(ms > 0 && ms < quick + 1500);
+    run_ms(2000);
+    t0 = now; hang_up(); CHECK_EQ_I(S.tel.state, TEL_ONHOOK); CHECK(now - t0 <= 1000L * 8);
+    ms = call(PPPC_AUTH_PAP, "zed", "elsewhere");
+    CHECK(ms > 0 && ms < quick + 1500);
+    run_ms(1100); hang_up();
+    G.mode = RADSRV_ANSWER; n = G.seen;
+    run_ms(65000);
+    CHECK_EQ_I(G.seen - n, 4);
+    {
+        int first, k;
+        for (i = n; i < G.seen; i++) {
+            v = radsrv_attr(G.rec[i].p, G.rec[i].n, 44, 0, &vl);
+            if (radacct_num(&G, i, 40) != 2) continue;
+            for (k = n, first = -1; k < i; k++) {
+                w = radsrv_attr(G.rec[k].p, G.rec[k].n, 44, 0, &vl);
+                if (v && w && memcmp(v, w, 24) == 0 && radacct_num(&G, k, 40) == 1) first = k;
+            }
+            CHECK(first >= 0);
+        }
+    }
+    n = G.seen; run_ms(65000); CHECK_EQ_I(G.seen, n);
+
+    /* Framed-IP-Address: the port's own, or the server's choice; another one
+     * has no route here and is refused */
+    {
+        static const struct { uint32_t ip; int in; } t[] = {
+            { 0xFFFFFFFEu, 1 }, { 0xFFFFFFFFu, 1 }, { 0, 1 }, { 0x0A000005u, 0 } };
+        for (i = 0; i < 4; i++) {
+            F.extra_n = 0; say32(8, t[i].ip ? t[i].ip : c.ppp_peer);
+            log_n = 0; logbuf[0] = 0;
+            CHECK_EQ_I(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0, t[i].in);
+            CHECK_EQ_I(logged("with Framed-IP-Address 10.0.0.5: this port's client gets"), !t[i].in);
+            hang_up();
+            CHECK_EQ_I(last_login(), t[i].in ? ST_LOGIN_RADIUS_OK : ST_LOGIN_REJECT_LOCAL_BAD);
+        }
+    }
+    /* an attribute of a wrong length: RFC 2865 section 5 */
+    F.extra_n = sizeof short_limit; memcpy(F.extra, short_limit, sizeof short_limit);
+    CHECK_EQ_I(call(PPPC_AUTH_PAP, "zed", "elsewhere"), -1);
+    CHECK(logged("with attribute 27 of a wrong length"));
+    hang_up();
+
+    /* Port-Limit: with the user on port 2 already, one more call is over a
+     * limit of 1, not of 2; another user's call does not count */
+    F.extra_n = 0;
+    second_port("zed", "elsewhere");
+    say32(62, 1);
+    CHECK_EQ_I(call(PPPC_AUTH_PAP, "zed", "elsewhere"), -1);
+    CHECK(logged("this would be call 2 of the user, and Port-Limit is 1"));
+    hang_up();
+    F.extra_n = 0; say32(62, 2);
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    hang_up();
+    F.extra_n = 0; say32(62, 1);
+    CHECK(call(PPPC_AUTH_PAP, "alice", "not-the-local-one") > 0);
+    hang_up();
+    S2.in_call = 0; run_ms(20);
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);     /* port 2's call is over */
+
+    /* the program ends during a call: its stop goes out. The names of the
+     * next run are not this one's */
+    run_ms(1100);
+    radsvc_stop(); radacct_poll(&G);
+    CHECK_EQ_I(radacct_num(&G, G.seen - 1, 40), 2); CHECK_EQ_I(radacct_num(&G, G.seen - 1, 49), 7);
+    hang_up();
+    radsvc_apply(&c);
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    run_ms(1100);
+    v = radsrv_attr(G.rec[G.seen - 1].p, G.rec[G.seen - 1].n, 44, 0, &vl); CHECK(v && vl == 24);
+    if (v && vl == 24) memcpy(id2, v, 24);
+    CHECK(memcmp(id1, id2, 16) != 0);
+
+    /* a client that starts its PPP anew and logs in again in the same call:
+     * the session ends and another begins */
+    n = G.seen;
+    {
+        pppc_config_t pc = C.ppp.cfg;
+        pppc_init(&C.ppp, &pc); pppc_start(&C.ppp);
+    }
+    run_ms(15000);
+    CHECK_EQ_I(G.seen - n, 2); CHECK_EQ_I(radacct_num(&G, n, 40), 2); CHECK_EQ_I(radacct_num(&G, n + 1, 40), 1);
+    v = radsrv_attr(G.rec[n + 1].p, G.rec[n + 1].n, 44, 0, &vl); CHECK(v && memcmp(v, id2, 24) != 0);
+
+    /* settings saved during the call are in force once the line is free, here
+     * with accounting off: the call's stop still goes out */
+    n = G.seen;
+    modem_on = 0; hook = 0; c_tx = 0;
+    for (i = 0; i < 80000 && (S.in_call || S.tel.state != TEL_ONHOOK); i++) (void)srv_tick(&S, 0, 0xFF);
+    CHECK_EQ_I(S.in_call, 0);
+    c.radius_acct = 0; radsvc_apply(&c); radacct_poll(&G);
+    CHECK_EQ_I(G.seen, n + 1); CHECK_EQ_I(radacct_num(&G, G.seen - 1, 40), 2);
+    hang_up();
+    CHECK_EQ_I(G.seen, n + 1);
+
+    /* a stop that waits for its start's answer goes out before another secret is in force */
+    c.radius_acct = 1; radsvc_apply(&c);
+    CHECK(call(PPPC_AUTH_PAP, "zed", "elsewhere") > 0);
+    G.mode = RADSRV_SILENT; n = G.seen;
+    run_ms(1100);
+    hang_up();
+    radacct_poll(&G); n = G.seen;
+    strcpy(c.radius_secret, "another");
+    radsvc_apply(&c); radacct_poll(&G);
+    CHECK_EQ_I(G.seen, n + 1); CHECK_EQ_I(radacct_num(&G, G.seen - 1, 40), 2);
+    G.mode = RADSRV_ANSWER;
+
+    CHECK(G.seen < RADACCT_KEEP); CHECK_EQ_I(G.bad, 0);
+    radsvc_stop();
+    close(F.fd); close(G.fd);
+    printf("  accounting: %d records\n", G.seen);
+}
+
 int main(void)
 {
     test_calls();
+    printf("%s", logbuf);           /* the first part's log; the second starts it anew */
+    acct_calls();
     printf("%s", logbuf);           /* what the daemon would have logged */
     T_REPORT("radsvc");
 }

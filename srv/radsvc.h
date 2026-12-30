@@ -4,7 +4,17 @@
  * PPP (srv_login_done), which then has the user list decide unless the
  * server accepted. Each decision is a line in the daemon's log ("login
  * "alice" (PAP): RADIUS rejected, local list accepted") and the call's own
- * log (status.h, ST_LOGIN_*). Daemon only, driven from its loop. */
+ * log (status.h, ST_LOGIN_*).
+ *
+ * What an accept says of the call is kept: Session-Timeout and Idle-Timeout
+ * end it, Port-Limit counts the user's calls on all ports, and a
+ * Framed-IP-Address has to be the one the port hands out, since the tunnel,
+ * its route and the address translation are set up for that one alone.
+ *
+ * With [radius] accounting on, each call whose client logged in is a session
+ * of the RADIUS server's accounting (RFC 2866) from the moment its IP is up:
+ * a start, interim records, a stop. Nothing in a call waits for them.
+ * Daemon only, driven from its loop. */
 #ifndef V90D_RADSVC_H
 #define V90D_RADSVC_H
 #include <stdint.h>

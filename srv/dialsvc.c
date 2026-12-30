@@ -6,20 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <sys/mman.h>
 #include "daemon.h"
 #include "dialsvc.h"
-#include "dialout.h"
-#include "rfc2217.h"
+#include "comhost.h"
 #include "config.h"
 
 #define BLOCK   80
-#define OUTQ    16384               /* to the host, already escaped */
+#define OUTQ    16384               /* to the host */
 
 /* The modem, its calls and the queue to the host: over half a megabyte,
  * wanted only with the FXO line (-x, the HT813). Mapped once, by
@@ -27,19 +22,17 @@
  * without the line never have it. */
 static struct fxo {
     dialout_t d;
+    dce_t     dce;                  /* its calls */
+    callspec_t spec;
     status_t  hist;                 /* the dial-out modem's calls (dialsvc_status) */
     uint8_t   outq[OUTQ];
 } *F;                               /* NULL until dialsvc_open has the line */
 static uint32_t calls_seen;
-static rfc2217_t T;
-/* the listeners: [0] telnet / RFC 2217, [1] raw */
-static int lfd = -1, lst[2] = { -1, -1 }, cfd = -1, hook_sent = -1;
-static int craw;                    /* the host came on the raw port */
-static uint16_t lport[2];           /* 0: that service is off (cfg [dialout]) */
-static const char *const KIND[2] = { "telnet, RFC 2217", "raw" };
-static size_t out_n;
-static int out_lost;
-static uint32_t listen_retry_ms; static int listen_retry;    /* a listener is missing: tried again at listen_retry_ms */
+static int lfd = -1, hook_sent = -1;
+/* the TCP ports: [0] telnet / RFC 2217, [1] raw */
+static comport_t P[2] = { { .fd = -1 }, { .fd = -1 } };
+static const char *const KIND[2] = { "dial-out modem (telnet, RFC 2217)", "dial-out modem (raw)" };
+static comhost_t H = { .fd = -1 };
 static const char *cap_path; static int cap_fd = -1; static long cap_n;
 static int invert;                  /* dialsvc_invert: the line's samples negated */
 
@@ -66,58 +59,7 @@ static void capture(const uint8_t *b, const uint8_t *tx, int offhook)
     if (!offhook && cap_n && access(cap_path, F_OK) != 0) cap_n = 0;
 }
 
-static void enqueue(const uint8_t *p, size_t n)
-{
-    if (cfd < 0) return;
-    if (n > OUTQ - out_n) { n = OUTQ - out_n; out_lost = 1; }
-    memcpy(F->outq + out_n, p, n);
-    out_n += n;
-}
-
-/* the modem's octets for the host: as they are on the raw port, IAC
- * doubled on the way into the queue on the telnet one */
-static void to_host(void *ctx, const uint8_t *p, size_t n)
-{
-    uint8_t b[512];
-    (void)ctx;
-    if (craw) { enqueue(p, n); return; }
-    while (n && cfd >= 0) {
-        size_t taken, k = rfc2217_tx(p, n, b, sizeof b, &taken);
-        enqueue(b, k);
-        p += taken; n -= taken;
-    }
-}
-
 static void log_line(void *ctx, const char *m) { (void)ctx; logf_(CFG_LOG_INFO, "%s", m); }
-
-static int nonblock(int fd)
-{
-    int fl = fcntl(fd, F_GETFL);
-    return fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ? -1 : 0;
-}
-
-static int listen_lan(uint16_t port)
-{
-    struct sockaddr_in sa;
-    int fd, one = 1;
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    if (nonblock(fd) < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0) goto fail;
-#ifdef SO_BINDTODEVICE
-    /* the LAN only: never a dial-up caller (their ppp interfaces) */
-    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, lan_if, (socklen_t)(strlen(lan_if) + 1)) < 0) goto fail;
-#else
-    goto fail;                      /* no way to keep the callers out: no listener */
-#endif
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(port);
-    if (bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(fd, 2) < 0) goto fail;
-    return fd;
-fail:
-    { int e = errno; close(fd); errno = e; }
-    return -1;
-}
 
 /* the driver's own path, samples (dialsvc.h), or -1 when it does not say */
 static int driver_delay(const char *dev)
@@ -163,7 +105,8 @@ int dialsvc_open(const char *dev, const dce_cfg_t *base)
     else if (!DIALSVC_LIB_TAKES_DELAY) logf_(CFG_LOG_INFO, "dial-out: the driver's path is %d samples; libv90modem %d.%d.%d cannot take it (0.7.8 can): echo canceller from 0",
                                              dd, V90M_VERSION_MAJOR, V90M_VERSION_MINOR, V90M_VERSION_PATCH);
     else logf_(CFG_LOG_INFO, "dial-out: echo canceller from %d samples (the driver's own path)", dd);
-    dialout_init(&F->d, &cfg, to_host, log_line, NULL);
+    dialout_init(&F->d, &cfg, &F->dce, &F->spec, comhost_out, log_line, &H);
+    comhost_init(&H, &F->d, "dial-out", F->outq, sizeof F->outq);
     status_init(&F->hist);
     calls_seen = F->d.calls_ended;
     hook_sent = -1;
@@ -173,19 +116,9 @@ int dialsvc_open(const char *dev, const dce_cfg_t *base)
 
 void dialsvc_apply(const cfg_t *c)
 {
-    const int want[2] = { c->do_rfc2217_port, c->do_raw_port };
-    int k;
-
     if (lfd < 0) return;
-    for (k = 0; k < 2; k++) {
-        if (want[k] == lport[k]) continue;
-        if (lst[k] >= 0) { close(lst[k]); lst[k] = -1; }
-        lport[k] = (uint16_t)want[k];
-        if (!lport[k]) { logf_(CFG_LOG_INFO, "dial-out modem: %s off", KIND[k]); continue; }
-        lst[k] = listen_lan(lport[k]);
-        if (lst[k] < 0) logf_(CFG_LOG_WARN, "dial-out: cannot listen on %s port %u: %s (trying again)", lan_if, lport[k], strerror(errno));
-        else logf_(CFG_LOG_INFO, "dial-out modem: TCP port %u on %s (%s)", lport[k], lan_if, KIND[k]);
-    }
+    (void)comport_set(&P[0], c->do_rfc2217_port, KIND[0]);
+    (void)comport_set(&P[1], c->do_raw_port, KIND[1]);
 }
 
 int dialsvc_in_use(void) { return lfd >= 0 && (F->d.hook || F->d.in_call); }
@@ -236,97 +169,28 @@ void dialsvc_block(void)
     }
 }
 
-static void client_gone(const char *why)
-{
-    logf_(CFG_LOG_INFO, "dial-out: the host has gone (%s)", why);
-    close(cfd); cfd = -1; out_n = 0;
-    dialout_host_gone(&F->d);
-}
-
-static int listener_missing(void) { return (lport[0] && lst[0] < 0) || (lport[1] && lst[1] < 0); }
-
 void dialsvc_wait(wake_t *w)
 {
+    int k;
     if (lfd < 0) return;
-    if (!listener_missing()) { if (listen_retry) wake_in(w, 0); }
-    else if (listen_retry) wake_at(w, listen_retry_ms);
-    else wake_in(w, 0);
-    wake_fd(w, lst[0], POLLIN);
-    wake_fd(w, lst[1], POLLIN);
-    if (cfd >= 0) wake_in(w, WAKE_BLOCK_MS);
+    for (k = 0; k < 2; k++) comport_wait(&P[k], w);
+    if (H.fd >= 0) wake_in(w, WAKE_BLOCK_MS);
 }
 
 void dialsvc_poll(uint32_t now_ms)
 {
-    uint8_t in[512], data[512], rep[512 * 4];
-    size_t dn, rn;
-    int fd, ch, k;
-
+    int k, fd;
     if (lfd < 0) return;
-    if (!listener_missing()) listen_retry = 0;
-    else if (!listen_retry || (int32_t)(now_ms - listen_retry_ms) >= 0) {
-        listen_retry = 1; listen_retry_ms = now_ms + 10000;     /* the LAN may come up later */
-        for (k = 0; k < 2; k++)
-            if (lport[k] && lst[k] < 0 && (lst[k] = listen_lan(lport[k])) >= 0)
-                logf_(CFG_LOG_INFO, "dial-out modem: TCP port %u on %s (%s)", lport[k], lan_if, KIND[k]);
-    }
-    /* a host connecting, on either port */
-    for (k = 0; k < 2; k++) {
-        if (lst[k] < 0 || (fd = accept(lst[k], NULL, NULL)) < 0) continue;
-        if (cfd >= 0) {
-            static const char busy[] = "\r\nThe dial-out modem is in use.\r\n";
-            if (write(fd, busy, sizeof busy - 1) < 0) { /* nothing more to say */ }
-            close(fd);
-        } else if (nonblock(fd) < 0) {
-            close(fd);
-        } else {
-            int one = 1;
-            uint8_t h[32];
-            (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-            cfd = fd; out_n = 0; out_lost = 0; craw = k == 1;
-            rfc2217_init(&T);
-            if (!craw) enqueue(h, rfc2217_hello(&T, h, sizeof h));
-            logf_(CFG_LOG_INFO, "dial-out: a host connected (%s)", KIND[k]);
-        }
-    }
-    if (cfd < 0) return;
-    /* from the host: as much as the modem can take */
-    {
-        size_t room = dialout_room(&F->d);
-        ssize_t r;
-        if (room > sizeof in) room = sizeof in;
-        r = room ? read(cfd, in, room) : 0;
-        if (r == 0 && room) { client_gone("closed"); return; }
-        if (r < 0 && errno != EAGAIN && errno != EINTR) { client_gone(strerror(errno)); return; }
-        if (r > 0 && craw) (void)dialout_host(&F->d, in, (size_t)r);
-        else if (r > 0) {
-            rfc2217_rx(&T, in, (size_t)r, data, &dn, rep, &rn, sizeof rep);
-            enqueue(rep, rn);
-            if (dn) (void)dialout_host(&F->d, data, dn);
-        }
-    }
-    /* the control lines: on the telnet port only (raw has none; the host
-     * closing the connection is its hang-up) */
-    if (!craw) {
-        uint8_t ms[16];
-        int dtr = rfc2217_dtr(&T, &ch);
-        if (ch) dialout_dtr(&F->d, dtr);
-        enqueue(ms, rfc2217_modemstate(&T, dialout_dcd(&F->d), dialout_ri(&F->d), ms, sizeof ms));
-    }
-    if (out_lost) { logf_(CFG_LOG_WARN, "dial-out: the host does not keep up: octets lost"); out_lost = 0; }
-    /* to the host */
-    if (out_n && !T.suspended) {
-        ssize_t w = write(cfd, F->outq, out_n);
-        if (w < 0 && errno != EAGAIN && errno != EINTR) { client_gone(strerror(errno)); return; }
-        if (w > 0) { memmove(F->outq, F->outq + w, out_n - (size_t)w); out_n -= (size_t)w; }
-    }
+    for (k = 0; k < 2; k++)
+        if ((fd = comport_accept(&P[k], now_ms, KIND[k])) >= 0) comhost_take(&H, fd, k, NULL);
+    comhost_poll(&H);
 }
 
 void dialsvc_stop(void)
 {
-    if (cfd >= 0) close(cfd);
-    if (lst[0] >= 0) close(lst[0]);
-    if (lst[1] >= 0) close(lst[1]);
+    if (H.fd >= 0) close(H.fd);
+    comport_close(&P[0]);
+    comport_close(&P[1]);
     if (lfd >= 0) { if (write(lfd, "h", 1) < 0) { /* going down anyway */ } close(lfd); }
-    cfd = lst[0] = lst[1] = lfd = -1;
+    H.fd = lfd = -1;
 }

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include "test.h"
 #include "config.h"
+#include "cfg_util.h"
 
 #define IP(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
@@ -204,7 +205,7 @@ static void test_port2(void)
     CHECK(strstr(text, "\n[modem2]\nmodulations = v22bis\nmax_downstream = 2400\nmax_upstream = 1200\n"
                        "tx_level = -15\nv90_level = -12\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 3\nlaw = alaw\n") != NULL);
     CHECK(strstr(text, "\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 2\n") != NULL);          /* port 1 */
-    CHECK(strstr(text, "\ncompression = on\nmschap1_lm_ok = off\nuser = ") != NULL);          /* no encryption keys (0.14) */
+    CHECK(strstr(text, "\nfield_compression = on\nmschap1_lm_ok = off\nuser = ") != NULL);
     CHECK(strstr(text, "\n[line2]\nnumber = 5559999\ntones = eu\nbusy_chance = 10\ndrop_mean = 5\n"
                        "session_limit = 60\nidle_timeout = 7\n") != NULL);
     CHECK(strstr(text, "\n[line]\nnumber = 5551111\n") != NULL);
@@ -274,7 +275,7 @@ static void test_defaults(void)
     CHECK_EQ_I(c.auth, CFG_AUTH_NONE);
     CHECK_EQ_I(c.mru, 1500);
     CHECK_EQ_I(c.echo_interval, 30);
-    CHECK_EQ_I(c.compression, 1);    /* PPP compression is offered unless switched off */
+    CHECK_EQ_I(c.deflate, 1); CHECK_EQ_I(c.mppc, 1);    /* PPP compression is offered unless switched off */
     CHECK_EQ_I(c.n_users, 0);
     CHECK_EQ_I(c.modulations, CFG_MOD_ALL);
     CHECK_EQ_I(c.max_down, 56000);
@@ -405,10 +406,10 @@ static void test_full(void)
     CHECK_EQ_I(c.dns_relay, 0);
     CHECK_EQ_I(c.ipv6, 0);
     CHECK_EQ_I(c.service, CFG_SERVICE_ARCHIVE);
-    CHECK_EQ_I(c.auth, CFG_AUTH_CHAP);
+    CHECK_EQ_I(c.auth, CFG_AUTH_LOGIN);
     CHECK_EQ_I(c.mru, 576);
     CHECK_EQ_I(c.echo_interval, 0);
-    CHECK_EQ_I(c.compression, 0);
+    CHECK_EQ_I(c.deflate, 0); CHECK_EQ_I(c.mppc, 0);
     CHECK_EQ_I(c.n_users, 3);
     CHECK(strcmp(c.users[0].name, "alice") == 0);
     CHECK(strcmp(c.users[0].secret, "wonderland") == 0);
@@ -485,7 +486,7 @@ static const struct { const char *text; int line; const char *what; } bad[] = {
     { "[network]\nlan = auto\n", 2, "lan: 'auto' is not one of: dhcp, static" },
     { "[network]\nnat = yes\n", 2, "nat: 'yes' is not one of: on, off" },
     { "[network]\narchive = protoweb\n", 2, "archive: 'protoweb' is not one of: on, off" },
-    { "[ppp]\nauth = mschap\n", 2, "auth: 'mschap' is not one of: none, pap, chap" },
+    { "[ppp]\nauth = mschap\n", 2, "auth: 'mschap' is not one of: none, login" },
     { "[ppp]\ncompression = deflate\n", 2, "compression: 'deflate' is not one of: on, off" },
     { "[modem]\ncompression = on\n", 2, "compression" },
     { "[modem]\nv42 = 1\n", 2, "v42: '1' is not one of: on, off" },
@@ -519,6 +520,7 @@ static const struct { const char *text; int line; const char *what; } bad[] = {
     { "[network]\ngateway = router\n", 2, "gateway: 'router' is not an IPv4 address" },
     { "[network]\nlan = static\naddress = 192.168.1.2\ngateway = 10.0.0.1\n", 4, "gateway: 10.0.0.1 is not in the network of address 192.168.1.2" },
     { "[network]\nlan = static\ngateway = 192.168.1.2\naddress = 192.168.1.2\n", 3, "gateway: 192.168.1.2 is the same as address" },
+    { "[network]\nwins1 = 224.0.0.1\n", 2, "wins1: 224.0.0.1 is not a usable host address" },
     { "[network]\ndns2 = 0.0.0.0\n", 2, "dns2: 0.0.0.0 is not a usable host address" },
     { "[network]\nnetmask = 255.0.255.0\n", 2, "netmask: 255.0.255.0 is not a contiguous netmask" },
     { "[network]\nnetmask = 0.0.0.0\n", 2, "netmask: 0.0.0.0 is not a contiguous netmask of /1 to /30" },
@@ -531,8 +533,8 @@ static const struct { const char *text; int line; const char *what; } bad[] = {
     { "[network]\nlan = static\naddress = 10.64.64.2\nnetmask = 255.0.0.0\n", 3, "address: 10.64.64.2 is the same as ppp_peer" },
     { "[network]\nlan = static\naddress = 10.64.64.1\nnetmask = 255.0.0.0\n", 3, "address: 10.64.64.1 is the same as ppp_local" },
     /* cross-field rules */
-    { "[ppp]\nauth = pap\n", 2, "auth: pap needs at least one user" },
-    { "[ppp]\n\n\nauth = chap\n", 4, "auth: chap needs at least one user" },
+    { "[ppp]\nauth = pap\n", 2, "auth: login needs at least one user" },
+    { "[ppp]\n\n\nauth = login\n", 4, "auth: login needs at least one user" },
     { "[ppp]\nencryption = maybe\n", 2, "'maybe' is not one of: on, off" },   /* an old key, still read */
     { "[modem]\nv42 = off\n", 2, "v42bis = on needs v42 = on" },
     { "[modem]\nv42 = off\nv42bis = on\n", 3, "v42bis = on needs v42 = on" },
@@ -792,13 +794,14 @@ static void worst(cfg_t *c)
     c->ppp_peer = IP(192, 168, 100, 102);
     c->dns[0] = IP(208, 167, 222, 222);
     c->dns[1] = IP(208, 167, 220, 220);
-    c->auth = CFG_AUTH_CHAP;
+    c->auth = CFG_AUTH_LOGIN; c->logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP; c->multilink = 1;
     c->status_port = 65535;
     c->log_level = CFG_LOG_DEBUG;
     c->n_users = CFG_MAX_USERS;
     for (i = 0; i < CFG_MAX_USERS; i++) {
         memset(c->users[i].name, 0x80 + i, CFG_NAME_MAX);
         memset(c->users[i].secret, 0x01 + i, CFG_SECRET_MAX);
+        c->users[i].two_links = 1;
     }
     memset(c->line_number, '8', CFG_NUMBER_MAX);
     c->line_tones = CFG_TONES_EU;
@@ -806,8 +809,14 @@ static void worst(cfg_t *c)
     c->drop_mean_min = c->session_limit_min = c->idle_timeout_min = 10080;
     memset(c->admin_password, 0xff, CFG_SECRET_MAX);
     c->radius_on = 1; c->radius_addr = IP(223, 255, 255, 254); c->radius_port = 65535;
+    { int k; for (k = 0; k < CFG_NETS_MAX; k++) { c->serial_allow[k].addr = 0xC0A86480u + ((uint32_t)k << 8); c->serial_allow[k].mask = 0xFFFFFF80u; } }
+    memcpy(c->port2.serial_allow, c->serial_allow, sizeof c->serial_allow);
+    c->serial_port = 65533; c->port2.serial_port = 65534;
+    { int k; for (k = 0; k < CFG_NUMS_MAX; k++) snprintf(c->serial_numbers[k], sizeof c->serial_numbers[k], "_444444%c%c[0-9].", '0' + k / 10, '0' + k % 10); }
+    memcpy(c->port2.serial_numbers, c->serial_numbers, sizeof c->serial_numbers);
     memset(c->radius_secret, 0xfe, CFG_SECRET_MAX);
     c->radius_timeout = 10; c->radius_tries = 5; c->radius_require_ma = 0;
+    c->radius_acct = 1; c->radius_acct_port = 65535; c->radius_acct_every = 1440;
     memset(c->tunnel_secret, 0xfd, CFG_SECRET_MAX);
     c->lns = IP(223, 255, 255, 254);
     memset(c->realm, 'a', CFG_NAME_MAX);
@@ -816,6 +825,8 @@ static void worst(cfg_t *c)
     memset(c->fax_post_url, 'u', CFG_DIAG_URL_MAX); memcpy(c->fax_post_url, "ftp://", 6); c->fax_post_url[30] = '/';
     memset(c->fax_post_user, '"', CFG_SECRET_MAX); memset(c->fax_post_secret, '"', CFG_SECRET_MAX);
     c->fax_post_delete = 1; c->fax_keep = 8760; c->fax_pages = 99;
+    strcpy(c->time_zone, "<+0530>-05:30:00<+0630>-06:30:00,M10.5.0,M3.5.0");
+    c->ntp = CFG_NTP_SERVERS; c->ntp_serve = 1; memset(c->ntp_server[0], 'n', CFG_SVC_HOST_MAX); memset(c->ntp_server[1], 'm', CFG_SVC_HOST_MAX);
     for (i = 0; i < CFG_PROFILES; i++) {
         memset(c->profiles[i].name, 'a'+i, 20);
         c->profiles[i].mods = 60; c->profiles[i].rings = 10;
@@ -868,9 +879,17 @@ static void test_write(void)
     n = cfg_write(&c, 1, a, sizeof a);
     CHECK(n > 0);
     CHECK(strstr(a, "dns2 = none\n") != NULL);
+    /* the WINS servers are written when they are set */
+    CHECK(strstr(a, "wins") == NULL);
+    c.wins[1] = IP(192, 168, 1, 8);
+    cfg_write(&c, 1, a, sizeof a);
+    CHECK(strstr(a, "wins2 = 192.168.1.8\n") != NULL && strstr(a, "wins1") == NULL);
+    CHECK_EQ_I(parse(&d, a), CFG_OK);
+    CHECK(memcmp(&c, &d, sizeof c) == 0);
+    c.wins[1] = 0;
     CHECK(strstr(a, "\nv42bis = off\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 10\n") != NULL);
     /* PPP compression is written with the rest of [ppp] */
-    CHECK(strstr(a, "\necho_interval = 0\ncompression = off\nmschap1_lm_ok = off\nuser = ") != NULL);
+    CHECK(strstr(a, "\necho_interval = 0\nmppe = request\nmppe_bits = 128, 56, 40\ndeflate = off\nmppc = off\n") != NULL);
     /* V.92 upstream rates: up to 48000 goes through a write and a parse */
     c.max_up = 48000; c.v92 = 0;
     CHECK(cfg_write(&c, 1, a, sizeof a) > 0);
@@ -991,7 +1010,7 @@ static void test_load(void)
     CHECK_EQ_I(c.mru, 1400);
     CHECK_EQ_I(put_file(tmp, big, CFG_FILE_MAX + 1), 0);
     CHECK_EQ_I(cfg_load(&c, tmp, err, sizeof err), CFG_ERR);
-    CHECK(strstr(err, "build/test_config.tmp: file is larger than 16384 bytes") != NULL);
+    CHECK(strstr(err, "build/test_config.tmp: file is larger than 17408 bytes") != NULL);
     CHECK(memcmp(&c, &d, sizeof c) == 0);
 
     /* something that exists but cannot be read as a file */
@@ -1005,7 +1024,7 @@ static void test_load(void)
     CHECK_EQ_I(r, CFG_OK);
     if (r != CFG_OK) printf("  example: %s\n", err);
     CHECK_EQ_I(c.lan_dhcp, 0);
-    CHECK_EQ_I(c.auth, CFG_AUTH_CHAP);
+    CHECK_EQ_I(c.auth, CFG_AUTH_LOGIN);
     CHECK_EQ_I(c.n_users, 2);
     CHECK(strcmp(c.users[1].name, "bob smith") == 0);
     CHECK(strcmp(c.users[1].secret, "correct horse \"battery\" staple") == 0);
@@ -1410,6 +1429,186 @@ static void test_dialout(void)
     CHECK(memcmp(&c, &d, sizeof c) == 0);
 }
 
+/* a list of addresses and subnets */
+static void test_nets(void)
+{
+    static const struct { const char *text, *back; } good[] = {
+        { "", "" }, { "none", "" }, { "  none ", "" }, { " , ,", "" }, { "192.168.1.20", "192.168.1.20" }, { "192.168.1.20/32", "192.168.1.20" },
+        { "192.168.1.20, 192.168.2.0/24", "192.168.1.20, 192.168.2.0/24" }, { "10.0.0.1 10.0.0.2\t10.0.0.3,10.0.0.4", "10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4" },
+        { "192.168.1.77/24", "192.168.1.0/24" }, { "128.0.0.0/1", "128.0.0.0/1" }, { "10.1.2.3/8,", "10.0.0.0/8" },
+    };
+    static const struct { const char *text, *why; } bad[] = {
+        { "192.168.1.300", "'192.168.1.300' is not an IP address or subnet" }, { "10.0.0.1, 10.0.0", "'10.0.0' is not" }, { "10.0.0.1.2", "'10.0.0.1.2' is not" },
+        { "10.0.0.0/33", "'10.0.0.0/33' is not a subnet" }, { "10.0.0.0/0", "the prefix" }, { "10.0.0.0/", "'10.0.0.0/' is not a subnet" },
+        { "10.0.0.0/8x", "the prefix" }, { "10.0.0.0/08", "the prefix" }, { "10.0.0.0/8/8", "the prefix" }, { "10.0.0.0/255.0.0.0", "the prefix" },
+        { "0.0.0.0", "'0.0.0.0' is not" }, { "127.0.0.1", "is not" }, { "224.0.0.0/4", "is not" }, { "10.0.0.1;10.0.0.2", "is not" },
+        { "none, 10.0.0.1", "'none' is not" }, { "fe80::1", "'fe80::1' is not" },
+        { "pc.example.invalid.with.a.name.that.is.very.long.indeed", "'pc.example.invalid.with.a.name.that.is.v' is not" },
+    };
+    cfg_net_t n[CFG_NETS_MAX], was[CFG_NETS_MAX];
+    char why[CFG_NETS_WHY], t[CFG_NETS_TEXT], many[400] = "";
+    sbuf_t b;
+    size_t i;
+    memset(was, 0x5A, sizeof was);
+    for (i = 0; i < sizeof good / sizeof *good; i++) {
+        memcpy(n, was, sizeof n);
+        CHECK_EQ_I(cfg_parse_nets(good[i].text, n, why), 0);
+        sb_init(&b, t, sizeof t); cfg_put_nets(&b, n); CHECK(sb_end(&b) >= 0);
+        CHECK(strcmp(t, good[i].back) == 0);
+    }
+    for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+        memcpy(n, was, sizeof n);
+        CHECK_EQ_I(cfg_parse_nets(bad[i].text, n, why), -1);
+        CHECK(strstr(why, bad[i].why) != NULL);
+        if (!strstr(why, bad[i].why)) printf("    %s: %s\n", bad[i].text, why);
+        CHECK(memcmp(n, was, sizeof n) == 0);
+    }
+    /* the longest list has room everywhere; one entry more is named */
+    for (i = 0; i < CFG_NETS_MAX; i++) sprintf(many + strlen(many), "%s192.168.%d.128/25", i ? ", " : "", 100 + (int)i);
+    CHECK_EQ_I(cfg_parse_nets(many, n, why), 0);
+    sb_init(&b, t, sizeof t); cfg_put_nets(&b, n); CHECK(sb_end(&b) > 0); CHECK(strcmp(t, many) == 0);
+    strcat(many, " 10.9.9.9");
+    CHECK_EQ_I(cfg_parse_nets(many, n, why), -1);
+    CHECK(strcmp(why, "'10.9.9.9' is one too many: 16 entries at most") == 0);
+    /* who is let in */
+    CHECK_EQ_I(cfg_parse_nets("192.168.1.20 10.4.0.0/14", n, why), 0);
+    CHECK_EQ_I(cfg_nets_have(n, 0xC0A80114), 1); CHECK_EQ_I(cfg_nets_have(n, 0xC0A80115), 0);
+    CHECK_EQ_I(cfg_nets_have(n, 0x0A07FFFF), 1); CHECK_EQ_I(cfg_nets_have(n, 0x0A080000), 0); CHECK_EQ_I(cfg_nets_have(n, 0x0A03FFFF), 0);
+    CHECK_EQ_I(cfg_parse_nets("", n, why), 0);
+    CHECK_EQ_I(cfg_nets_have(n, 0x08080808), 0);
+}
+
+/* a phone port's serial_port: off by default and then not written, each
+ * port's own, no other service's TCP port */
+static void test_serial_port(void)
+{
+    static char text[CFG_TEXT_MAX];
+    static const struct { const char *text; const char *what; } wrong[] = {
+        { "[line]\nserial_port = 65536\n", "[line] serial_port: 65536 is out of range 0..65535" },
+        { "[line]\nserial_allow = 10.0.0\n", "[line] serial_allow: '10.0.0' is not an IP address or subnet" },
+        { "[line2]\nserial_allow = 10.0.0.1, 10.0.0.0/33\n", "[line2] serial_allow: '10.0.0.0/33' is not a subnet: the prefix is /1 to /32" },
+        { "[line]\nserial_port = 80\n", "[line] serial_port: 80 is [status] port too" },
+        { "[line2]\nserial_port = 80\n", "[line2] serial_port: 80 is [status] port too" },
+        { "[line]\nserial_port = 7\n[dialout]\nraw_port = 7\n", "[line] serial_port: 7 is [dialout] raw_port too" },
+        { "[dialout]\nrfc2217_port = 7\n[line2]\nserial_port = 7\n", "[line2] serial_port: 7 is [dialout] rfc2217_port too" },
+        { "[line]\nserial_port = 7\n[line2]\nserial_port = 7\n", "[line2] serial_port: 7 is [line] serial_port too" },
+    };
+    const char *older = "[line]\nnumber = 5551234\ntones = eu\n[line2]\nnumber = 5551235\n";
+    const char *src = "[line]\nserial_port = 2301\n[line2]\nserial_port = 2302\nserial_allow = 192.168.7.9\n";
+    cfg_t c, d;
+    char err[CFG_ERR_MAX];
+    size_t i;
+    cfg_default(&c);
+    CHECK_EQ_I(c.serial_port, 0); CHECK_EQ_I(c.port2.serial_port, 0);
+    CHECK_EQ_I(c.serial_allow[0].mask, 0); CHECK_EQ_I(c.port2.serial_allow[0].mask, 0);
+    /* a file from before the keys: off */
+    c.serial_port = c.port2.serial_port = 7;
+    CHECK_EQ_I(cfg_parse(&c, "t", older, strlen(older), err, sizeof err), CFG_OK);
+    CHECK_EQ_I(c.serial_port, 0); CHECK_EQ_I(c.port2.serial_port, 0); CHECK_EQ_I(c.serial_allow[0].mask, 0);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "serial_") == NULL);
+    CHECK_EQ_I(cfg_parse(&c, "t", src, strlen(src), err, sizeof err), CFG_OK);
+    CHECK_EQ_I(c.serial_port, 2301); CHECK_EQ_I(c.port2.serial_port, 2302);
+    cfg_for_port(&c, 1, &d);
+    CHECK_EQ_I(d.serial_port, 2302); CHECK_EQ_I(d.serial_allow[0].addr, 0xC0A80709); CHECK(d.serial_allow[0].mask == 0xFFFFFFFFu); CHECK_EQ_I(c.serial_allow[0].mask, 0);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK_EQ_I(cfg_parse(&d, "t", text, strlen(text), err, sizeof err), CFG_OK);
+    CHECK(memcmp(&c, &d, sizeof c) == 0);
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        CHECK_EQ_I(cfg_parse(&d, "t", wrong[i].text, strlen(wrong[i].text), err, sizeof err), CFG_ERR);
+        CHECK(strstr(err, wrong[i].what) != NULL);
+        if (!strstr(err, wrong[i].what)) printf("    %s\n", err);
+    }
+}
+
+/* a phone port's serial_numbers: read, written, refused, and matched */
+static void test_serial_numbers(void)
+{
+    static char text[CFG_TEXT_MAX];
+#define ON1 "[line]\nserial_port = 7\nserial_numbers = "
+#define ADMIN "[status]\nadmin_password = \"x\"\n"
+    static const struct { const char *text; const char *what; } wrong[] = {
+        { "[line]\nserial_numbers = 12\n", "[line] serial_numbers: '12' is not 3 to 15 digits or a pattern" },
+        { "[line2]\nserial_numbers = 5551234, 555-1235\n", "[line2] serial_numbers: '555-1235' is not 3 to 15 digits or a pattern" },
+        { "[line]\nserial_numbers = 555 1234\n", "[line] serial_numbers: '555 1234' is not 3 to 15 digits or a pattern" },
+        { "[line]\nserial_numbers = _\n", "[line] serial_numbers: '_' is not 3 to 15 digits or a pattern" },
+        { "[line]\nserial_numbers = _55.5\n", "[line] serial_numbers: '_55.5' is not" },
+        { "[line]\nserial_numbers = _555[5-2]\n", "[line] serial_numbers: '_555[5-2]' is not" },
+        { "[line]\nserial_numbers = 5551234, 5551235, 5551234\n", "[line] serial_numbers: 5551234 is listed twice" },
+        { "[line]\nserial_numbers = _555X, _555X\n", "[line] serial_numbers: _555X is listed twice" },
+        { "[line]\nserial_numbers = 5550123456, 15550123456\n", "[line] serial_numbers: 15550123456 is listed twice" },
+        { "[line]\nserial_numbers = 201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217\n",
+          "[line] serial_numbers: '217' is one too many: 16 entries at most" },
+        /* a number that is somebody else's: refused with the place it is in */
+        { ON1 "5550001\n[services]\nservice = 5550001 - ppp Mine\n", "[line] serial_numbers: 5550001 is listed under [services]" },
+        { ON1 "5550003\n[line2]\nnumber = 5550003\n", "[line] serial_numbers: 5550003 is the number of port 2" },
+        { "[line]\nnumber = 5550004\n[line2]\nserial_port = 7\nserial_numbers = 5550004\n", "[line2] serial_numbers: 5550004 is the number of port 1" },
+        { ON1 "5550005\n" ADMIN "[fax]\nnumber = 5550005\n", "[line] serial_numbers: 5550005 is the number of [fax]" },
+        { ON1 "18002273425\n", "[line] serial_numbers: 18002273425 is a number the box answers itself" },
+    };
+    static const char *const fine[] = {
+        /* off: the list only has to be well formed */
+        "[line]\nserial_numbers = 5550001, 8002273425\n[line2]\nnumber = 5550001\n",
+        ON1 "none\n",
+        /* a pattern may cover anything, and the port's own number may be listed */
+        ON1 "_555XXXX, 5551234\nnumber = 5551234\n[line2]\nnumber = 5550001\n[services]\nservice = 5550002 - ppp Mine\nservice = _555XXXX - ppp Mine\n",
+        /* each port is a line of its own: both may have the same number listed */
+        ON1 "5550001\n[line2]\nserial_port = 8\nserial_numbers = 5550001\n",
+        /* and both ports may have the same number of their own */
+        ON1 "5550001\nnumber = 5550001\n[line2]\nnumber = 5550001\n",
+    };
+    static const struct { const char *dialed; int is, progress; } match[] = {
+        { "", CFG_SERNUM_NONE, 1 }, { "5", CFG_SERNUM_NONE, 1 }, { "5551", CFG_SERNUM_NONE, 1 },
+        { "5551234", CFG_SERNUM_EXACT, 2 }, { "55512345", CFG_SERNUM_NONE, 0 },
+        { "5552345", CFG_SERNUM_PATTERN, 2 }, { "5556345", CFG_SERNUM_NONE, 0 },
+        { "77", CFG_SERNUM_NONE, 1 }, { "771", CFG_SERNUM_PATTERN, 3 }, { "7712", CFG_SERNUM_PATTERN, 3 },
+        { "881", CFG_SERNUM_PATTERN, 3 }, { "8812", CFG_SERNUM_PATTERN, 2 }, { "88123", CFG_SERNUM_NONE, 0 },
+        { "15550123456", CFG_SERNUM_EXACT, 2 }, { "5550123456", CFG_SERNUM_EXACT, 2 },
+        { "8002273425", CFG_SERNUM_NONE, 0 }, { "9", CFG_SERNUM_NONE, 0 }, { "*5551234", CFG_SERNUM_NONE, 0 },
+    };
+    const char *src = "[line]\nserial_port = 7\nserial_numbers =  5551234 ,_555[2-5]XXX, _77.,, _88X,_88XX, 5550123456, _800XXXXXXX\n"
+                      "[line2]\nserial_numbers = _20.\n";
+    const char *back = "\nserial_numbers = 5551234, _555[2-5]XXX, _77., _88X, _88XX, 5550123456, _800XXXXXXX\n";
+    cfg_t c, d;
+    char err[CFG_ERR_MAX];
+    size_t i;
+    int m;
+    CHECK_EQ_I(cfg_parse(&c, "t", src, strlen(src), err, sizeof err), CFG_OK);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, back) != NULL);
+    CHECK_EQ_I(cfg_parse(&d, "t", text, strlen(text), err, sizeof err), CFG_OK);
+    CHECK(memcmp(&c, &d, sizeof c) == 0);
+    for (i = 0; i < sizeof match / sizeof *match; i++) {
+        m = -1;
+        CHECK_EQ_I(cfg_serial_number(&c, match[i].dialed, &m), match[i].is);
+        CHECK_EQ_I(m, match[i].progress);
+    }
+    /* port 2 has its list too, stored while its serial port is off, and without effect */
+    cfg_for_port(&c, 1, &d);
+    CHECK(strcmp(d.serial_numbers[0], "_20.") == 0 && !d.serial_numbers[1][0]);
+    CHECK_EQ_I(cfg_serial_listed(&c), 1); CHECK_EQ_I(cfg_serial_listed(&d), 0);
+    m = -1;
+    CHECK_EQ_I(cfg_serial_number(&d, "2012", &m), CFG_SERNUM_NONE); CHECK_EQ_I(m, 0);
+    d.serial_port = 8;
+    CHECK_EQ_I(cfg_serial_number(&d, "2012", &m), CFG_SERNUM_PATTERN); CHECK_EQ_I(m, 3);
+    /* an entry of the struct that no file could hold */
+    d = c; strcpy(d.serial_numbers[1], "12a"); CHECK_EQ_I(cfg_validate(&d, err, sizeof err), CFG_ERR);
+    d = c; d.serial_numbers[1][0] = 0; CHECK_EQ_I(cfg_validate(&d, err, sizeof err), CFG_ERR);
+    d = c; memset(d.serial_numbers[1], '5', sizeof d.serial_numbers[1]); CHECK_EQ_I(cfg_validate(&d, err, sizeof err), CFG_ERR);
+    CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_OK);
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        CHECK_EQ_I(cfg_parse(&d, "t", wrong[i].text, strlen(wrong[i].text), err, sizeof err), CFG_ERR);
+        CHECK(strstr(err, wrong[i].what) != NULL);
+        if (!strstr(err, wrong[i].what)) printf("    %s\n", err);
+    }
+    for (i = 0; i < sizeof fine / sizeof *fine; i++) {
+        CHECK_EQ_I(cfg_parse(&d, "t", fine[i], strlen(fine[i]), err, sizeof err), CFG_OK);
+        if (err[0]) printf("    %s\n", err);
+    }
+#undef ON1
+#undef ADMIN
+}
+
 /* [radius]: the defaults, a whole section and its round trip, the secret
  * redacted, and each rule with its line */
 static void test_radius(void)
@@ -1438,8 +1637,11 @@ static void test_radius(void)
         { "[radius]\nserver = 10.0.0.9\nenabled = on\n", 3, "[radius] secret: needed with enabled = on" },
         { "[radius]\nenabled = on\n", 2, "[radius] server: needed with enabled = on" },
         { "[radius]\ntries = 2\ntries = 3\n", 3, "duplicate key 'tries'" },
+        { "[radius]\naccounting = yes\n", 2, "[radius] accounting: 'yes' is not one of: on, off" },
+        { "[radius]\naccounting_port = 0\n", 2, "[radius] accounting_port: 0 is out of range 1..65535" },
+        { "[radius]\naccounting_interval = 1441\n", 2, "[radius] accounting_interval: 1441 is out of range 0..1440" },
         { "[radius]\nretries = 2\n", 2, "unknown key 'retries' in [radius]" },
-        { "[ppp]\nauth = chap\n", 2, "[ppp] auth: chap needs at least one user" },
+        { "[ppp]\nauth = chap\n", 2, "[ppp] auth: login needs at least one user" },
     };
     size_t i;
 
@@ -1448,8 +1650,11 @@ static void test_radius(void)
     CHECK(c.radius_secret[0] == 0); CHECK_EQ_I(c.radius_timeout, 3); CHECK_EQ_I(c.radius_tries, 2);
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
     CHECK(strstr(text, "\n[radius]\nenabled = off\nserver = none\nport = 1812\nsecret = \"\"\ntimeout = 3\ntries = 2\n"
-                       "require_message_authenticator = on\n") != NULL);
+                       "require_message_authenticator = on\naccounting = off\naccounting_port = 1813\n"
+                       "accounting_interval = 0\n") != NULL);
     CHECK_EQ_I(c.radius_require_ma, 1);
+    CHECK_EQ_I(parse(&c, "[radius]\naccounting = on\naccounting_port = 1646\naccounting_interval = 10\n"), CFG_OK);
+    CHECK(c.radius_acct == 1 && c.radius_acct_port == 1646 && c.radius_acct_every == 10);
     CHECK_EQ_I(parse(&c, "[radius]\nrequire_message_authenticator = off\n"), CFG_OK);
     CHECK_EQ_I(c.radius_require_ma, 0);
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0 && strstr(text, "\nrequire_message_authenticator = off\n") != NULL);
@@ -1465,7 +1670,7 @@ static void test_radius(void)
     CHECK(strcmp(c.radius_secret, "s3cr\"t\x01") == 0);
     CHECK_EQ_I(c.radius_timeout, 10); CHECK_EQ_I(c.radius_tries, 5);
     /* PAP with no user of ours: the server's users only */
-    CHECK_EQ_I(c.n_users, 0); CHECK_EQ_I(c.auth, CFG_AUTH_PAP);
+    CHECK_EQ_I(c.n_users, 0); CHECK_EQ_I(c.auth, CFG_AUTH_LOGIN); CHECK(c.logins & CFG_LOGIN_PAP);
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
     CHECK(strstr(text, "\nsecret = \"s3cr\\\"t\\x01\"\n") != NULL);
     CHECK_EQ_I(parse(&d, text), CFG_OK);
@@ -1719,13 +1924,151 @@ static void test_fax(void)
 #undef FAX_PW
 }
 
+/* [ppp] multilink, and how many lines a user may join */
+static void test_links(void)
+{
+    static const char *const bad[] = { "links=", "links=0", "links=3", "links=12", "links=2x", "links=2 x", "links=1 links=2" };
+    static char t[CFG_TEXT_MAX]; cfg_t c, d; char err[200], line[200]; size_t i; int n;
+    static const char ok[] = "[ppp]\nauth = login\nmultilink = on\nuser = alice wonderland links=2\nuser = bob \"\" links=2\n"
+                             "user = carol sample links=1\nuser = dave sample\n";
+    CHECK_EQ_I(cfg_parse(&c, "t", ok, strlen(ok), err, sizeof err), CFG_OK);
+    CHECK(c.multilink == 1 && c.users[0].two_links && c.users[1].two_links && !c.users[2].two_links && !c.users[3].two_links);
+    n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0);
+    CHECK(strstr(t, "multilink = on\n") && strstr(t, " links=2\n") && !strstr(t, "links=1"));
+    CHECK_EQ_I(cfg_parse(&d, "t", t, (size_t)n, err, sizeof err), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+    for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+        snprintf(line, sizeof line, "[ppp]\nuser = alice wonderland %s\n", bad[i]);
+        CHECK(cfg_parse(&c, "t", line, strlen(line), err, sizeof err) != CFG_OK);
+    }
+    /* off unless set, and then not in the file */
+    cfg_default(&c); CHECK_EQ_I(c.multilink, 0);
+    n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0 && !strstr(t, "multilink"));
+}
+
+/* [ppp]: the switches of the Internet / PPP page, and files with the keys
+ * that they took the place of */
+static void test_ppp_keys(void)
+{
+    static char t[CFG_TEXT_MAX]; cfg_t c, d; size_t i; int n;
+    static const char all[] = "\n[ppp]\nauth = login\nlogins = mschapv1, pap\nmru = 1400\necho_interval = 7\nmppe = off\n"
+        "mppe_bits = 56, 40\ndeflate = off\nmppc = off\ngive_dns = off\nvj = off\nfield_compression = off\n"
+        "mschap1_lm_ok = on\nuser = ";
+    static const struct { const char *text; int auth, logins, comp; } old[] = {
+        { "[ppp]\nauth = none\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3 },
+        { "[ppp]\nauth = none\nuser = a b\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3 },
+        { "[ppp]\nauth = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3 },
+        { "[ppp]\nuser = a b\nauth = pap\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP, 3 },
+        { "[ppp]\nlogins = chap\nauth = pap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3 },
+        { "[ppp]\nauth = pap\nlogins = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3 },
+        { "[ppp]\nauth = chap\ncompression = off\nencryption = on\nencryption2 = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 0 },
+        { "[ppp]\nmppc = on\ncompression = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2 },
+        { "[ppp]\ncompression = on\ndeflate = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2 },
+    };
+    static const struct { const char *text; int line; const char *what; } bad[] = {
+        { "[ppp]\nauth = login\nlogins = chap, eap\nuser = a b\n", 3, "[ppp] logins: 'eap' is not one of: mschapv2, mschapv1, chap, pap" },
+        { "[ppp]\nlogins = chap,\n", 2, "[ppp] logins: empty list item" },
+        { "[ppp]\nlogins = chap chap\n", 2, "[ppp] logins: 'chap chap' is not one of" },
+        { "[ppp]\nlogins = chap, chap\n", 2, "[ppp] logins: 'chap' is listed twice" },
+        { "[ppp]\nauth = login\nlogins = none\nuser = a b\n", 3, "[ppp] logins: a login needs at least one method" },
+        { "[ppp]\nmppe = on\n", 2, "[ppp] mppe: 'on' is not one of: request, off, required" },
+        { "[ppp]\nmppe_bits = 64\n", 2, "[ppp] mppe_bits: '64' is not one of: 128, 56, 40" },
+        { "[ppp]\nmppe_bits = none\n", 2, "[ppp] mppe_bits: encryption needs at least one key length" },
+        { "[ppp]\nmppe = required\n", 2, "[ppp] mppe: required needs auth = login" },
+        { "[ppp]\nauth = login\nuser = a b\nlogins = chap, pap\nmppe = required\n", 5, "[ppp] mppe: required needs MS-CHAP v2 or MS-CHAP v1 under logins" },
+        { "[ppp]\nauth = login\nuser = a b\nmschap1_lm_ok = on\nmppe = required\n", 5, "[ppp] mppe: required cannot go with mschap1_lm_ok, which makes no keys" },
+        { "[ppp]\ncompression = deflate\n", 2, "compression: 'deflate' is not one of: on, off" },
+    };
+
+    cfg_default(&c);
+    CHECK_EQ_I(c.logins, CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP); CHECK_EQ_I(c.mppe, CFG_MPPE_REQUEST);
+    CHECK_EQ_I(c.mppe_bits, CFG_MPPE_128 | CFG_MPPE_56 | CFG_MPPE_40); CHECK_EQ_I(c.deflate, 1); CHECK_EQ_I(c.mppc, 1);
+    CHECK_EQ_I(c.give_dns, 1); CHECK_EQ_I(c.vj, 1); CHECK_EQ_I(c.field_compression, 1);
+    CHECK(cfg_write(&c, 1, t, sizeof t) > 0);
+    CHECK(strstr(t, "\n[ppp]\nauth = none\nlogins = mschapv2, mschapv1, chap\nmru = 1500\necho_interval = 30\nmppe = request\n"
+                    "mppe_bits = 128, 56, 40\ndeflate = on\nmppc = on\ngive_dns = on\nvj = on\nfield_compression = on\n"
+                    "mschap1_lm_ok = off\n\n[modem]") != NULL);
+
+    snprintf(t, sizeof t, "%salice wonderland\n", all);
+    CHECK_EQ_I(parse(&c, t), CFG_OK); if (err[0]) printf("  unexpected: %s\n", err);
+    CHECK_EQ_I(c.logins, CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_PAP); CHECK_EQ_I(c.mppe, CFG_MPPE_OFF); CHECK_EQ_I(c.mppe_bits, CFG_MPPE_56 | CFG_MPPE_40);
+    CHECK(!c.deflate && !c.mppc && !c.give_dns && !c.vj && !c.field_compression);
+    n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0); CHECK(strstr(t, all) != NULL);
+    CHECK_EQ_I(parse(&d, t), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+
+    for (i = 0; i < sizeof old / sizeof *old; i++) {
+        CHECK_EQ_I(parse(&c, old[i].text), CFG_OK); if (err[0]) printf("  unexpected: %s\n", err);
+        CHECK_EQ_I(c.auth, old[i].auth); CHECK_EQ_I(c.logins, old[i].logins); CHECK_EQ_I(c.mppe, CFG_MPPE_REQUEST);
+        CHECK_EQ_I(c.deflate | c.mppc << 1, old[i].comp);
+        /* saved again, only the new keys are in the file */
+        n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0);
+        CHECK(!strstr(t, "auth = pap") && !strstr(t, "auth = chap") && !strstr(t, "\ncompression") && !strstr(t, "\nencryption"));
+        CHECK_EQ_I(parse(&d, t), CFG_OK); CHECK(d.auth == c.auth && d.logins == c.logins && d.deflate == c.deflate && d.mppc == c.mppc);
+    }
+    for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+        char at[32];
+        CHECK_EQ_I(parse(&c, bad[i].text), CFG_ERR); snprintf(at, sizeof at, ":%d: ", bad[i].line);
+        CHECK(strstr(err, at) != NULL); CHECK(strstr(err, bad[i].what) != NULL);
+        if (!strstr(err, bad[i].what) || !strstr(err, at)) printf("    %s\n", err);
+    }
+}
+
+/* [system] time_zone */
+static void test_time_zone(void)
+{
+    static char text[CFG_TEXT_MAX];
+    cfg_t c, d;
+    cfg_default(&c); CHECK_EQ_S(c.time_zone, "");
+    CHECK_EQ_I(parse(&c, "[system]\ntime_zone = \"CET-1CEST,M3.5.0,M10.5.0/3\"\n"), CFG_OK);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "\ntime_zone = \"CET-1CEST,M3.5.0,M10.5.0/3\"\n") != NULL);
+    CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+    CHECK_EQ_I(parse(&c, "[system]\ntime_zone = Europe/Berlin\n"), CFG_ERR);
+    CHECK_EQ_S(err, "t.conf:2: [system] time_zone: not a rule such as CET-1CEST,M3.5.0,M10.5.0/3");
+}
+
+/* [system] ntp and its servers */
+static void test_ntp(void)
+{
+    static const char all[] = "\nntp = servers\nntp_server1 = \"ntp.example.net\"\nntp_server2 = \"192.0.2.7\"\nntp_serve = on\n";
+    static char text[CFG_TEXT_MAX];
+    static const struct { const char *text, *what; } wrong[] = {
+        { "[system]\nntp = yes\n", "t.conf:2: [system] ntp: 'yes' is not one of: dhcp, servers, off" },
+        { "[system]\nntp_server1 = -p\n", "t.conf:2: [system] ntp_server1: invalid server name" },
+        { "[system]\nntp_server2 = \"a b\"\n", "t.conf:2: [system] ntp_server2: invalid server name" },
+        { "[system]\nntp_server2 = 192.0.2.300\n", "t.conf:2: [system] ntp_server2: invalid IPv4 address" },
+        { "[system]\nntp_server1 = a123456789012345678901234567890123456789012345678901234567890123\n", "t.conf:2: [system] ntp_server1: " },
+        { "[system]\nntp_serve = 2\n", "t.conf:2: [system] ntp_serve: " },
+    };
+    cfg_t c, d; size_t i;
+    cfg_default(&c); CHECK_EQ_I(c.ntp, CFG_NTP_DHCP); CHECK_EQ_S(c.ntp_server[0], "pool.ntp.org"); CHECK(!c.ntp_server[1][0] && !c.ntp_serve);
+    /* a file without the key has the preset server; one that the user emptied stays empty */
+    CHECK_EQ_I(parse(&c, "[system]\nupdate_check = off\n"), CFG_OK); CHECK_EQ_S(c.ntp_server[0], "pool.ntp.org");
+    c.ntp_server[0][0] = 0; CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(!d.ntp_server[0][0] && !d.ntp_server[1][0]);
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        CHECK_EQ_I(parse(&c, wrong[i].text), CFG_ERR);
+        if (strncmp(err, wrong[i].what, strlen(wrong[i].what))) printf("    ntp %u: got \"%s\"\n", (unsigned)i, err);
+        CHECK(strncmp(err, wrong[i].what, strlen(wrong[i].what)) == 0);
+    }
+    snprintf(text, sizeof text, "[system]%s", all);
+    CHECK_EQ_I(parse(&c, text), CFG_OK); CHECK_EQ_I(c.ntp, CFG_NTP_SERVERS); CHECK_EQ_S(c.ntp_server[1], "192.0.2.7");
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0); CHECK(strstr(text, all) != NULL);
+    CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+}
+
 int main(void)
 {
+    test_ppp_keys(); test_links();
     test_defaults();
     test_diag();
     test_fax();
+    test_time_zone();
+    test_ntp();
     test_radius();
     test_dialout();
+    test_nets();
+    test_serial_port();
+    test_serial_numbers();
     test_exact_modes();
     test_v34_precoding();
     test_dc_servers();

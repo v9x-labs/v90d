@@ -22,15 +22,15 @@ include ../libv90m.mk
 
 INC     := -I. -Itest -I../test -I../ppp -I../ppp/test $(LIBV90M_DEV_INC)
 
-PPP_SRC := $(addprefix ../ppp/,ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c)
+PPP_SRC := $(addprefix ../ppp/,ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c)
 # the product: everything that would be linked into the daemon (the modem
 # and V.42 come from libv90modem)
-LIB_SRC := dce.c $(PPP_SRC)
+LIB_SRC := dce.c dce_line.c $(PPP_SRC)
 # test side only: calling DCE and PPP client; the simulated line and
 # calling modem are in libv90modem's dev archive
 SUP_SRC := test/harness.c test/caller.c ../ppp/test/pppc.c
-HDRS    := dce.h test/harness.h test/caller.h ../test/test.h ../ppp/test/pppc.h $(wildcard ../ppp/*.h) $(LIBV90M)/include/v90modem.h
-TESTS   := test_call test_orig
+HDRS    := dce.h dce_line.h test/harness.h test/caller.h test/mnpcaller.h ../test/test.h ../ppp/test/pppc.h $(wildcard ../ppp/*.h) $(LIBV90M)/include/v90modem.h
+TESTS   := test_call test_orig test_mnp5
 
 .PHONY: all test test-arm test-findings clean
 all: test
