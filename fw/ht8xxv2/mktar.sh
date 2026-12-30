@@ -18,9 +18,9 @@ put 755 "$top/srv/build/ht8xxv2/v90d-arm"       data/v90d/sbin/v90d
 put 755 "$top/arch/build/ht8xxv2/v90arch-arm"   data/v90d/sbin/v90arch
 put 755 "$here/build/ht8xxv2line"       data/v90d/sbin/ht8xxv2line
 busybox=${BUSYBOX_BIN:-"$here/build/busybox/busybox"}
-if [ -z "${BUSYBOX_BIN:-}" ] && [ ! -f "$busybox" ]; then
-    bb=$(sed -n 's/^BB=//p' "$top/fw/setup.sh")
-    busybox="$top/fw/build/$bb/busybox"
+if [ ! -f "$busybox" ]; then
+    echo "mktar.sh: missing $busybox. Run sh fw/setup.sh --ht8xxv2 or set BUSYBOX_BIN." >&2
+    exit 1
 fi
 put 755 "$busybox"                              data/v90d/bin/busybox
 ln -s busybox "$stage/data/v90d/bin/sh"

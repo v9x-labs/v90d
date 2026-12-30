@@ -11,8 +11,11 @@ sh fw/ht8xxv2/mktar.sh
 
 The first command installs Bootlin's ARMv7 EABI hard-float uClibc SDK under
 `toolchain-ht8xxv2/` and prepares libv90modem, mbed TLS and TinyALSA.
-`HT8XXV2=1 sh fw/setup.sh` selects the same setup. It skips the legacy
-kernel, BusyBox and VPN build. Plain `sh fw/setup.sh` still prepares the
+`HT8XXV2=1 sh fw/setup.sh` selects the same setup. It builds static ARMv7
+BusyBox from `fw/busybox.config` into `fw/ht8xxv2/build/busybox/busybox`
+and skips the legacy kernel and VPN build. After `make -C fw/ht8xxv2 clean`,
+rerun setup to restore BusyBox. Set `BUSYBOX_BIN` to package a custom binary.
+Plain `sh fw/setup.sh` still prepares the
 ARMv5 SDK in `toolchain/` and the original firmware build.
 
 The package is `fw/ht8xxv2/build/v90d-ht8xxv2.tar.gz`. The binaries can

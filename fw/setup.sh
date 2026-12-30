@@ -37,6 +37,30 @@ get() { # get URL FILE SHA256 [MIRROR]: the mirror when URL does not answer, che
     mv "$2.part" "$2"
 }
 
+build_ht_busybox() (
+    set -e
+    cross="$sdk/$TC7/bin/arm-linux-"
+    out="$fw/ht8xxv2/build/busybox"
+    key="$BB $TC7 $(sha256sum < "$fw/busybox.config")"
+    if [ -x "$out/busybox" ] && [ -f "$out/.built" ] &&
+       [ "$(cat "$out/.built")" = "$key" ]; then
+        echo "have HT8xxV2 $BB"
+        exit 0
+    fi
+    echo "building HT8xxV2 $BB"
+    mkdir -p "$out"
+    work=$(mktemp -d "$out/.build.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    tar -C "$work" -xjf "$fw/dl/$BB.tar.bz2"
+    cp "$fw/busybox.config" "$work/$BB/.config"
+    export TZ=UTC SOURCE_DATE_EPOCH=1684454400
+    make -s -C "$work/$BB" ARCH=arm CROSS_COMPILE="$cross" oldconfig </dev/null >/dev/null
+    make -s -C "$work/$BB" ARCH=arm CROSS_COMPILE="$cross" -j"$(nproc)" busybox
+    test -x "$work/$BB/busybox"
+    mv "$work/$BB/busybox" "$out/busybox"
+    printf '%s\n' "$key" > "$out/.built"
+)
+
 case "$#" in
     0) ;;
     1) [ "$1" = --ht8xxv2 ] && HT8XXV2=1 || { echo "usage: sh fw/setup.sh [--ht8xxv2]" >&2; exit 2; } ;;
@@ -47,6 +71,10 @@ get https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-2.28.9/mbedtls
     "$fw/dl/mbedtls-2.28.9.tar.bz2" e85ea97aaf78dd6c0a5ba2e54dd5932ffa15f39abfc189c26beef7684630c02b
 
 sh "$fw/setup-libv90m.sh"
+# Both targets use the same verified source archive and separate build trees.
+get https://sources.buildroot.net/busybox/$BB.tar.bz2 \
+    "$fw/dl/$BB.tar.bz2" b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314 \
+    https://busybox.net/downloads/$BB.tar.bz2
 if [ "${HT8XXV2:-}" = 1 ]; then
     # Keep this SDK outside toolchain/* so legacy builds still find one GCC.
     sdk=$top/toolchain-ht8xxv2
@@ -60,6 +88,7 @@ if [ "${HT8XXV2:-}" = 1 ]; then
         touch "$sdk/$TC7/.ready"
     fi
     if [ -z "${TINYALSA_SRC:-}" ]; then sh "$fw/setup-tinyalsa.sh"; fi
+    build_ht_busybox
     echo "ready: make -C fw HT8XXV2=1 parts"
     exit 0
 fi
@@ -68,12 +97,6 @@ get https://toolchains.bootlin.com/downloads/releases/toolchains/armv5-eabi/tarb
     "$top/toolchain/$TC.tar.bz2" b8e4a8426819eb226d30facf93288855b7710165b5aecc2224b65936b64bc3ad
 get https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz \
     "$fw/dl/linux-$KVER.tar.xz" d1054ab4803413efe2850f50f1a84349c091631ec50a1cf9e891d1b1f9061835
-# busybox.net often does not answer GitHub's runners (four 30 s timeouts
-# before the mirror in v0.18.0's build); Buildroot's source mirror keeps the
-# same tarball, so it goes first and busybox.net is the fallback
-get https://sources.buildroot.net/busybox/$BB.tar.bz2 \
-    "$fw/dl/$BB.tar.bz2" b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314 \
-    https://busybox.net/downloads/$BB.tar.bz2
 get https://swupdate.openvpn.org/community/releases/openvpn-2.6.12.tar.gz \
     "$fw/dl/openvpn-2.6.12.tar.gz" 1c610fddeb686e34f1367c347e027e418e07523a10f4d8ce4a2c2af2f61a1929
 [ -x "$top/toolchain/$TC/bin/arm-linux-gcc" ] || { echo "unpacking the toolchain"; tar -C "$top/toolchain" -xjf "$top/toolchain/$TC.tar.bz2"; "$top/toolchain/$TC/relocate-sdk.sh" >/dev/null; }
