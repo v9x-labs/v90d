@@ -688,7 +688,7 @@ int main(int argc, char **argv)
     /* the calls are on their own page, each with its port */
     CHECK(http("GET /calls HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     CHECK(strstr(resp, "wrong number") != NULL || strstr(resp, "Wrong number") != NULL);
-    CHECK(strstr(resp, "<th>Line</th>") != NULL && strstr(resp, "</td><td>1</td><td title=") != NULL);
+    CHECK(strstr(resp, "<th>Line</th>") != NULL && strstr(resp, "</td><td>1</td><td>") != NULL);
 
     /* 4b. V.92 was switched on with that form too: a V.92 modem now gets PCM
      * upstream (up to the max_upstream of the file: 33600 gives 33333) */

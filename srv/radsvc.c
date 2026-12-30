@@ -220,7 +220,8 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
 static int cause_of(const srv_t *s)
 {
     const dce_status_t *d = &s->ds;
-    if (s->operator_ended) return RADIUS_CAUSE_ADMIN_RESET;
+    if (s->last_ended_here == ST_END_OPERATOR) return RADIUS_CAUSE_ADMIN_RESET;
+    if (s->last_ended_here == ST_END_LINE_FAULT) return RADIUS_CAUSE_PORT_ERROR;
     switch (s->tel.end) {
     case TEL_END_LIMIT: return RADIUS_CAUSE_SESSION;
     case TEL_END_IDLE:  return RADIUS_CAUSE_IDLE;

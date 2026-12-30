@@ -256,6 +256,9 @@ static void test_serial(void)
           && has(html, "title=\"DSR on\"") && has(html, "title=\"CTS on\"") && has(html, "title=\"DCD on\"") && has(html, "title=\"RI off\""));
     CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
     CHECK(has(json, "\"allowed\":[\"192.168.7.9\",\"192.168.8.0/24\"],\"host\":\"192.168.7.9\",\"connected_s\":725,\"modem\":\"Online\",\"baud\":115200,") && has(json, "\"octets_from\":1234,\"octets_to\":5678}"));
+    s.serial.mode = 5;
+    CHECK(status_render_html(&s, html, sizeof html) > 0 && has(html, "<td>Calling</td>"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && has(json, "\"modem\":\"Calling\""));
     /* a list too long for the row: the first and how many more */
     s.serial.allow[2] = s.serial.allow[1];
     CHECK(status_render_html(&s, html, sizeof html) > 0);
@@ -434,7 +437,8 @@ static void test_values(void)
 
 static void test_enums(void)
 {
-    static const char *const lines[] = { "idle", "ringing", "negotiating", "connected", "hanging up" };
+    static const char *const lines[] = { "idle", "ringing", "negotiating", "connected", "hanging up", "rung", "joined",
+                                         "dial tone", "dialling", "busy", "wrong number", "no number" };
     static const char *const mods[] = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a",
                                         "x2", "k56flex", "v23", "hst", "vfc", "v32terbo", "v32", "fax" };
     static const char *const modh[] = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A",
@@ -444,14 +448,16 @@ static void test_enums(void)
     status_t s;
     char want[96];
     int i;
-    for (i = 0; i < 5; i++) {
+    CHECK_EQ_I(ST_LINE_RUNG, 5); CHECK_EQ_I(ST_LINE_DIALTONE, 7); CHECK_EQ_I(ST_LINE_NO_NUMBER, 11);
+    for (i = 0; i <= ST_LINE_NO_NUMBER; i++) {
         status_init(&s); s.line = (st_line_t)i; s.modulation = (st_mod_t)i;
         CHECK(status_render_json(&s, json, sizeof json) > 0);
         snprintf(want, sizeof want, "\"line\":\"%s\"", lines[i]);
         CHECK(has(json, want));
         CHECK(status_render_html(&s, html, sizeof html) > 0);
         {
-            static const char *const states[] = { "On hook", "Ringing", "Training", "Connected", "Hanging up" };
+            static const char *const states[] = { "On hook", "Calling", "Training", "Connected", "Hanging up", "Ringing", "Joined to the other line",
+                                                   "Dial tone", "Dialling", "Busy tone", "Wrong number", "No number dialled" };
             snprintf(want, sizeof want, ">%s</td>", states[i]);
         }
         CHECK(has(html, want));
@@ -478,7 +484,7 @@ static void test_enums(void)
         snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":14400,\"up_bps\":12000,", mods[i]);
         CHECK(has(json, want));
         CHECK(calls_html(&s) > 0);
-        snprintf(want, sizeof want, "answered, %s / 12000 bit/s\">%s</td>", i == ST_MOD_FAX ? "&mdash;" : "14400", modh[i]);
+        snprintf(want, sizeof want, "answered, %s / 12000 bit/s\">%s<br>", i == ST_MOD_FAX ? "&mdash;" : "14400", modh[i]);
         CHECK(has(html, want));
     }
     /* a V.92 call as the page shows it */
@@ -537,7 +543,7 @@ static void test_enums(void)
     }
     /* values outside the enums do not index anything */
     status_init(&s);
-    s.line = (st_line_t)5; s.modulation = (st_mod_t)-1; s.v42 = (st_v42_t)1000000;
+    s.line = (st_line_t)(ST_LINE_NO_NUMBER + 1); s.modulation = (st_mod_t)-1; s.v42 = (st_v42_t)1000000;
     s.ppp = (st_ppp_t)6; s.compression = 77;
     CHECK(status_render_json(&s, json, sizeof json) > 0);
     CHECK(json_ok(json));
@@ -657,9 +663,9 @@ static void test_calls(void)
                     "\"dialed\":\"5551234\",\"tel_result\":\"answered\","
                     "\"modulation\":\"v90\",\"down_bps\":40024,\"up_bps\":30024,\"end\":\"caller_hangup\",\"retrains\":null}"));
     CHECK(calls_html(&s) > 0);
-    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Mode</th><th>Length</th><th>Ended</th>"));
+    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Call</th><th>Mode</th><th>Length</th><th>Ended</th>"));
 
-    CHECK(has(html, "<td>2023-11-15 04:53:20</td><td>1</td><td title=\"Dialed: 5551234, answered, 40024 / 30024 bit/s\">V.90</td><td>1:57:04</td><td>caller hung up</td>"));
+    CHECK(has(html, "<td>2023-11-15 04:53:20</td><td>1</td><td>5551234 from line 1</td><td title=\"answered, 40024 / 30024 bit/s\">V.90<br><small>40024 / 30024</small></td><td>1:57:04</td><td>caller hung up</td>"));
 
     CHECK(!has(html, "<td>30004</td>"));
 
@@ -691,7 +697,7 @@ static void test_calls(void)
         };
         static const char *const ends[] = { "none", "caller_hangup", "carrier_lost", "train_failed",
             "auth_failed", "ppp_closed", "echo_timeout", "local", "error", "retrain_failed", "operator_hangup",
-            "encryption_required", "unknown" };
+            "encryption_required", "line_fault", "unknown" };
         char want[64];
         for (i = 0; i < sizeof d / sizeof d[0]; i++) {
             status_init(&s);
@@ -703,11 +709,11 @@ static void test_calls(void)
             CHECK(has(json, want));
             if (!has(json, want)) printf("  want %s\n", want);
         }
-        for (i = 0; i < 13; i++) {
+        for (i = 0; i < 14; i++) {
             status_init(&s);
             memset(&c, 0, sizeof c);
             c.end = (st_end_t)i;
-            c.modulation = (st_mod_t)(i == 12 ? 99 : 0);
+            c.modulation = (st_mod_t)(i == 13 ? 99 : 0);
             status_add_call(&s, &c);
             CHECK(status_render_json(&s, json, sizeof json) > 0);
             CHECK(json_ok(json));
@@ -724,13 +730,15 @@ static void test_calls(void)
             { ST_TEL_ANSWERED, "answered", "answered" },
             { ST_TEL_BUSY, "busy", "busy" },
             { ST_TEL_WRONG_NUMBER, "wrong_number", "wrong number" },
-            { ST_TEL_ABANDONED, "abandoned", "abandoned" },
+            { ST_TEL_ABANDONED, "abandoned", "hung up, aborted" },
             { ST_TEL_DROPPED, "dropped", "line dropped" },
             { ST_TEL_SESSION_LIMIT, "session_limit", "session limit" },
             { ST_TEL_IDLE, "idle", "idle timeout" },
             { ST_TEL_DIALED, "dialed", "dialed" },
             { ST_TEL_OPERATOR, "operator", "hung up from the web page" },
-            { 9, "unknown", "unknown" },
+            { ST_TEL_NO_ANSWER, "no_answer", "no answer" },
+            { ST_TEL_JOINED, "joined", "joined to the other line" },
+            { 11, "unknown", "unknown" },
             { -1, "unknown", "unknown" },
         };
         char want[96];
@@ -746,7 +754,7 @@ static void test_calls(void)
             snprintf(want, sizeof want, "\"dialed\":\"*67#0800\",\"tel_result\":\"%s\",", tel[i].j);
             CHECK(has(json, want));
             CHECK(calls_html(&s) > 0);
-            snprintf(want, sizeof want, "Dialed: *67#0800, %s,", tel[i].h);
+            snprintf(want, sizeof want, "<td>*67#0800 from line 1</td><td title=\"%s,", tel[i].h);
             CHECK(has(html, want));
         }
         /* nothing dialed (the daemon did not see digits) */
@@ -756,7 +764,13 @@ static void test_calls(void)
         CHECK(status_render_json(&s, json, sizeof json) > 0);
         CHECK(has(json, "\"dialed\":\"\","));
         CHECK(calls_html(&s) > 0);
-    CHECK(has(html, "Dialed: -, answered, 0 / 0 bit/s"));
+    CHECK(has(html, "<td>from line 1</td><td title=\"answered, 0 / 0 bit/s"));
+        /* a call the box placed */
+        s.calls[0].outgoing = 1; s.calls[0].tel_result = ST_TEL_NO_ANSWER; strcpy(s.calls[0].from, "5550199");
+        CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+        CHECK(has(json, "\"retrains\":null,\"outgoing\":true,\"from\":\"5550199\"}"));
+        CHECK(calls_html(&s) > 0 && has(html, "<td>1</td><td>-</td><td title=\"Number sent: 5550199, no answer, ") && has(html, "<td>no answer</td>"));
+        s.calls[0].outgoing = 0; s.calls[0].tel_result = 0; s.calls[0].from[0] = 0;
         /* the digits come from the caller: escaped like the peer name, and
          * a field without its NUL is read to its end and no further */
         strcpy(s.calls[0].dialed, "<b>\"&'\x01\xff");
@@ -764,7 +778,7 @@ static void test_calls(void)
         CHECK(json_ok(json));
         CHECK(has(json, "\"dialed\":\"\\u003cb\\u003e\\\"\\u0026'\\u0001\\u00ff\","));
         CHECK(calls_html(&s) > 0);
-    CHECK(has(html, "Dialed: &lt;b&gt;&quot;&amp;&#39;\\x01\\xff,"));
+    CHECK(has(html, "<td>&lt;b&gt;&quot;&amp;&#39;\\x01\\xff from line 1</td>"));
         CHECK(ascii_only(html));
         memset(s.calls[0].dialed, '7', sizeof s.calls[0].dialed);
         s.calls[0].tel_result = ST_TEL_BUSY;
@@ -772,7 +786,7 @@ static void test_calls(void)
         CHECK(json_ok(json));
         CHECK(has(json, "\"dialed\":\"777777777777777777777\",\"tel_result\":\"busy\""));
         CHECK(calls_html(&s) > 0);
-    CHECK(has(html, "Dialed: 777777777777777777777, busy,"));
+    CHECK(has(html, "<td>777777777777777777777 from line 1</td><td title=\"busy,"));
     }
 
     /* a corrupt ring header cannot make the renderers read outside it */
@@ -904,6 +918,8 @@ static void test_ports(void)
         for (k = 0; k < STATUS_MAX_CALLS; k++) {
             memset(&call, 0xff, sizeof call);
             call.modulation = ST_MOD_V32BIS; call.end = ST_END_CARRIER_LOST; call.tel_result = ST_TEL_WRONG_NUMBER;
+            call.source = ST_SRC_SERIAL; call.source_line = 2;
+            memset(call.dialed, '"', sizeof call.dialed);
             s->calls[k] = call;
         }
     }
@@ -936,9 +952,9 @@ static void test_history(void)
     n = status_render_calls(both, html, sizeof html);
     CHECK(n > 0 && (size_t)n == strlen(html));
     CHECK(has(html, "<h2>Call History<small>Newest first</small>"));
-    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Mode</th><th>Length</th><th>Ended</th><th>Start-up picture</th><th>Details</th>"));
+    CHECK(has(html, "<th>Start (UTC)</th><th>Line</th><th>Call</th><th>Mode</th><th>Length</th><th>Ended</th><th>Start-up picture</th><th>Details</th>"));
 
-    CHECK(has(html, "<tr><td colspan=7>none yet</td></tr>"));
+    CHECK(has(html, "<tr><td colspan=8>none yet</td></tr>"));
     CHECK(has(html, "aria-current=page href=\"/calls\">Call Log</a>"));
 
     /* port 1: 15 calls at even seconds, port 2: 12 at the odd ones between */
@@ -958,8 +974,8 @@ static void test_history(void)
     /* the newest STATUS_HISTORY of the 27, whichever port they came in on */
     CHECK_EQ_I(STATUS_HISTORY, 20);
     CHECK_EQ_I(count_of(html, "<tr><td>"), 20);
-    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 11);
-    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 9);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td>"), 11);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td>"), 9);
     /* newest first across the two ports */
     a = strstr(html, ", 40015 / "); b = strstr(html, ", 40014 / "); d = strstr(html, ", 40013 / ");
     e = strstr(html, ", 50012 / "); f = strstr(html, ", 40012 / ");
@@ -969,20 +985,20 @@ static void test_history(void)
     CHECK(!has(html, ", 50003 / ") && has(html, ", 50004 / "));
     /* Start time and line identify the call. Mode carries the dialed number and rates. */
     CHECK(has(html, "<td>2023-11-14 22:47:05</td><td>2</td>"));
-    CHECK(has(html, "Dialed: 6387825442, answered, 50012 / 30000 bit/s\">V.34</td>"));
+    CHECK(has(html, "<td>6387825442 from line 2</td><td title=\"answered, 50012 / 30000 bit/s\">V.34<br>"));
 
     /* a box with one port */
     n = status_render_calls(one, html, sizeof html);
     CHECK(n > 0);
-    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 15);
-    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 0);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td>"), 15);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td>"), 0);
 
     /* a port keeps STATUS_HISTORY calls itself, so one busy port fills the page */
     CHECK(STATUS_MAX_CALLS >= STATUS_HISTORY);
     for (i = 16; i <= 32; i++) { c.start_time = 1700002000u + 2 * i; c.down_bps = 40000u + i; status_add_call(&p1, &c); }
     n = status_render_calls(both, html, sizeof html);
-    CHECK_EQ_I(count_of(html, "<td>1</td><td title="), 20);
-    CHECK_EQ_I(count_of(html, "<td>2</td><td title="), 0);
+    CHECK_EQ_I(count_of(html, "<td>1</td><td>"), 20);
+    CHECK_EQ_I(count_of(html, "<td>2</td><td>"), 0);
 
     /* the largest page fits, a buffer too small is refused */
     for (i = 0; i < 2; i++) {
@@ -994,6 +1010,8 @@ static void test_history(void)
             memset(&c, 0xff, sizeof c);
             c.neg.valid = 1;                /* every row with its link */
             c.modulation = ST_MOD_V32BIS; c.end = ST_END_CARRIER_LOST; c.tel_result = ST_TEL_WRONG_NUMBER;
+            c.source = ST_SRC_SERIAL; c.source_line = 2;
+            memset(c.dialed, '"', sizeof c.dialed); memset(c.from, '"', sizeof c.from);
             s->calls[k] = c;
         }
     }
@@ -1024,7 +1042,7 @@ static void test_fax_link(void)
     status_faxes(is_kept); kept_fax = 7;
     CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, link));
     CHECK(status_render_html(&p1, html, sizeof html) > 0 && has(html, link) && has(html, "00:00:01</a>"));
-    CHECK(has(html, "<td>&mdash; / 9600</td>") && has(html, "&mdash; / 9600 bit/s"));
+    CHECK(has(html, "<br><small>&mdash; / 9600</small></td>") && has(html, "&mdash; / 9600 bit/s"));
     kept_fax = 8;
     CHECK(status_render_calls(one, html, sizeof html) > 0 && !has(html, "/fax/log"));
     CHECK(status_render_html(&p1, html, sizeof html) > 0 && !has(html, "/fax/log"));
@@ -1324,7 +1342,7 @@ static void test_call_log(void)
 
     n = status_render_call_log(one, 1, 2, 0, html, sizeof html);
     CHECK(n > 0 && (size_t)n == strlen(html));
-    CHECK(has(html, "Port 1, call 2, 2023-11-14 22:13:20 UTC\nDialed: 5551234\nResult: answered\n"
+    CHECK(has(html, "Port 1, call 2, 2023-11-14 22:13:20 UTC\nCall: 5551234 from line 1\nResult: answered\n"
                     "Ended: negotiation failed after 0:00:34\n"));
     CHECK(has(html, "\nOffered: V.22bis, V.22, V.21\nCaller used V.8: no\n"
                     "Caller's V.8 menu (CM): not received\nFurthest stage: train\nModulation chosen: none\n"
@@ -1449,12 +1467,12 @@ static void test_call_log(void)
         status_add_call(&fx, &o);
         CHECK(status_render_calls(all, html, sizeof html) > 0);
         /* newest first: the FXO call began after port 1's */
-    CHECK(has(html, "<td>2023-11-14 22:15:00</td><td>FXO</td><td title=\"Dialed: 5000, dialed, 26400 / 28800 bit/s\">V.34</td><td>00:40</td><td>far end hung up</td>"));
+    CHECK(has(html, "<td>2023-11-14 22:15:00</td><td>FXO</td><td>5000</td><td title=\"dialed, 26400 / 28800 bit/s\">V.34<br><small>26400 / 28800</small></td><td>00:40</td><td>far end hung up</td>"));
 
     CHECK(has(html, "/calls/log?port=3&amp;call=1\" data-pop>Log</a>"));
     CHECK(has(html, "</body></html>\n"));
         CHECK(status_render_call_log(all, STATUS_PORT_FXO, 1, 0, html, sizeof html) > 0);
-        CHECK(has(html, "Dial-out modem (FXO), call 1, 2023-11-14 22:15:00 UTC\nDialed: 5000\nResult: dialed\n"
+        CHECK(has(html, "Dial-out modem (FXO), call 1, 2023-11-14 22:15:00 UTC\nCall: 5000\nResult: dialed\n"
                         "Ended: far end hung up after 0:00:40\n"));
         CHECK(has(html, "\nV.8 used: yes\nOur V.8 menu (CM): V.34, V.21\nThe far end's joint menu (JM): V.34\n"));
         CHECK(has(html, "\nLast on: V.34 (chosen by V.8)\nData mode reached: yes\n"));
@@ -1818,7 +1836,7 @@ static void test_call_log(void)
             snprintf(want, sizeof want, "\"stage\":\"data\",\"modulation\":\"%s\",\"trying\":\"%s\",", t[k].lib, t[k].lib);
             CHECK(has(json, want));
             CHECK(status_render_calls(only, html, sizeof html) > 0);
-            snprintf(want, sizeof want, "answered, %u / %u bit/s\">%s</td>", (unsigned)t[k].bps, (unsigned)t[k].bps, t[k].html);
+            snprintf(want, sizeof want, "answered, %u / %u bit/s\">%s<br>", (unsigned)t[k].bps, (unsigned)t[k].bps, t[k].html);
             CHECK(has(html, want));
             CHECK(status_render_json(&pt, json, sizeof json) > 0 && json_ok(json));
             snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":%u,", t[k].json, (unsigned)t[k].bps);
@@ -1872,15 +1890,15 @@ static void test_terbo_name(void)
     c.modulation = ST_MOD_V32BIS; c.down_bps = c.up_bps = 19200;
     status_add_call(&p, &c);
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo</td>"));
+    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo<br>"));
     CHECK(!has(html, "V.32bis</td>"));
     CHECK(status_render_html(&p, html, sizeof html) > 0);
     CHECK(has(html, "V.32terbo"));                          /* the recent calls on the status page */
     c.start_time++; c.down_bps = c.up_bps = 14400;
     status_add_call(&p, &c);
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, ", 14400 / ") && has(html, "bit/s\">V.32bis</td>"));
-    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo</td>"));
+    CHECK(has(html, ", 14400 / ") && has(html, "bit/s\">V.32bis<br>"));
+    CHECK(has(html, ", 19200 / ") && has(html, "bit/s\">V.32terbo<br>"));
     CHECK(status_render_json(&p, html, sizeof html) > 0);
     CHECK(!has(html, "terbo"));
     CHECK_EQ_I(strcmp(status_mod_name(ST_MOD_V32BIS, 16800), "V.32terbo"), 0);
@@ -1902,7 +1920,7 @@ static void test_terbo_name(void)
     CHECK(status_render_call_log(one, 1, 1, 1, json, sizeof json) > 0);
     CHECK(has(json, "\"offered\":[\"v34\",\"vfc\",\"v32terbo\",\"v32bis\"]"));
     CHECK(status_render_calls(one, html, sizeof html) > 0);
-    CHECK(has(html, ", 28800 / ") && has(html, "bit/s\">V.FC</td>"));
+    CHECK(has(html, ", 28800 / ") && has(html, "bit/s\">V.FC<br>"));
 }
 
 /* the start-up recorder on the status page: the line says it records, the
@@ -1953,6 +1971,54 @@ static void test_startup_rec(void)
     CHECK_EQ_I(status_call_json_private(status_call(&s, 0), 2, one, 8), -1);
 }
 
+/* who called whom: the Call column, the state of both lines, the glance box */
+static void test_call_source(void)
+{
+    static const struct { int source, line; const char *words; } from[] = {
+        { ST_SRC_NONE, 0, "<td>202 from line 2</td>" },
+        { ST_SRC_LINE, 1, "<td>202 from line 1</td>" },
+        { ST_SRC_SERIAL, 1, "<td>202 from serial port, line 1</td>" },
+        { ST_SRC_SERVER, 0, "<td>202 from server</td>" },
+        { ST_SRC_SERVER, 1, "<td>202 from server, as line 1</td>" },
+        { 77, 0, "<td>202 from unknown</td>" },
+    };
+    status_t a, b;
+    const status_t *two[3] = { &a, &b, NULL };
+    st_call_t c;
+    size_t i;
+    for (i = 0; i < sizeof from / sizeof from[0]; i++) {
+        status_init(&a); status_init(&b); memset(&c, 0, sizeof c);
+        strcpy(c.dialed, "202"); c.source = from[i].source; c.source_line = from[i].line;
+        c.outgoing = from[i].source != ST_SRC_NONE;
+        status_add_call(&b, &c);
+        CHECK(status_render_calls(two, html, sizeof html) > 0); CHECK(has(html, from[i].words));
+        CHECK(status_render_ports(two, 0, html, sizeof html) > 0); CHECK(has(html, from[i].words));
+        CHECK(status_render_json(&b, json, sizeof json) > 0 && json_ok(json));
+        CHECK_EQ_I(has(json, "\"source\":"), from[i].source > 0 && from[i].source < ST_SRC_COUNT);
+    }
+    CHECK(!has(json, "source"));
+
+    /* a computer on line 1's serial port calls line 2 */
+    status_init(&a); status_init(&b); status_side(&a, &b);
+    a.dial.role = ST_DIAL_CALLS; b.dial.role = ST_DIAL_CALLED; a.dial.called = b.dial.called = &b;
+    a.dial.source = b.dial.source = ST_SRC_SERIAL; a.dial.source_line = b.dial.source_line = 1;
+    strcpy(a.dial.number, "202"); strcpy(b.dial.number, "202"); strcpy(b.dial.from, "201");
+    b.line = ST_LINE_RUNG; b.can_hang_up = 1; b.calls_total = 4;
+    CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
+    CHECK(has(html, "aria-label=\"Hang up Line 1\"></form>Calling 202 from serial port, line 1</td>"));
+    CHECK(has(html, "aria-label=\"Hang up Line 2\"></form>Ringing, call from serial port, line 1 (201)</td>"));
+    CHECK_EQ_I(count_of(html, "name=port value=2><input type=hidden name=call value=5>"), 2);
+    CHECK(has(html, "<span>Line 1</span><span>Calling</span>") && has(html, "<span>Line 2</span><span>Ringing</span>"));
+    b.line = ST_LINE_CONNECTED;
+    CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
+    CHECK_EQ_I(count_of(html, "</form><i class=led></i>Connected, 202 from serial port, line 1"), 2);
+    CHECK(has(html, "<span>Line 1</span><span>Connected</span>"));
+    b.line = ST_LINE_TRAINING;
+    CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
+    CHECK(has(html, "Training, 202 from serial port, line 1</td>"));
+    status_side(NULL, NULL);
+}
+
 /* Status > Lines: the Hang up button of a line whose call can be ended
  * (status_t.can_hang_up, srv_can_hangup), naming the line and the number
  * the call will have; and how such a call reads once it is over */
@@ -1963,19 +2029,19 @@ static void test_hang_up(void)
     st_call_t c;
     status_init(&a); status_init(&b);
     a.line = ST_LINE_CONNECTED; a.calls_total = 6; a.can_hang_up = 1;
-    b.line = ST_LINE_RINGING; b.calls_total = 2;        /* busy tone, say: nothing to end */
+    b.line = ST_LINE_BUSY; b.calls_total = 2;           /* nothing to end */
     CHECK(status_render_ports(two, 0, html, sizeof html) > 0);
     CHECK(has(html, "<tr><td><a href=/#statusDetails>Line 1</a></td><td>"
                     "<form class=hup method=post action=/hangup><input type=hidden name=port value=1><input type=hidden name=call value=7>"
                     "<input type=submit value=\"Hang up\" title=\"Hang up Line 1\" aria-label=\"Hang up Line 1\"></form>"
                     "<i class=led></i>Connected</td>"));
     CHECK(has(PAGE_STYLE, "form.hup{float:right;") && has(PAGE_STYLE, "color:var(--warning)"));
-    CHECK(has(html, "<tr><td><a href=/port2#statusDetails>Line 2</a></td><td>Ringing</td>"));
+    CHECK(has(html, "<tr><td><a href=/port2#statusDetails>Line 2</a></td><td>Busy tone</td>"));
     CHECK(!has(html, "name=port value=2>"));
-    a.can_hang_up = 0; b.can_hang_up = 1;
+    a.can_hang_up = 0; b.can_hang_up = 1; b.line = ST_LINE_RINGING;
     CHECK(status_render_ports(two, 1, html, sizeof html) > 0);
     CHECK(has(html, "<td><form class=hup method=post action=/hangup><input type=hidden name=port value=2><input type=hidden name=call value=3>"
-                    "<input type=submit value=\"Hang up\" title=\"Hang up Line 2\" aria-label=\"Hang up Line 2\"></form>Ringing</td>"));
+                    "<input type=submit value=\"Hang up\" title=\"Hang up Line 2\" aria-label=\"Hang up Line 2\"></form>Calling</td>"));
     CHECK(!has(html, "name=port value=1>"));
     /* with the script the button asks first, in a dialog (/ui.js); without
      * it the form posts as it is */
@@ -2020,6 +2086,16 @@ static void test_encryption_end(void)
     CHECK(has(json, "\"tel_result\":\"answered\",") && has(json, "\"end\":\"encryption_required\""));
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "encryption required, not agreed"));
+    c.end = ST_END_LINE_FAULT;
+    status_add_call(&s, &c);
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json) && has(json, "\"end\":\"line_fault\""));
+    CHECK(status_render_html(&s, html, sizeof html) > 0 && has(html, "line fault"));
+    {
+        sbuf_t b;
+        c.tel_result = ST_TEL_ABANDONED;    /* before the answer too */
+        sb_init(&b, html, sizeof html); status_outcome(&b, &c);
+        CHECK(sb_end(&b) > 0 && !strcmp(html, "line fault"));
+    }
 }
 
 /* A connection over both lines is shown at each of them, with the speed of
@@ -2052,6 +2128,7 @@ static void test_multilink(void)
         c.neg.valid = 1; c.modulation = ST_MOD_V34; c.ml_line = 1; status_add_call(&p2, &c);
         CHECK(status_render_json(&p2, json, sizeof json) > 0 && json_ok(json) && has(json, "\"multilink_line\":1"));
         CHECK(status_render_call_log(three, 2, 1, 0, html, sizeof html) > 0 && has(html, "\nMultilink with line 1\n"));
+        CHECK(status_render_calls(three, html, sizeof html) > 0 && has(html, "from line 2<br><small>Multilink with line 1</small></td>"));
         c.ml_line = 0; status_add_call(&p2, &c);
         CHECK(status_render_call_log(three, 2, 2, 0, html, sizeof html) > 0 && !has(html, "Multilink"));
     }
@@ -2060,6 +2137,7 @@ static void test_multilink(void)
 int main(void)
 {
     test_multilink();
+    test_call_source();
     test_hang_up();
     test_encryption_end();
     test_startup_rec();

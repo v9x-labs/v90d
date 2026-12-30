@@ -22,6 +22,7 @@ struct chipsim {
     int      bad;               /* protocol violations seen */
     /* hooks for tests that model behaviour */
     void (*on_write)(chipsim *c, uint8_t reg, uint8_t v);
+    void (*on_read)(chipsim *c, uint8_t reg);   /* after the value is taken */
     void (*on_ram)(chipsim *c, unsigned addr, uint32_t v);
     void (*on_sleep)(chipsim *c, unsigned ms);
     void *user_ctx;

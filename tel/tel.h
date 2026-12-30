@@ -13,12 +13,16 @@
  * watches `state`: while it is TEL_ANSWERED the owner runs the modem and
  * sends the modem's samples instead of ours.
  *
+ * The other way round the exchange rings the port (tel_ring): TEL_RINGOUT
+ * until the loop closes, then TEL_ANSWERED, or back to on hook.
+ *
  * The random effects (busy, drops) are there on request, to make the box
  * behave like the telephone network of the dial-up years; all are off by
  * default. */
 #ifndef V90D_TEL_H
 #define V90D_TEL_H
 #include <stdint.h>
+#include "ringout.h"
 
 #define TEL_FS          8000
 #define TEL_NUMBER_MAX  20
@@ -59,8 +63,18 @@ typedef enum {
     TEL_BUSY,           /* busy tone until the caller hangs up */
     TEL_INTERCEPT,      /* wrong number: information tones, then congestion tone */
     TEL_TIMEOUT,        /* no (complete) number in time: congestion tone */
-    TEL_ENDED           /* the call is over: silence, then busy tone, until on hook */
+    TEL_ENDED,          /* the call is over: silence, then busy tone, until on hook */
+    TEL_RINGOUT         /* on hook, the exchange rings the port */
 } tel_state;
+
+/* tel_t.far: the number dialled is another line, which the owner rings */
+typedef enum {
+    TEL_FAR_NONE = 0,
+    TEL_FAR_RINGING,    /* ringing tone until the owner says more */
+    TEL_FAR_ANSWERED,
+    TEL_FAR_BUSY,       /* busy tone */
+    TEL_FAR_SILENT      /* no answer: congestion tone */
+} tel_far;
 
 typedef enum {
     TEL_END_NONE = 0,
@@ -68,7 +82,8 @@ typedef enum {
     TEL_END_FAR,        /* the owner ended the call (tel_call_ended) */
     TEL_END_DROP,       /* random line drop */
     TEL_END_LIMIT,      /* session limit */
-    TEL_END_IDLE        /* idle timeout */
+    TEL_END_IDLE,       /* idle timeout */
+    TEL_END_NO_ANSWER   /* the port was rung and nobody answered */
 } tel_end;
 
 /* Who answers a call that rings: the layer itself after cfg.rings, or the
@@ -95,6 +110,9 @@ typedef struct {
     int       ndialed;
     int       overflow;         /* more digits than fit */
     int       match;            /* tel_dialed() of the digits so far, worked out once per digit */
+    tel_far   far;              /* TEL_CONNECTING: set by the owner */
+    int       rung_this;        /* the current / last call began with tel_ring */
+    ringout_t ringout;          /* TEL_RINGOUT: .line is what the line has to do */
     int       want_hangup;      /* TEL_ANSWERED: the owner should end the call in an
                                    orderly way and then call tel_call_ended(); `end`
                                    says why (limit or idle) */
@@ -132,13 +150,15 @@ int tel_run(tel_t *t, int offhook, int n);
  * them and the dialling is over, 3 = it is one after a pause, 1 = it begins
  * one, 0 = it can be none. */
 int tel_dialed(const tel_cfg *cfg, const char *dialed);
+/* Ring the port. 1, or 0 when it is not on hook. */
+int     tel_ring(tel_t *t, const ringout_cfg *cfg);
 /* The owner's call is over (carrier lost, PPP closed, modem never trained). */
 void    tel_call_ended(tel_t *t);
 /* The owner ends a call before it is answered (dial tone, dialling,
  * ringing tone: the operator's hang-up on the web page): it goes the way an
  * ended call goes, silence and then busy tone until on hook, `end`
- * TEL_END_FAR. 1 if it was in one of those states, 0 (nothing done)
- * otherwise. */
+ * TEL_END_FAR. A port that is rung falls silent and is on hook at once. 1 if
+ * it was in one of those states, 0 (nothing done) otherwise. */
 int     tel_end_unanswered(tel_t *t);
 /* Traffic was carried: restarts the idle timeout. */
 void    tel_activity(tel_t *t);
