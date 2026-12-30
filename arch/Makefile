@@ -8,6 +8,10 @@
 CC      ?= cc
 CFLAGS  ?= -std=c99 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L
 BUILD   := build
+ifeq ($(HT8XXV2),1)
+BUILD   := build/ht8xxv2
+include ../fw/ht8xxv2/sdk.mk
+endif
 ARM_CC  ?= $(wildcard $(CURDIR)/../toolchain/*/bin/arm-linux-gcc)
 QEMU    ?= qemu-arm-static
 PYTHON  ?= python3

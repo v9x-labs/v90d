@@ -102,9 +102,20 @@ tools: tools/v90nv.host tools/v90nv.arm
 # what goes into the image besides the kernel: built first, so that an image
 # never carries a flash tool or a daemon older than its sources
 .PHONY: parts
+ifeq ($(HT8XXV2),1)
+.PHONY: ht8xxv2 ht8xxv2-server ht8xxv2-archive
+parts: ht8xxv2 ht8xxv2-server ht8xxv2-archive
+ht8xxv2:
+	$(MAKE) -C ht8xxv2
+ht8xxv2-server:
+	$(MAKE) -C ../srv HT8XXV2=1 v90d-arm
+ht8xxv2-archive:
+	$(MAKE) -C ../arch HT8XXV2=1 v90arch-arm
+else
 parts: tools/v90nv$(if $(HT812),-ht812).arm build/v90d.bbs.gz build/prog/id
 	$(MAKE) -s -C ../srv v90d-arm
 	$(MAKE) -s -C ../arch v90arch-arm
+endif
 
 # the programs that go into the flash partition "prog" and not into the image
 # (tools/mkprog.py, prog.sh); the image carries the ID of its own pack
