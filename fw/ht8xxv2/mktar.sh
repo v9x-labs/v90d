@@ -17,8 +17,17 @@ put() { # put MODE SOURCE DESTINATION
 put 755 "$top/srv/build/ht8xxv2/v90d-arm"       data/v90d/sbin/v90d
 put 755 "$top/arch/build/ht8xxv2/v90arch-arm"   data/v90d/sbin/v90arch
 put 755 "$here/build/ht8xxv2line"       data/v90d/sbin/ht8xxv2line
+busybox=${BUSYBOX_BIN:-"$here/build/busybox/busybox"}
+if [ -z "${BUSYBOX_BIN:-}" ] && [ ! -f "$busybox" ]; then
+    bb=$(sed -n 's/^BB=//p' "$top/fw/setup.sh")
+    busybox="$top/fw/build/$bb/busybox"
+fi
+put 755 "$busybox"                              data/v90d/bin/busybox
+ln -s busybox "$stage/data/v90d/bin/sh"
+ln -s busybox "$stage/data/v90d/bin/login"
+put 755 "${DROPBEAR_BIN:-$here/build/dropbear/dropbear}" data/v90d/sbin/dropbear
 put 755 "$here/v90d_start.sh"           data/v90d/sbin/v90d_start.sh
-put 600 "$top/fw/v90d.conf"             data/v90d/etc/v90d.conf
+put 600 "$top/fw/v90d.conf"             data/v90d/etc/v90d.conf.default
 put 644 "$top/lists/services.txt"       data/v90d/etc/v90d.svc
 put 755 "$here/auto_reboot.sh"          data/auto_reboot.sh
 put 755 "$here/userdata.sh"          data/userdata.sh
@@ -26,6 +35,6 @@ gzip -9 -n -c "$top/lists/bbs.txt" >"$stage/data/v90d/etc/v90d.bbs.gz"
 chmod 644 "$stage/data/v90d/etc/v90d.bbs.gz"
 
 mkdir -p "$here/build"
-# files only: unpacking must not change the owner or mode of /data itself
-(cd "$stage" && find data -type f | sort | tar --owner=0 --group=0 --numeric-owner -czf "$out" -T -)
+# Omit directory entries so extraction preserves the permissions of /data.
+(cd "$stage" && find data \( -type f -o -type l \) | sort | tar --owner=0 --group=0 --numeric-owner -czf "$out" -T -)
 tar -tzvf "$out"
