@@ -23,8 +23,8 @@ if [ ! -f "$busybox" ]; then
     exit 1
 fi
 put 755 "$busybox"                              data/v90d/bin/busybox
-ln -s busybox "$stage/data/v90d/bin/sh"
-ln -s busybox "$stage/data/v90d/bin/login"
+ln -s /data/v90d/bin/busybox "$stage/data/v90d/bin/sh"
+ln -s /data/v90d/bin/busybox "$stage/data/v90d/bin/login"
 put 755 "${DROPBEAR_BIN:-$here/build/dropbear/dropbear}" data/v90d/sbin/dropbear
 put 755 "$here/v90d_start.sh"           data/v90d/sbin/v90d_start.sh
 put 600 "$top/fw/v90d.conf"             data/v90d/etc/v90d.conf.default
