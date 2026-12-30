@@ -28,7 +28,7 @@ Plain ASCII, line oriented:
 - `key = value` sets a key of the open section. Blanks around names and
   values are ignored.
 - Every key may appear once, except `user` (up to 16 times).
-- Lines are at most 640 characters, the file at most 17408 bytes, line ends
+- Lines are at most 640 characters, the file at most 17920 bytes, line ends
   are LF or CR LF.
 
 The loader is strict: an unknown section or key, a repeated key, a malformed
@@ -120,7 +120,11 @@ daemon's decision.
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
-| line | `tones` | `us`, `eu`: dial tone, ringback and busy cadences | `us` |
+| line | `tones` | `us`, `eu`: the region, North America or Europe: dial tone, ringback and busy tone, and the defaults of `cadence` and `caller_id` | `us` |
+| line | `standby_voltage` | 30..48 V between the wires on hook. European lines have at least 38 V (ES 202 971 6.2.2). This key to `send_date`: written only when it is not the default | `48` |
+| line | `cadence` | `region`, `us`: 2 s of ringing, 4 s of pause, `eu`: 1 s and 4 s. This key to `send_date`: only on a box that can ring its lines | `region` |
+| line | `caller_id` | what is sent after the first ring (tel/cid.h). `region`: `mdmf` in North America, `etsi` in Europe; `off`; `sdmf`: Bell 202, the number alone; `mdmf`: Bell 202, number and name; `etsi`: V.23, number and name (ETSI EN 300 659) | `region` |
+| line | `send_date` | `on`, `off`: the date and time go with the number, once the clock is set. `sdmf` always has a date: 1 January, 00:00 until the clock is set | `on` |
 | line | `busy_chance` | 0..100, percent of calls that get a busy signal instead of an answer | `0` |
 | line | `drop_mean` | 0..10080, mean minutes of connect time before the line drops at random, 0 = never | `0` |
 | line | `session_limit` | 0..10080 minutes, hard limit of one call, 0 = none | `0` |
@@ -162,6 +166,11 @@ daemon's decision.
 | fax | `post_delete` | `on`, `off`: a fax is deleted once that server has taken it | `off` |
 | fax | `keep_hours` | 0..8760: hours after its call a fax is deleted, downloaded or not; 0 = never for its age | `0` |
 | fax | `max_pages` | 1..100: the most pages of one fax; the page after them is not confirmed and ends the call | `100` |
+| calling | `enabled` | `on`, `off`: the server can ring its own lines, where the line driver can (srv/callsvc.h). The section is written only when one of its keys is not the default | `off` |
+| calling | `port1_number`, `port2_number` | 2..15 digits, what the other line dials to reach this one, and the caller ID of its calls; empty: it cannot be dialed. Not a number the box answers, nor the beginning of one | empty |
+| calling | `rings` | 1..10 rings, then the call is not answered | `6` |
+| calling | `identity` | `shown`, `private`, `unavailable`: whether the number and name go out, or the reason why not | `shown` |
+| calling | `number`, `name` | up to 20 digits and up to 50 printable ASCII characters: the caller ID of the server's own calls | empty |
 | diag | `full_call` | Record continuous audio from answer through disconnect on lines with `startup_recording` enabled. Requires a non-default administrator password and `automatic` off. | `off` |
 | diag | `automatic` | Send future recorded failures to Netstalgia when all lines are idle. Applies to all ports. | `off` |
 | diag | `upload_url` | Manual report destination: `https://HOST[:PORT][/PATH]` (a DNS name; https only, the certificate checked against ISRG Root X1 and X2), at most 160 octets of printable ASCII without blanks, quotes, backslashes or `#`, or `""` for the built-in Netstalgia destination | empty |
@@ -612,7 +621,7 @@ law = ulaw
 # the number callers must dial: 1 to 20 characters out of 0-9 * #, or `any`
 # (default): every number connects.
 number = 6387825442
-# us (default) or eu: dial tone, ringback and busy cadences
+# the region, us (default) or eu: dial tone, ringback and busy tone, ringing and caller ID
 tones = us
 # percent of calls that get a busy signal instead of an answer
 busy_chance = 0
@@ -1184,6 +1193,13 @@ event.
 - `GET /` shows telephone lines, recent calls, system status and the
   selected line's connection, PPP and counters. The page refreshes every
   five seconds unless a call popup is open.
+- A call to a line's own number is named by its number and its source, on both
+  lines' State and in the Call column of the tables: "202 from line 1" (a
+  telephone or modem on line 1 dialed it), "202 from serial port, line 1"
+  (`ATD` of a computer) and "202 from server" (the Calling page). The number of
+  the source is the caller ID. In `status.json` such a call has `source`
+  (`line`, `serial`, `server`) and `source_line` (1, 2, or 0 for the server's
+  own number).
 - A line in a call has a **Hang up** button in its State cell, from dial
   tone and ringing through training, the terminal menu, PPP, a board, a
   raw or telnet service, a game or an L2TP call, until the call is
@@ -1200,7 +1216,9 @@ event.
   history with `end` `operator_hangup` ("hung up from the web page"), and
   `tel_result` `operator` when it was never answered. Settings saved
   during the call are written once every line is on hook, as always. The
-  dial-out modem's line (Services, FXO) has no button.
+  dial-out modem's line (Services, FXO) has no button. While a computer on a
+  line's serial port calls the other line, both lines have the button, for that
+  one call.
 - The left menu groups modem controls under Basic, Line repair and Advanced.
   V.FC remains a modulation. Services → WebTV (`/webtv`) selects the shared
   server, and each line chooses its own service. Administration → Firmware controls
@@ -1268,7 +1286,7 @@ caller dialed (up to 20, empty if not known), and `tel_result`:
 | `ST_TEL_ANSWERED` (0) | `answered` | answered | we answered; `end` tells the rest |
 | `ST_TEL_BUSY` | `busy` | busy | got the busy signal (`busy_chance`) |
 | `ST_TEL_WRONG_NUMBER` | `wrong_number` | wrong number | dialed something else than `number` |
-| `ST_TEL_ABANDONED` | `abandoned` | abandoned | caller hung up before we answered |
+| `ST_TEL_ABANDONED` | `abandoned` | hung up, aborted | caller hung up before we answered, or before dialling a number |
 | `ST_TEL_DROPPED` | `dropped` | line dropped | simulated line drop (`drop_mean`) |
 | `ST_TEL_SESSION_LIMIT` | `session_limit` | session limit | `session_limit` reached |
 | `ST_TEL_IDLE` | `idle` | idle timeout | `idle_timeout` reached |
@@ -1279,9 +1297,10 @@ A call ended with the Hang up button has `end` `operator_hangup` ("hung up
 from the web page"), whatever happened on the line after it; the other
 values of `end` are `none`, `caller_hangup`, `carrier_lost`,
 `train_failed`, `auth_failed`, `ppp_closed`, `echo_timeout`, `local`,
-`error`, `retrain_failed` and `encryption_required` ("encryption required,
+`error`, `retrain_failed`, `encryption_required` ("encryption required,
 not agreed": the RADIUS server required it for this user, or the caller asked
-for it, and it did not come up) (`far_end_hangup` for a dial-out call the
+for it, and it did not come up) and `line_fault` (the line's driver reported
+a fault during the call) (`far_end_hangup` for a dial-out call the
 other end hung up), and new ones are only ever added.
 
 The daemon fills both in and also adds calls that were never answered; the
@@ -1384,6 +1403,8 @@ included.
 | `POST /restart` (authorised, same origin) | 200, and `restart_asked` is set for the owner of the server |
 | `POST /hangup`, a form `port=N&call=M` (authorised, same origin): a line's Hang up button | 303 to the line's status page, and `hangup_call[N-1]` is set to `M` for the owner of the server, who ends the call if it is still call `M` of port `N`; 409 when the line has no call that can be ended or `M` is not its call now, 400 for a port the box lacks |
 | any method but `POST` on `/hangup` | 405 with `Allow: POST`; the question is a dialog of the page's script, never a page |
+| `POST /calling/dial`, a form `number=DIGITS&from=N` (authorised, same origin): the Dial form of the Calling page; `from` is the line whose number is shown, 0 the server's own | 303 to `/calling`, 400 when the number or the line is none, 409 with the reason when the line is not rung |
+| any method but `POST` on `/calling/dial` | 405 with `Allow: POST` |
 | `GET` or `HEAD` on `/cgi-bin/login` | 302 to `/` (the stock firmware of the HT802 sent browsers there for good, and browsers remember) |
 | `GET` or `HEAD` on any other path | 404 |
 | any other method, and `POST` anywhere else | 405 with `Allow: GET, HEAD` (`GET, HEAD, POST` on `/settings`) |
@@ -1461,7 +1482,7 @@ Refusals of a `POST /settings`, in the order they are checked:
   browser, a proxy that strips it) a `Referer` whose host is the one in
   `Host` stands in for it; with neither header the post is refused (403),
   since it cannot be told from a forged one. This holds for every post that
-  changes something: the settings pages, `/login`, `/restart`, `/hangup`,
+  changes something: the settings pages, `/login`, `/restart`, `/hangup`, `/calling/dial`,
   `/dreamcast/vpn`, `/dreamcast/now`, the firmware posts and sending a recording. A script
   sends `Origin: http://<box>` itself.
 

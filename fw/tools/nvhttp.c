@@ -34,6 +34,7 @@
 /* page.h: the pages this tool makes (while the flash is written) show the
  * tabs every box has */
 int page_fxo_tab;
+int page_calling_tab = 1;
 void (*page_side)(sbuf_t *b);
 const char *page_model;
 int page_theme;

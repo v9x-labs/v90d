@@ -32,6 +32,7 @@ static int set_opt(int fd, int level, int opt, const void *v, socklen_t n)
 #include "caller.h"
 #include "channel.h"
 #include "mnpcaller.h"
+#include "v90modem.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -62,7 +63,7 @@ static int mnp_on;
 static uint8_t s_tx = 0xFF;
 static double c_tx;
 static uint32_t now_ms;
-static wake_t w_ser;
+static wake_t w_ser, w_call;
 static long sub;
 static uint8_t cli[4096]; static size_t cli_n;
 static uint8_t cli_say[4096]; static size_t cli_say_n, cli_say_at;
@@ -115,18 +116,53 @@ static void host_read(int fd)
         }
 }
 
+/* a modem on a phone port that is called: port, or -1 for none; it is joined
+ * to the box's codewords without a line between */
+static struct { int port; v90m_t *m; v90m_async_t *a; int16_t hear, say; } A = { -1, NULL, NULL, 0, 0 };
+static int  a_get(void *u) { return v90m_async_getbit(u); }
+static void a_put(void *u, int b) { v90m_async_putbit(u, b); }
+static void answers(int port)
+{
+    v90m_cfg c; int err;
+    A.a = v90m_async_create(&err);
+    v90m_cfg_default(&c);
+    c.role = V90M_ROLE_ANSWER; c.modulations = V90M_MOD_V32BIS | V90M_MOD_V22;
+    c.getbit = a_get; c.putbit = a_put; c.user = A.a;
+    A.m = v90m_create(&c, &err);
+    CHECK(A.m && A.a);
+    A.hear = A.say = 0; A.port = port;
+}
+static void a_hangs_up(void)
+{
+    A.port = -1;
+    if (A.m) v90m_destroy(A.m);
+    if (A.a) v90m_async_destroy(A.a);
+    A.m = NULL; A.a = NULL;
+}
+static void port_tick(int k, int off, uint8_t rx, uint8_t *tx)
+{
+    if (A.port == k) {
+        v90m_process_linear(A.m, &A.hear, &A.say, 1);
+        off = 1; rx = v90m_g711_encode(0, A.say);
+    }
+    *tx = srv_tick(&S[k], off, rx);
+    if (A.port == k) A.hear = v90m_g711_decode(0, *tx);
+}
+
 static void step(double tone)
 {
+    uint8_t other;
     double crx; uint8_t rx; int16_t x;
     channel_tick(&CH, s_tx, hook ? c_tx : 0.0, &crx, &rx);
-    s_tx = srv_tick(&S[0], hook, hook ? rx : 0xFF);
-    (void)srv_tick(&S[1], 0, 0xFF);
+    port_tick(0, hook, hook ? rx : 0xFF, &s_tx);
+    port_tick(1, 0, 0xFF, &other);
     x = (int16_t)lround(crx);
     c_tx = modem_on ? caller_tick_pcm(&C, x, s_tx) : tone;
     if (mnp_on && sub % 8 == 0) mnpcaller_tick(&M);
     if (++sub % 80) return;
     now_ms += 10;
     if (wake_step(&w_ser, sersvc_wait, now_ms)) sersvc_poll(now_ms);
+    if (wake_step(&w_call, callsvc_wait, now_ms)) callsvc_poll(now_ms);
     if (host >= 0 && reading) host_read(host);
 }
 static void run_ms(int ms) { long i; for (i = 0; i < (long)ms * 8; i++) step(0); }
@@ -842,6 +878,91 @@ static void test_dialling(void)
     srv_reconfigure(&S[0], &was);
 }
 
+/* the call a computer on port 1 makes to port k (0, 1), and its data */
+static void call_out(int k, const char *cmd)
+{
+    const st_serial_t *s = &S[0].status.serial;
+    const st_call_t *h;
+    char b[64]; int i, n = 0;
+    printf("  the computer on port 1 calls port %d:\n", k + 1);
+    type(cmd); run_ms(100);
+    CHECK_EQ_I(S[k].tel.state, TEL_RINGOUT); CHECK_EQ_I(S[!k].tel.state, TEL_ONHOOK);
+    CHECK_EQ_I(s->mode, 5); CHECK_EQ_I(s->ri, 0);
+    run_ms(3000);
+    CHECK(strstr(got, "RING") == NULL);         /* it calls, nobody calls it */
+    answers(k); run_ms(200);
+    CHECK_EQ_I(S[k].tel.state, TEL_ANSWERED); CHECK_EQ_I(S[k].dce.cfg.originate, 1);
+    CHECK_EQ_I(S[k].link, SRV_LINK_HOST); CHECK_EQ_I(s->mode, 5);
+    CHECK(see("CONNECT ", 45000));
+    printf("    the computer saw: %s", strstr(got, "CONNECT ") ? strstr(got, "CONNECT ") : "-\n");
+    run_ms(20); CHECK_EQ_I(s->mode, 2);
+    run_ms(1000); clear();
+    CHECK_EQ_I(send(host, "to the modem", 12, 0), 12);
+    CHECK_EQ_I(v90m_async_write(A.a, (const uint8_t *)"to the computer", 15), 15);
+    CHECK(see("to the computer", 3000));
+    for (i = 0; i < 300 && n < 12; i++) { run_ms(10); n += (int)v90m_async_read(A.a, (uint8_t *)b + n, sizeof b - 1 - (size_t)n); }
+    b[n] = 0; CHECK(strstr(b, "to the modem") != NULL);
+    clear(); a_hangs_up(); run_ms(1000);
+    CHECK(strstr(got, "NO CARRIER") != NULL);
+    h = status_call(&S[k].status, 0);
+    CHECK(h && h->outgoing && h->tel_result == ST_TEL_ANSWERED);
+    CHECK_EQ_I(P[0].on, 0); CHECK_EQ_I(P[0].call, 0);
+}
+
+static void test_calls_out(void)
+{
+    static srv_t *both[2] = { &S[0], &S[1] };
+    const st_serial_t *s2 = &S[1].status.serial;
+    cfg_t c = S[0].cfg;
+    int two, i; char *p;
+    host_on();
+    c.call_on = 1; c.call_rings = 2;
+    strcpy(c.call_number[0], "5550101"); strcpy(c.call_number[1], "5550102");
+    callsvc_init(both, 2); callsvc_apply(&c);
+    printf("  a box that cannot ring, a number that is nobody's:\n");
+    type("ATD5550102\r"); CHECK(see("ERROR", 100));
+    callsvc_line(0, 1, 0); callsvc_line(1, 1, 0);
+    type("ATD5550103\r"); CHECK(see("ERROR", 100));
+    two = dial_in((uint16_t)(tcp_port + 1)); run_ms(50);
+    type("AT+MS=V32B;+ES=1\r"); CHECK(see("OK", 100));
+    call_out(1, "ATDT555-0102\r");
+    /* the other port's own computer has nothing of that call */
+    CHECK_EQ_I(s2->state, ST_SER_CONNECTED); CHECK_EQ_I(s2->mode, 0); CHECK_EQ_I(s2->from_host, 0); CHECK_EQ_I(s2->to_host, 0);
+    call_out(0, "ATD5550101\r");
+
+    printf("  no answer, busy, a key, S7, the computer goes:\n");
+    type("ATD5550102\r"); CHECK(see("NO ANSWER", 20000));
+    answers(1); run_ms(500);
+    type("ATD5550102\r"); CHECK(see("BUSY", 200));
+    a_hangs_up(); run_ms(1000);
+    type("ATD5550102\r"); run_ms(1000); CHECK_EQ_I(S[1].tel.state, TEL_RINGOUT);
+    type(" "); CHECK(see("NO CARRIER", 200)); run_ms(500); CHECK_EQ_I(S[1].tel.state, TEL_ONHOOK);
+    type("ATS7=3D5550102\r"); CHECK(see("NO CARRIER", 3200)); run_ms(500); CHECK_EQ_I(S[1].tel.state, TEL_ONHOOK);
+    type("ATS7=50D5550102\r"); run_ms(1000);
+    host_off(); run_ms(500);
+    CHECK_EQ_I(S[1].tel.state, TEL_ONHOOK); CHECK_EQ_I(P[0].modem.state, DIALOUT_IDLE); CHECK_EQ_I(P[0].on, 0);
+
+    printf("  caller ID:\n");
+    for (i = 0; i < 2; i++) srv_set_clock(&S[i], 1798448700u);      /* 28 December 2026, 09:05 UTC */
+    host_on();
+    type("AT+VCID=3\r"); CHECK(see("ERROR", 100));
+    type("AT+VCID=?\r"); CHECK(see("+VCID: (0-2)", 100));
+    type("AT+VCID=1;+VCID?\r"); CHECK(see("+VCID: 1", 100));
+    clear(); dial("5551234");
+    CHECK(see("NMBR = 5550101\r\n", 5000));
+    printf("    the computer saw: %s", got);
+    p = strstr(got, "RING"); CHECK(p && strstr(p, "DATE = 1228\r\nTIME = 0905\r\n") != NULL);
+    run_ms(7000);
+    p = strstr(got, "NMBR"); CHECK(p && strstr(p, "RING") != NULL && strstr(p + 1, "NMBR") == NULL);    /* once a call */
+    hang_up(); run_ms(9000);
+    type("AT+VCID=2\r"); clear(); dial("5551234");
+    CHECK(see("MESG = 80", 5000)); hang_up(); run_ms(9000);
+    type("AT+VCID=0\r"); clear(); dial("5551234");
+    CHECK(see("RING", 5000)); run_ms(500); CHECK(strstr(got, "MESG") == NULL && strstr(got, "NMBR") == NULL);
+    hang_up(); run_ms(1000);
+    close(two); host_off(); run_ms(100);
+}
+
 int main(void)
 {
     static const double one[1] = { 1.0 };
@@ -884,6 +1005,7 @@ int main(void)
     test_numbers();
     test_dialling();
     sersvc_apply(&c);
+    test_calls_out();
     /* turned off: the connection closed, the listener too */
     host_on();
     c.serial_port = 0;

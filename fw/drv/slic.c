@@ -90,6 +90,11 @@ static const ram_val general_3226x[] = {
     { R_SCALE_KAUDIO, 0x03A2E8BA },
 };
 
+/* What SLIC_BOARD_HT8XX has in place of the values above. */
+static const ram_val ht8xx_3226x[] = {
+    { R_P_TH_HVIC, 0x0048D15B }, { R_COEF_P_HVIC, 0x07FE4B00 },     /* power alarm: threshold, averaging */
+};
+
 /* Longitudinal balance trim. These are the results the stock firmware holds
  * for THIS unit (it reloads them instead of calibrating at every start); a
  * different unit should run the calibration instead. User-mode locations. */
@@ -98,12 +103,24 @@ static const ram_val balance[] = {
     { R_CAL_TRNRD_DACT, 0x000E0000 }, { R_CAL_TRNRD_DACR, 0x00120000 },
 };
 
+/* The voltages and currents of the DC feed below: 48 V open, 43 V at 30 mA,
+ * 34 V at 35 mA, and constant current from there on. A RAM word is 1970892
+ * for a volt and 304942 for a milliampere. */
+#define V_VLIM_48      0x05A38633ul
+#define V_RFEED_48     0x050D2839ul
+#define V_ILIM_48      0x03FE7F0Ful
+#define CONST_RFEED_48 0x00FABF7Ful     /* 53.9 mA: 35 mA and 34 V over the 1800 ohms between the two points */
+#define I_VLIM_48      0x002D8D96ul     /* 9.79 mA: 48 V over 4903 ohms */
+#define V_PER_V        1970892ul
+#define CONST_PER_V    169412ul         /* 1 V over 1800 ohms */
+#define I_VLIM_PER_V   62195ul          /* 1 V over 4903 ohms */
+
 /* DC feed as the stock firmware has it on this port: 48 V open circuit,
  * constant current about 35 mA (stock) off hook; hook thresholds 10/12 mA. */
 static const ram_val dcfeed[] = {
     { 634, 0x18D363B9 }, { 635, 0x1F909679 }, { 636, 0x0040A0E0 }, { 638, 0x1ED0198F },
-    { 639, 0x1EEC3D1F }, { 640, 0x05A38633 }, { 641, 0x050D2839 }, { 642, 0x03FE7F0F },
-    { 643, 0x00FABF7F }, { 644, 0x00A2DB62 }, { 645, 0x002D8D96 }, { 853, 0x005B0AFB },
+    { 639, 0x1EEC3D1F }, { 640, V_VLIM_48 }, { 641, V_RFEED_48 }, { 642, V_ILIM_48 },
+    { 643, CONST_RFEED_48 }, { 644, 0x00A2DB62 }, { 645, I_VLIM_48 }, { 853, 0x005B0AFB },
     { 852, 0x006D4060 }, { 701, 0x00008000 }, { 858, 0x0048D595 }, { 859, 0x003FBAE2 },
     { 702, 0x00008000 }, { 854, 0x00080000 }, { 855, 0x00080000 }, { 856, 0x00080000 },
     { 857, 0x00140000 }, { 748, 0x01BA5E35 }, { 752, 0x0051EB85 }, { 751, 0x00418937 },
@@ -287,7 +304,7 @@ int slic_present(const ps_bus *b)
 /* Stages 1-2: identify the part, load the general parameters, calibrate the
  * monitor ADC. The converter is left off and the line open. On a dual part
  * this runs for both channels before either converter is started. */
-int slic_setup(const ps_bus *b, slic_info *info)
+int slic_setup(const ps_bus *b, const slic_cfg *cfg, slic_info *info)
 {
     uint32_t w; int r;
 
@@ -304,8 +321,10 @@ int slic_setup(const ps_bus *b, slic_info *info)
     info->stage = 1;
     ps_wr(b, PS_ENHANCE, 0x00);
     ps_wr(b, PS_AUTO, 0x2F);
-    if (info->family == SLIC_FAM_3226X) { if ((r = load(b, general_3226x, N(general_3226x))) != 0) return r; }
-    else if ((r = load(b, general, N(general))) != 0) return r;
+    if (info->family == SLIC_FAM_3226X) {
+        if ((r = load(b, general_3226x, N(general_3226x))) != 0) return r;
+        if (cfg->board == SLIC_BOARD_HT8XX && (r = load(b, ht8xx_3226x, N(ht8xx_3226x))) != 0) return r;
+    } else if ((r = load(b, general, N(general))) != 0) return r;
     ps_wr(b, 68, (uint8_t)((ps_rd(b, 68) & 0xF9) | 0x60));    /* GPIO1/2: analogue sense inputs */
     ps_wr(b, PS_PDN, 0x80);                                    /* monitor ADC stays on with the line open */
     if ((r = load(b, general2, N(general2))) != 0) return r;
@@ -371,6 +390,10 @@ int slic_finish(const ps_bus *b, const slic_cfg *cfg, slic_info *info)
     info->stage = 7;
     ps_wr(b, PS_IRQEN1, 0); ps_wr(b, PS_IRQEN1 + 1, 0); ps_wr(b, PS_IRQEN1 + 2, 0); ps_wr(b, PS_IRQEN1 + 3, 0);
     (void)ps_rd(b, PS_IRQ1); (void)ps_rd(b, PS_IRQ1 + 1); (void)ps_rd(b, PS_IRQ1 + 2); (void)ps_rd(b, PS_IRQ1 + 3);
+    if (info->family == SLIC_FAM_3226X && cfg->board == SLIC_BOARD_HT8XX) {
+        ps_wr(b, PS_IRQEN1 + 2, SLIC_ALARMS);
+        ps_wr(b, PS_AUTO, 0x3F);        /* and go to "open" on an alarm */
+    }
     if (!cfg->defer_service) ps_wr(b, PS_LINEFEED, 1);
     info->vbat_mv = slic_vbat_mv(b);
     return SLIC_OK;
@@ -379,9 +402,31 @@ int slic_finish(const ps_bus *b, const slic_cfg *cfg, slic_info *info)
 int slic_init(const ps_bus *b, const slic_cfg *cfg, slic_info *info)
 {
     int r;
-    if ((r = slic_setup(b, info)) != 0) return r;
+    if ((r = slic_setup(b, cfg, info)) != 0) return r;
     if ((r = slic_converter(b, info)) != 0) return r;
     return slic_finish(b, cfg, info);
+}
+
+int slic_standby(const ps_bus *b, int volts)
+{
+    uint32_t less = (uint32_t)(SLIC_STANDBY_MAX_V - volts);
+    const ram_val feed[] = {
+        { 640, V_VLIM_48 - less * V_PER_V }, { 641, V_RFEED_48 - less * V_PER_V }, { 642, V_ILIM_48 - less * V_PER_V },
+        { 643, CONST_RFEED_48 - less * CONST_PER_V }, { 645, I_VLIM_48 - less * I_VLIM_PER_V },
+    };
+    uint8_t was = ps_rd(b, PS_LINEFEED) & 0x07;
+    int r;
+    if (volts < SLIC_STANDBY_MIN_V || volts > SLIC_STANDBY_MAX_V || was == 4 || slic_offhook(b)) return SLIC_E_STATE;
+    ps_wr(b, PS_LINEFEED, 0);       /* the feed is changed with the line open */
+    r = load(b, feed, N(feed));
+    ps_wr(b, PS_LINEFEED, was);
+    return r;
+}
+
+int slic_alarm(const ps_bus *b)
+{
+    if (ps_rd(b, PS_IRQ1 + 2) & SLIC_ALARMS) ps_wr(b, PS_LINEFEED, 0);
+    return !(ps_rd(b, PS_LINEFEED) & 0x07);
 }
 
 void slic_service(const ps_bus *b)
@@ -398,13 +443,13 @@ void slic_dual_init(const ps_bus *b0, const ps_bus *b1, const slic_cfg *c0, cons
     slic_cfg d0 = *c0, d1 = *c1;
 
     d0.defer_service = d1.defer_service = 1;
-    r[0] = slic_setup(b0, i0);
+    r[0] = slic_setup(b0, c0, i0);
     if (part_failed(r[0])) {
         i1->id = i0->id; i1->family = i0->family; i1->stage = 0; i1->vbat_mv = 0;
         r[1] = r[0];
         return;
     }
-    r[1] = slic_setup(b1, i1);
+    r[1] = slic_setup(b1, c1, i1);
     /* the order that matters: no converter before both setups, both
      * converters before anything that loads a line */
     if (!r[0]) r[0] = slic_converter(b0, i0);

@@ -16,6 +16,9 @@ extern const char *const cfg_n_lan[2];          /* lan_dhcp */
 extern const char *const cfg_n_auth[2];         /* CFG_AUTH_* */
 extern const char *const cfg_n_mppe[3];         /* CFG_MPPE_* */
 extern const char *const cfg_n_tones[2];        /* CFG_TONES_* */
+extern const char *const cfg_n_cadence[CFG_CADENCES];
+extern const char *const cfg_n_cid[CFG_CID_FORMATS + 1];     /* the last: CFG_CID_REGION */
+extern const char *const cfg_n_identity[3];
 extern const char *const cfg_n_service[CFG_SERVICE_COUNT];
 extern const char *const cfg_n_ntp[3];          /* CFG_NTP_* */
 

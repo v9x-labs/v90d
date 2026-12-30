@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "test.h"
 #include "../slic.h"
@@ -56,7 +57,7 @@ static void fresh(void)
     C.ram[1538] = 0x900000; C.ram[1575] = 0x1EC3FDBC; C.ram[767] = 0x03958100;
 }
 
-static const slic_cfg CFG = { SLIC_PCM_LINEAR, 0, 0 };
+static const slic_cfg CFG = { SLIC_PCM_LINEAR, 0, 0, SLIC_BOARD_PUBLISHED };
 
 /* the receive band filter lands at RAM 518..530, wide or standard, on a part
  * that is up (the obiline path: slic_init, then slic_rx_band on hook) */
@@ -113,7 +114,7 @@ static void test_healthy(void)
 
 static void test_companded_second_port(void)
 {
-    slic_info i; slic_cfg c = { SLIC_PCM_ULAW, 16, 0 };
+    slic_info i; slic_cfg c = { SLIC_PCM_ULAW, 16, 0, SLIC_BOARD_PUBLISHED };
     fresh();
     CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK);
     CHECK_EQ_I(C.reg[11], 0x11);
@@ -148,12 +149,40 @@ static void test_si3226x(void)
     CHECK_EQ_I((long)C.ram[768], 0x051EB82A);               /* VBATR_EXPECT: 80 V, the Si3226x value */
 }
 
+/* The values of a board: what differs from the published ones of the Si3226x,
+ * and nothing else; none for a Si3217x. */
+static void test_boards(void)
+{
+    static const struct { unsigned addr; uint32_t published, ht8xx; } want[] = {
+        { 756, 0x005B05B2, 0x0048D15B }, { 759, 0x07FEB800, 0x07FE4B00 },
+        { 764, 0x000AD000, 0x000AD000 }, { 767, 0x03D70A20, 0x03D70A20 }, { 768, 0x051EB82A, 0x051EB82A },
+        { 1006, 0, 0 }, { 1007, 0x01C00000, 0x01C00000 }, { 1545, 0x00500000, 0x00500000 }, { 1546, 0, 0 },
+        { 1547, 0x00500000, 0x00500000 }, { 1548, 0x00800000, 0x00800000 },
+    };
+    static chipsim was; slic_cfg c = CFG; slic_info i; unsigned a, k; int differ = 0;
+    fresh(); C.reg[0] = 0xB3; CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK);
+    for (k = 0; k < sizeof want / sizeof want[0]; k++) CHECK_EQ_I((long)C.ram[want[k].addr], (long)want[k].published);
+    was = C; c.board = SLIC_BOARD_HT8XX;
+    fresh(); C.reg[0] = 0xB3; CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK);
+    for (k = 0; k < sizeof want / sizeof want[0]; k++) {
+        CHECK_EQ_I((long)C.ram[want[k].addr], (long)want[k].ht8xx);
+        differ += want[k].published != want[k].ht8xx;
+    }
+    /* that board's Si3226x opens the line on a power or thermal alarm */
+    CHECK_EQ_I(was.reg[24], 0); CHECK_EQ_I(was.reg[80], 0x3E); CHECK_EQ_I(C.reg[24], 3); CHECK_EQ_I(C.reg[80], 0x3F); CHECK_EQ_I(C.reg[30], 1);
+    for (a = 0; a < sizeof C.ram / sizeof C.ram[0]; a++) differ -= was.ram[a] != C.ram[a];
+    CHECK_EQ_I(differ, 0);
+    c.board = SLIC_BOARD_PUBLISHED; fresh(); C.reg[0] = 0xB2; CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK); was = C;
+    c.board = SLIC_BOARD_HT8XX; fresh(); C.reg[0] = 0xB2; CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK);
+    CHECK(!memcmp(was.ram, C.ram, sizeof C.ram)); CHECK_EQ_I(C.reg[24], 0); CHECK_EQ_I(C.reg[80], 0x3E);
+}
+
 /* With defer_service the line is left open at the end of slic_init (so both
  * channels of a dual part can be calibrated before either is in service), and
  * slic_service() puts it in service afterwards. */
 static void test_deferred_service(void)
 {
-    slic_cfg c = { SLIC_PCM_LINEAR, 0, 1 };
+    slic_cfg c = { SLIC_PCM_LINEAR, 0, 1, SLIC_BOARD_PUBLISHED };
     slic_info i;
     fresh();
     CHECK_EQ_I(slic_init(&B, &c, &i), SLIC_OK);
@@ -386,7 +415,7 @@ static int d_last(int ev, int ch)
     return -1;
 }
 
-static const slic_cfg C0 = { SLIC_PCM_ULAW, 0, 0 }, C1 = { SLIC_PCM_ULAW, 16, 0 };
+static const slic_cfg C0 = { SLIC_PCM_ULAW, 0, 0, SLIC_BOARD_PUBLISHED }, C1 = { SLIC_PCM_ULAW, 16, 0, SLIC_BOARD_PUBLISHED };
 
 /* the order that brought both ports of the issue #4 unit up: both setups,
  * then both converters back to back (channel 0 first), and nothing that
@@ -453,13 +482,58 @@ static void test_converter_bus_error(void)
     CHECK_EQ_I(D[0].c.reg[PS_LINEFEED], 0);
 }
 
+/* The voltage on hook: the table of slic_init at 48 V, and the same curve
+ * moved down by as many volts below that. */
+static int fed_open, fed;
+static void on_feed(chipsim *c, unsigned a, uint32_t v) { (void)v; if (a >= 640 && a <= 645) { fed++; fed_open += (c->reg[30] & 7) == 0; } on_ram(c, a, v); }
+static void test_standby(void)
+{
+    static const unsigned at[6] = { 640, 641, 642, 643, 644, 645 };
+    uint32_t was[6], all[2048]; slic_info i; int v, k;
+    fresh(); CHECK_EQ_I(slic_init(&B, &CFG, &i), SLIC_OK);
+    for (k = 0; k < 6; k++) was[k] = C.ram[at[k]];
+    CHECK_EQ_I((long)was[0], 0x05A38633); CHECK_EQ_I((long)was[3], 0x00FABF7F);
+    memcpy(all, C.ram, sizeof all);
+    C.on_ram = on_feed;
+    for (v = 30; v <= 48; v++) {
+        double volts, knee, bend, konst, ilim;
+        fed = fed_open = 0; C.reg[30] = v & 1 ? 1 : 6;
+        CHECK_EQ_I(slic_standby(&B, v), 0);
+        CHECK_EQ_I(fed, 5); CHECK_EQ_I(fed_open, 5); CHECK_EQ_I(C.reg[30], v & 1 ? 1 : 6);
+        volts = C.ram[640] / 1970892.0; knee = C.ram[641] / 1970892.0; bend = C.ram[642] / 1970892.0;
+        konst = C.ram[643] / 304942.0; ilim = C.ram[644] / 304942.0;
+        CHECK(volts > v - 0.01 && volts < v + 0.01 && knee > v - 5.01 && knee < v - 4.99 && bend > v - 14.01 && bend < v - 13.99);
+        /* the slope between the two points meets them: 30 mA and 35 mA */
+        CHECK(ilim > 34.99 && ilim < 35.01);
+        CHECK(konst - bend / 1.8 > 34.98 && konst - bend / 1.8 < 35.02 && konst - knee / 1.8 > 29.98 && konst - knee / 1.8 < 30.02);
+        CHECK(C.ram[645] / 304942.0 * 4.903 > v - 0.02 && C.ram[645] / 304942.0 * 4.903 < v + 0.02);
+    }
+    for (k = 0; k < 6; k++) CHECK_EQ_I((long)C.ram[at[k]], (long)was[k]);
+    /* 35 V in the public feed table: 0x041C91DB and 0x0021373D */
+    CHECK_EQ_I(slic_standby(&B, 35), 0);
+    CHECK(labs((long)C.ram[640] - 0x041C91DBL) < 2000 && labs((long)C.ram[645] - 0x0021373DL) < 100);
+    CHECK_EQ_I(slic_standby(&B, 48), 0); C.ram[3] = all[3]; CHECK(memcmp(all, C.ram, sizeof all) == 0);
+    /* refused, and nothing written: out of range, off hook, ringing */
+    fed = 0;
+    CHECK_EQ_I(slic_standby(&B, 29), SLIC_E_STATE); CHECK_EQ_I(slic_standby(&B, 49), SLIC_E_STATE); CHECK_EQ_I(slic_standby(&B, 0), SLIC_E_STATE);
+    C.reg[34] = 2; CHECK_EQ_I(slic_standby(&B, 40), SLIC_E_STATE); C.reg[34] = 0;
+    C.reg[30] = 4; CHECK_EQ_I(slic_standby(&B, 40), SLIC_E_STATE); CHECK_EQ_I(C.reg[30], 4); CHECK_EQ_I(fed, 0);
+    /* a line that is open stays open */
+    C.reg[30] = 0; CHECK_EQ_I(slic_standby(&B, 40), 0); CHECK_EQ_I(C.reg[30], 0);
+    /* a part that does not answer: the line is given its state back */
+    C.reg[30] = 1; C.dead = 1; CHECK_EQ_I(slic_standby(&B, 40), SLIC_E_BUS); CHECK_EQ_I(C.reg[30], 1); C.dead = 0;
+    CHECK_EQ_I(C.bad, 0);
+}
+
 int main(void)
 {
     test_gain_helpers();
+    test_standby();
     test_healthy();
     test_companded_second_port();
     test_wrong_part();
     test_si3226x();
+    test_boards();
     test_rx_band();
     test_deferred_service();
     test_second_channel_cid();
