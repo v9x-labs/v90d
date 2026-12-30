@@ -13,8 +13,8 @@ OBINV_CFG := ../../cfg/sbuf.c ../../cfg/pagetop.c
 all: $(BUILD)/obiline $(BUILD)/obinv $(BUILD)/kernel.xz
 $(BUILD):
 	@mkdir -p $(BUILD)
-$(BUILD)/obiline: obiline.c compat26.c $(DRV)/pump.c $(DRV)/proslic.c $(DRV)/slic.c $(DRV)/rxband.c $(DRV)/slic_rxband.c $(wildcard $(DRV)/*.h) | $(BUILD)
-	$(ARM_CC) $(CFLAGS) -static -pthread -I$(DRV) -o $@ obiline.c compat26.c $(DRV)/pump.c $(DRV)/proslic.c $(DRV)/slic.c $(DRV)/rxband.c $(DRV)/slic_rxband.c
+$(BUILD)/obiline: obiline.c compat26.c $(DRV)/pump.c $(DRV)/proslic.c $(DRV)/slic.c $(DRV)/slicring.c $(DRV)/obiring.c $(DRV)/rxband.c $(DRV)/slic_rxband.c $(wildcard $(DRV)/*.h) | $(BUILD)
+	$(ARM_CC) $(CFLAGS) -static -pthread -I$(DRV) -o $@ obiline.c compat26.c $(DRV)/pump.c $(DRV)/proslic.c $(DRV)/slic.c $(DRV)/slicring.c $(DRV)/obiring.c $(DRV)/rxband.c $(DRV)/slic_rxband.c
 	$(dir $(ARM_CC))arm-linux-strip $@
 $(BUILD)/obinv: obinv.c compat26.c ../../ppp/ppp_md5.c $(OBINV_CFG) ../../cfg/page.h ../../cfg/sbuf.h ../tools/fwserve.h | $(BUILD)
 	$(ARM_CC) $(CFLAGS) -static -I../../ppp -I../../cfg -I../tools -o $@ obinv.c compat26.c ../../ppp/ppp_md5.c $(OBINV_CFG)

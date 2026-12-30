@@ -27,11 +27,20 @@
 #define STATUS_HISTORY    20     /* calls on the page of both ports together */
 #define STATUS_DIALED_MAX 20
 #define STATUS_HTML_MAX   16384
-#define STATUS_JSON_MAX   16384
+#define STATUS_JSON_MAX   18432
 
 typedef enum {
-    ST_LINE_IDLE = 0, ST_LINE_RINGING, ST_LINE_TRAINING, ST_LINE_CONNECTED,
-    ST_LINE_HANGUP
+    ST_LINE_IDLE = 0,
+    ST_LINE_RINGING,    /* the number is complete: the caller hears the ringing tone, or is about to */
+    ST_LINE_TRAINING, ST_LINE_CONNECTED,
+    ST_LINE_HANGUP,
+    ST_LINE_RUNG,       /* appended: the box rings the port */
+    ST_LINE_JOINED,     /* appended: joined to the other port, no modem of ours */
+    ST_LINE_DIALTONE,   /* appended: off hook, before the first digit */
+    ST_LINE_DIALLING,
+    ST_LINE_BUSY,       /* busy tone */
+    ST_LINE_WRONG,      /* the number leads nowhere */
+    ST_LINE_NO_NUMBER   /* off hook too long without a whole number */
 } st_line_t;
 
 typedef enum {
@@ -88,7 +97,8 @@ typedef enum {
     ST_END_ERROR,
     ST_END_RETRAIN_FAILED,  /* a retrain or rate renegotiation could not complete */
     ST_END_OPERATOR,        /* appended: hung up from the web page (POST /hangup) */
-    ST_END_ENCRYPTION       /* appended: encryption was required and not agreed */
+    ST_END_ENCRYPTION,      /* appended: encryption was required and not agreed */
+    ST_END_LINE_FAULT       /* appended: the line's driver reported a fault */
 } st_end_t;
 
 /* How a call ended at the telephone level, before or apart from what the
@@ -102,8 +112,10 @@ typedef enum {
     ST_TEL_SESSION_LIMIT,   /* session_limit reached */
     ST_TEL_IDLE,            /* idle_timeout reached */
     ST_TEL_DIALED,          /* the dial-out modem dialed and its modem ran (outgoing) */
-    ST_TEL_OPERATOR         /* appended: hung up from the web page before we answered
+    ST_TEL_OPERATOR,        /* appended: hung up from the web page before we answered
                                (dial tone, dialling, ringing tone); its end is ST_END_OPERATOR */
+    ST_TEL_NO_ANSWER,       /* appended: the box rang the port and nobody answered */
+    ST_TEL_JOINED           /* appended: joined to the other port */
 } st_tel_t;
 
 /* How the modem's start-up of an answered call went: the negotiation log.
@@ -329,6 +341,10 @@ int status_average(const st_range_t *v);
 /* the levels of the signals now, measured once a second in data mode */
 typedef struct { uint8_t have_rx, have_tx, rx[ST_BANDS], tx[ST_BANDS]; } st_live_t;
 
+/* Who dialed a call to a line: a telephone or modem on a line, the computer
+ * on a line's serial port, or the server itself */
+enum { ST_SRC_NONE = 0, ST_SRC_LINE, ST_SRC_SERIAL, ST_SRC_SERVER, ST_SRC_COUNT };
+
 typedef struct {
     uint32_t number;        /* set by status_add_call: 1, 2, ... since start-up */
     uint32_t start_time;    /* UTC seconds since 1970, 0 = clock not set */
@@ -341,10 +357,18 @@ typedef struct {
                                = not known; the renderers stop at NUL or at
                                21 octets */
     int      tel_result;    /* ST_TEL_* */
-    int      outgoing;      /* the dial-out modem's call (the FXO line): we
+    char     from[STATUS_DIALED_MAX + 1];   /* outgoing on a phone port: the
+                               caller's number it was sent, "" = none */
+    int      outgoing;      /* a call of ours to a phone port, or the
+                               dial-out modem's (the FXO line): there we
                                called, so the CM was ours and the JM the far
                                end's, and down is what came from the far end */
     int      ml_line;       /* multilink: the other line of the connection (1, 2), 0 = none */
+    int      source;        /* ST_SRC_*: who dialed; ST_SRC_NONE is the
+                               telephone or modem on the line itself */
+    int      source_line;   /* ST_SRC_LINE, ST_SRC_SERIAL: its line, 1 or 2;
+                               ST_SRC_SERVER: the line whose number was shown,
+                               0 = the server's own */
     int      login;         /* how its PPP login went: ST_LOGIN_* */
     uint32_t fax;           /* the received fax it left (GET /fax/log?id=), 0 = none */
     st_neg_t neg;
@@ -371,12 +395,23 @@ typedef struct {
     int       data_bits, parity, stop;      /* parity 1..5 = N O E M S; stop 1, 2, 3 = 1.5 */
     int       dtr, rts, dcd;
     int       ri;               /* from the first ring to the answer or the caller's end, pauses included */
-    int       mode;             /* 0 commands, 1 answering, 2 online: data, 3 online: commands, 4 hanging up */
+    int       mode;             /* 0 commands, 1 answering, 2 online: data, 3 online: commands, 4 hanging up, 5 calling */
     uint64_t  from_host, to_host;           /* octets of this connection */
 } st_serial_t;
 
-/* IPv4 addresses in host byte order, 0 = none. */
+/* the line's part in a call to a line's own number (srv/callsvc.h) */
+enum { ST_DIAL_NONE = 0, ST_DIAL_CALLS, ST_DIAL_CALLED };
+typedef struct status status_t;
 typedef struct {
+    int       role;             /* ST_DIAL_*; the rest is valid with the other two */
+    int       source, source_line;          /* as in st_call_t */
+    const status_t *called;     /* ST_DIAL_CALLS: the line that is called */
+    char      number[STATUS_DIALED_MAX + 1];    /* what was dialed */
+    char      from[STATUS_DIALED_MAX + 1];      /* the number of the source, "" = none */
+} st_dial_t;
+
+/* IPv4 addresses in host byte order, 0 = none. */
+struct status {
     uint32_t  uptime_s;
     /* line and modem */
     st_line_t line;
@@ -434,6 +469,7 @@ typedef struct {
      * has or had both, and their speed together; 0 lines: no such connection */
     int       ml_lines;
     uint32_t  ml_down_bps, ml_up_bps;
+    st_dial_t dial;
     /* counters, since start-up */
     uint64_t  rx_octets, tx_octets;
     uint64_t  rx_packets, tx_packets;
@@ -443,7 +479,7 @@ typedef struct {
     unsigned  n_calls;          /* valid entries, <= STATUS_MAX_CALLS */
     unsigned  call_next;        /* slot the next call goes to */
     st_call_t calls[STATUS_MAX_CALLS];
-} status_t;
+};
 
 /* all zero: idle line, no history */
 void status_init(status_t *s);
@@ -456,12 +492,19 @@ const st_call_t *status_call(const status_t *s, unsigned i);
 
 /* how a call ended, for people (HTML) */
 void status_outcome(sbuf_t *b, const st_call_t *c);
+/* "202 from serial port, line 1": what was dialed and who dialed it (ST_SRC_*
+ * and its line); with html the number is escaped for a page */
+void status_call_words(sbuf_t *b, const char *number, int source, int line, int html);
+/* the same for a call kept in the history of line port (1, 2) */
+void status_call_who(sbuf_t *b, const st_call_t *c, int port, int html);
 
 int status_render_html(const status_t *s, char *buf, size_t cap);
 /* The same page for a box with two ports: both ports' state at a glance,
  * links between the two views (/ and /port2), then everything else about
  * port `sel` (0 or 1). */
 int status_render_ports(const status_t *const ports[2], int sel, char *buf, size_t cap);
+/* The state of a line, in the words of Status > Lines, as HTML. */
+void status_line_words(sbuf_t *b, const status_t *s);
 /* What every page shows down its left side, the lamps and the lines at a
  * glance (page.h, page_side): from these lines, until called again;
  * port2 NULL on a box with one port, port1 NULL to show none. */

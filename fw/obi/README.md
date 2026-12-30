@@ -28,8 +28,8 @@ Verified on a unit (OBi200 hardware 1.4, community firmware arrynrob13, build
   is up. The phone light blinks during dialing, training and negotiation,
   stays on in data mode and blinks again during retraining.
 
-Not tried: the OBi202 (two ports), other OBi models, other base firmware
-files.
+Not tried: ringing the phone (65 V peak at 20 or 25 Hz, as the original firmware),
+the OBi202 (two ports), other OBi models, other base firmware files.
 
 ## What you need
 
@@ -182,7 +182,7 @@ words of the command line reach init's environment; other words after
 | `kernel.xz` | our kernel (fw/kernel, `make -C fw/obi kernel`): the Image with `oinit` as its initramfs and the device tree, packed for `kjump` |
 | `kjump` | starts `kernel.xz` from RAM under the maker's kernel (fw/obi/ramboot/kjump.c); `kjump --count` is the start count (bootcount.c) |
 | `oinit.c`, `kinit` | our kernel's first steps: the root file system, then the part of the maker's `/etc/rc` the box needs |
-| `obiline.c` | the telephone line in user space: SLIC bring-up (fw/drv/slic.c, patch-free), the 10 ms audio loop, the hook, the lights; serves the daemon on `/var/run/v90line` (`seq:` in srv/line.h) |
+| `obiline.c` | the telephone line in user space: SLIC bring-up (fw/drv/slic.c, patch-free), the 10 ms audio loop, the hook, ringing (fw/drv/obiring.c), the lights; serves the daemon on `/var/run/v90line` (`seq:` in srv/line.h) |
 | `obinv.c` | the Firmware page's flash tool on this box (the HT80x has fw/tools/v90nv) |
 | `compat26.c` | `rename` and `accept4` for Linux 2.6.30, older than our C library expects |
 | `mkobifw.py` | the firmware file builder; the file format is in its header |

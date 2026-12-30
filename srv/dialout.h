@@ -33,10 +33,11 @@
  * V.22 and V.21 so far). The line is analogue at our end: an answering
  * call (ATA) cannot be V.90.
  *
- * A phone port with a computer on it (sersvc.h) has the same commands but
- * for D, which is an error there: the port cannot call. The port's settings
- * are the most a call may have, the commands only take from them. Its calls
- * are run by srv.c (dialout_init_port).
+ * A phone port with a computer on it (sersvc.h) has the same commands. D
+ * there rings the phone port with that number, and is an error when the box
+ * cannot ring one. +VCID=1 and +VCID=2 show the caller ID after the
+ * first RING. The port's settings are the most a call may have, the commands
+ * only take from them. Its calls are run by srv.c (dialout_init_port).
  *
  * dialout_tick() once per 8 kHz sample, or a phone port's dialout_block()
  * once per 10 ms, is the only clock. Portable C99, integer only, no
@@ -84,6 +85,7 @@ typedef struct {
     int         ec_call, ec_ans;        /* +ES, \N: DIALOUT_EC_* when we call, when we answer */
     int         comp, comp44;   /* +DS, +DS44, %C: bit 0 what we send, bit 1 what we receive */
     int         rep_mod, rep_ec, rep_comp;      /* +MR, +ER, +DR */
+    int         vcid;           /* +VCID: caller ID off, as lines, as the message in hexadecimal */
     int         ipr;            /* +IPR */
 } dialout_set_t;
 
@@ -92,6 +94,8 @@ typedef struct {
     int    (*answer)(void *ctx);    /* 0, or -1: nobody is calling */
     void   (*hangup)(void *ctx);    /* the call ends in an orderly way, later (dialout_block) */
     size_t (*write)(void *ctx, const uint8_t *oct, size_t n);   /* octets for the caller; returns how many it took */
+    int    (*dial)(void *ctx, const char *number);  /* 0 (dialout_dialed tells the rest), 1 busy, or -1: no such call */
+    size_t (*caller)(void *ctx, char *buf, size_t cap, int raw);    /* cid_text of who rings */
 } dialout_line_t;
 
 typedef struct {
@@ -104,6 +108,7 @@ typedef struct {
     int         hook;           /* what the line should do: 1 off hook */
     int         in_call;        /* the call object is running */
     int         answering;      /* this call was ATA */
+    int         calling;        /* a phone port's D that has not been answered */
     int         gave_up;        /* the call was given up (a key, no carrier in time): NO CARRIER at its end */
     int         silent;         /* no result codes until the call has ended (the host has gone) */
     /* the command line */
@@ -174,6 +179,10 @@ void    dialout_purge(dialout_t *d);
 /* a phone port, every 10 ms: DIALOUT_LINE_RINGING or 0, and 1 while the
  * call that was answered lasts */
 void    dialout_block(dialout_t *d, int line, int up);
+/* What became of a phone port's D. DIALOUT_FAR_ANSWERED: dialout_block's up
+ * holds from now on. The others end the call. */
+enum { DIALOUT_FAR_ANSWERED = 1, DIALOUT_FAR_BUSY, DIALOUT_FAR_SILENT, DIALOUT_FAR_FAILED };
+void    dialout_dialed(dialout_t *d, int far);
 /* octets from the far end (a raw_rx function; ctx: the dialout_t) */
 void    dialout_rx(void *ctx, const uint8_t *oct, size_t n);
 /* Octets from the host. Returns how many were taken: in data mode only as

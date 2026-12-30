@@ -142,8 +142,8 @@ static void terbo_call(int terbo, int v32, int want)
     }
     CHECK(status_render_calls(only, text, sizeof text) > 0);
     {
-        char want_row[64];
-        snprintf(want_row, sizeof want_row, "dialed, %d / %d bit/s\">%s</td>", want, want, want_name);
+        char want_row[160];
+        snprintf(want_row, sizeof want_row, "dialed, %d / %d bit/s\">%s<br><small>%d / %d</small></td>", want, want, want_name, want, want);
         CHECK(strstr(text, want_row) != NULL);
     }
     v90m_destroy(am); v90m_async_destroy(ta);

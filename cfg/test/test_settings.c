@@ -6,6 +6,7 @@
 #include "test.h"
 #include "page.h"
 #include "settings.h"
+#include "cfg_util.h"
 #include "status.h"
 
 static char html[SETTINGS_HTML_MAX];
@@ -601,6 +602,39 @@ static void test_one_port(void)
     settings_set_two_ports(1);                                  /* back for the other tests */
 }
 
+/* a box that cannot ring: no choice for it, and what the file has is kept */
+static void test_no_ringing(void)
+{
+    static const char *const none[] = { "/calling", "Calling", "Ringing", "cadence", "ring_frequency", "caller_id", "Caller ID", "send_date" };
+    cfg_t c, out; int k, standby; unsigned i;
+
+    base(&c); c.cid_date = 0; c.ring_cadence = CFG_CADENCE_EU;
+    for (standby = 0; standby < 2; standby++) {
+        settings_set_ringing(0, standby, 1);
+        CHECK_EQ_I(settings_page_of("/calling", 8), -1);
+        for (k = 0; k < 3; k++) {
+            CHECK(settings_render_page(&c, k == 0 ? SETTINGS_LINE : k == 1 ? SETTINGS_LINE2 : SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+            for (i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(!has(html, none[i]));
+            CHECK(!has(html, "Ring line 1"));
+            CHECK_EQ_I(!!has(html, "Standby voltage"), k < 2 && standby);
+            CHECK_EQ_I(!!has(html, "<h2>Voltage</h2>"), k < 2 && standby);
+        }
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        CHECK(submit(html, body, sizeof body) > 0);
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    /* a box that rings at 20 Hz alone has no choice of it, and keeps what the file has */
+    c.ring_25hz = 1; settings_set_ringing(1, 1, 0);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"cadence\"")); CHECK(!has(html, "ring_frequency")); CHECK(!has(html, "Ring frequency"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    settings_set_ringing(1, 1, 1);
+    CHECK_EQ_I(settings_page_of("/calling", 8), SETTINGS_CALLING);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    for (i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(has(html, none[i]));
+}
+
 /* The Dialplan page, the longest, as the daemon shows it: with the left
  * side of both lines, the model and a look of its own, 16 rows and an error.
  * A post it refuses comes back as it was typed, quotes and all. */
@@ -659,10 +693,13 @@ static void test_numbers_page_fits(void)
         memset(e->host, 'h', sizeof e->host - 1);
     }
     strcpy(c.fax_number, "555555555555555");
+    c.call_on = 1; c.service = c.port2.service = CFG_SERVICE_INTERNET;
+    strcpy(c.call_number[0], "444444444444444"); strcpy(c.call_number[1], "333333333333333");
     settings_set_numbers(many_numbers); settings_set_marks(long_marks, count_begin); begun = 0;
     n = settings_render_page(&c, SETTINGS_SERVICES, 1, NULL, html, sizeof html);
     printf("  longest Dialplan page with marks %d of %d bytes\n", n, SETTINGS_HTML_MAX);
     CHECK(n > 0 && n < SETTINGS_HTML_MAX && begun == 1);
+    CHECK(has(html, "<tr id=call1>") && has(html, "<tr id=call2>"));
     CHECK(has(html, "Line 2: only without 1 in front: <a href=/line2>*#*#*#*#*#*#*#*#*#*#</a> (serial port, Line 2) and 15 more connect first</small>"));
     settings_set_numbers(NULL); settings_set_marks(NULL, NULL);
     page_side = NULL; page_model = NULL; page_theme = 0;
@@ -1170,6 +1207,67 @@ static void test_time_page(void)
     CHECK_EQ_I(apply(&c, "ntp_server2=-w", &out), SETTINGS_INVALID); CHECK(has(err, "[system] ntp_server2: invalid server name"));
 }
 
+/* the Calling page */
+static size_t calling_lines(char *buf, size_t cap) { static const char t[] = "<p>two lines</p>"; if (cap < sizeof t) return 0; memcpy(buf, t, sizeof t - 1); return sizeof t - 1; }
+static void test_calling_page(void)
+{
+    cfg_t c, out;
+    const char *list, *form;
+    int i;
+    base(&c);
+    strcpy(c.admin_password, "own");
+    CHECK_EQ_I(settings_page_of("/calling", 8), SETTINGS_CALLING);
+    settings_set_calling(calling_lines);
+    CHECK(settings_render_page(&c, SETTINGS_CALLING, 0, NULL, html, sizeof html) > 0);
+    list = strstr(html, "two lines"); form = strstr(html, "<form method=\"post\" action=\"/calling\">");
+    CHECK(list && form && list < form && has(html, "<h1>Calling</h1>"));
+    CHECK(!c.call_on && has(html, "</html>"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    CHECK_EQ_I(apply(&c, "calling=on&call_port1_number=5550101&call_rings=4&call_name=%3Cb%3E+DESK&call_number=%2B1+800+555+0199", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "calling=on&call_port1_number=5550101&call_rings=4&call_name=%3Cb%3E+DESK", &out), SETTINGS_OK);
+    CHECK(out.call_on && !strcmp(out.call_number[0], "5550101") && out.call_rings == 4 && !strcmp(out.call_name, "<b> DESK"));
+    c = out;
+    CHECK(settings_render_page(&c, SETTINGS_CALLING, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "&lt;b&gt; DESK") && has(html, "<a href=/line>Line Settings</a>"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* a line's own: every caller ID format is in the list once, and the one set is selected */
+    for (i = 0; i <= CFG_CID_FORMATS; i++) {
+        char want[60]; const char *at;
+        c.cid_format = i;
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        snprintf(want, sizeof want, "<option value=\"%s\" selected>", cfg_n_cid[i]);
+        at = strstr(html, "name=\"caller_id\""); CHECK(at && strstr(at, want) && strstr(at, want) < strstr(at, "</select>"));
+        snprintf(want, sizeof want, "<option value=\"%s\">", cfg_n_cid[i]); CHECK(i == 0 || i == CFG_CID_FORMATS || !has(html, want));
+        CHECK(submit(html, body, sizeof body) > 0);
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    for (list = html, i = 0; (list = strstr(list, "<optgroup")) != NULL; list++) i++;
+    for (list = html; (list = strstr(list, "</optgroup>")) != NULL; list++) i--;
+    CHECK_EQ_I(i, 0);
+    CHECK_EQ_I(apply(&c, "send_date=off&cadence=eu&standby_voltage=30", &out), SETTINGS_OK);
+    CHECK(!out.cid_date && out.ring_cadence == CFG_CADENCE_EU && out.standby_voltage == 30 && out.port2.standby_voltage == c.port2.standby_voltage);
+    CHECK_EQ_I(apply(&c, "port=2&standby_voltage=38&caller_id=off", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.port2.ring_25hz, 0);
+    for (i = 0; i < 2; i++) {
+        c.ring_25hz = i;
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        CHECK(has(html, i ? "<option value=\"25\" selected>25 Hz" : "<option value=\"20\" selected>20 Hz"));
+        CHECK(submit(html, body, sizeof body) > 0); CHECK(has(body, i ? "ring_frequency=25" : "ring_frequency=20"));
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    c.ring_25hz = 0;
+    CHECK_EQ_I(apply(&c, "port=2&ring_frequency=25", &out), SETTINGS_OK); CHECK(out.port2.ring_25hz && !out.ring_25hz);
+    CHECK_EQ_I(apply(&c, "ring_frequency=50", &out), SETTINGS_INVALID); CHECK(has(err, "[line] ring_frequency: "));
+    CHECK_EQ_I(apply(&c, "port=2&standby_voltage=38&caller_id=off", &out), SETTINGS_OK);
+    CHECK(out.port2.standby_voltage == 38 && !out.port2.cid_format && out.standby_voltage == c.standby_voltage);
+    CHECK_EQ_I(apply(&c, "standby_voltage=52", &out), SETTINGS_INVALID); CHECK(has(err, "[line] standby_voltage: "));
+    CHECK_EQ_I(apply(&c, "call_rings=11", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "call_port1_number=5", &out), SETTINGS_INVALID);
+    settings_set_calling(NULL);
+}
+
 static void test_diag_settings(void)
 {
     static char ref[SETTINGS_HTML_MAX];
@@ -1473,7 +1571,7 @@ static void test_port2(void)
     /* untouched forms of port 2 post back to the config they came from */
     CHECK(settings_render_page(&c, SETTINGS_LINE2, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 12);                      /* the three switches of the Dreamcast tab are not among them */
+    CHECK_EQ_I(n, 17);                      /* the three switches of the Dreamcast tab are not among them */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&out, &c, sizeof c) == 0);
     CHECK(settings_render_page(&c, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
@@ -2201,6 +2299,18 @@ static void test_built_in_numbers(void)
     CHECK(has(html, "<tr class=muted id=time><td><a href=/network>303 494 4774</a></td>"));
     CHECK(has(html, "<tr id=bbs><td><a href=/bbs>800 227 3425</a></td><td><a href=/bbs>BBS directory</a></td><td>2</td></tr>"));
     CHECK(has(html, "<tr class=muted id=netstalgia>"));
+    CHECK(has(html, "<tr class=muted id=call1><td><a href=/calling>none</a></td><td><a href=/calling>Ring line 1</a></td><td>off under Calling</td></tr>"));
+    c.call_on = 1; strcpy(c.call_number[0], "201"); strcpy(c.call_number[1], "202");
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr class=muted id=call1><td><a href=/calling>201</a></td><td><a href=/calling>Ring line 1</a></td><td>off: the other line's service cannot dial it</td></tr>"));
+    CHECK(has(html, "<tr id=call2><td><a href=/calling>202</a></td><td><a href=/calling>Ring line 2</a></td><td>1</td></tr>"));
+    c.port2.service = CFG_SERVICE_INTERNET;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr id=call1><td><a href=/calling>201</a></td><td><a href=/calling>Ring line 1</a></td><td>2</td></tr>"));
+    c.port2.service = CFG_SERVICE_SATURN;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "Ring line 2</a></td><td>off: a Saturn line is not called</td></tr>"));
+    c.port2.service = CFG_SERVICE_WEBTV;
     strcpy(c.fax_number, "5559999"); c.svc_netstalgia = 1;
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<tr id=fax><td><a href=/fax>5559999</a></td><td><a href=/fax>Fax</a></td><td>1</td></tr>"));
@@ -2232,6 +2342,7 @@ static void test_marks(void)
         { { SETTINGS_MARK_WITH1, 0, SETTINGS_BY_FAX, 0, 1, 0, 0, "800" }, "<small class=mark>Only with 1 in front: <a href=#fax>800</a> (fax) connects first</small>" },
         { { SETTINGS_MARK_PREFIX, 0, SETTINGS_BY_OWN, 0, 1, 0, 0, "555" }, "<small class=mark>Only with *68 or *69: <a href=#n1>555</a> connects first</small>" },
         { { SETTINGS_MARK_CUT, 2, SETTINGS_BY_OWN, 0, 1, 1, 1, "555" }, "<small class=mark>Line 2: cut short at <a href=#n1>555</a> and 1 more</small>" },
+        { { SETTINGS_MARK_CUT, 1, SETTINGS_BY_FAR, 1, 1, 0, 0, "611" }, "<small class=mark>Line 1: cut short at <a href=#call2>611</a> (Ring line 2)</small>" },
         { { SETTINGS_MARK_SATURN, 2, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Line 2: not on a Saturn line</small>" },
         { { SETTINGS_MARK_UNKNOWN, 0, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Not checked</small>" },
         { { SETTINGS_MARK_SUM, 0, 0, 3, 0, 2, 0, NULL }, "<small class=\"mark never\">2 of 3 never reached</small>" },
@@ -2635,6 +2746,8 @@ int main(void)
     test_numbers_page_fits();
     test_radius_page();
     test_fax_page();
+    test_calling_page();
+    test_no_ringing();
     test_time_page();
     test_diag_settings();
     test_consoles_page();

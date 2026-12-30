@@ -11,6 +11,7 @@
  *             channel 0 is wired to the jack; brought up by fw/drv/slic.c,
  *             patch-free, through the module's register ioctls on /dev/fxs0
  *             (no raw SPI: ps_bus.reg_rd / reg_wr)
+ *   ringing   fw/drv/obiring.c, on the daemon's orders
  *   the audio /dev/pcm: one read or write every 10 ms carries 320 octets,
  *             80 16-bit samples of channel 0 and then 80 of channel 1. The
  *             part runs 16-bit linear; what we send is the exact linear value
@@ -46,6 +47,7 @@
 
 #include "pump.h"
 #include "slic.h"
+#include "obiring.h"
 
 /* ffxav_mp.ko, /dev/fxsN: register access to that channel of the SLIC, and
  * the TDM channel behind it */
@@ -166,12 +168,14 @@ static int hook, want_phone, fresh, law, lin = 1, want_law, want_lin = 1;
  * the cfg default is; the daemon sends 'w'/'n' once it connects); wide is what
  * the part holds, -1 until applied after a bring-up. */
 static int want_wide = 1, wide = -1;
+static obiring_want want = { .standby = SLIC_STANDBY_MAX_V };
+static uint8_t ring_bits;       /* for the first octet of a block (OBIRING_*) */
 static int16_t lin16[2][256];
 static pump_meter meter;
 static int notify[2] = { -1, -1 };      /* the audio loop tells the server a block is ready */
 static unsigned long frames, dev_short, out_idle, out_dropped, stale, slic_inits, slic_err_last;
 static long vbat_mv;
-static int slic_up, slic_stage;
+static int slic_up, slic_stage, can_ring;
 
 static uint8_t idle_of(int alaw) { return alaw ? 0xd5 : 0xff; }
 
@@ -195,6 +199,19 @@ static uint8_t encode(int alaw, int16_t v)
     }
     return (uint8_t)best;
 }
+
+/* ---- the SLIC and its line ---- */
+
+static fxs_t fx0;
+static ps_bus bus0;
+
+/* A ringing line back in service: nothing would end the burst once this
+ * program is gone. */
+static void end_burst(void)
+{
+    if ((ps_rd(&bus0, PS_LINEFEED) & 7) == 4) ps_wr(&bus0, PS_LINEFEED, 1);
+}
+static void on_term(int sig) { end_burst(); _exit(128 + sig); }
 
 /* ---- the audio loop ---- */
 
@@ -279,18 +296,16 @@ static void *audio_loop(void *arg)
             if (ready) { char c = 1; (void)!write(notify[1], &c, 1); }
         }
     }
+    end_burst();
     exit(3);    /* the module has stopped the channel: let the supervisor start us again */
     return NULL;
 }
 
-/* ---- the SLIC and the hook ---- */
-
-static fxs_t fx0;
-static ps_bus bus0;
+/* ---- bring-up, the hook and ringing ---- */
 
 static int bring_up(void)
 {
-    slic_cfg cfg = { SLIC_PCM_LINEAR, 0, 0 };
+    slic_cfg cfg = { SLIC_PCM_LINEAR, 0, 0, SLIC_BOARD_PUBLISHED };
     slic_info info;
     int r;
     memset(&info, 0, sizeof info);
@@ -306,6 +321,7 @@ static int bring_up(void)
     slic_err_last = (unsigned long)(long)r;
     slic_stage = info.stage;
     vbat_mv = info.vbat_mv;
+    can_ring = !r && info.family == SLIC_FAM_3226X;
     if (r) logm("SLIC start failed: %d at stage %d (id %02x, battery %ld mV)", r, info.stage, info.id, info.vbat_mv);
     else logm("SLIC id %02x up, battery %ld mV", info.id, info.vbat_mv);
     if (!r && loopback >= 0) { ps_wr(&bus0, PS_LOOPBACK, (uint8_t)loopback); logm("LOOPBACK = %02x", ps_rd(&bus0, PS_LOOPBACK)); }
@@ -346,15 +362,54 @@ static void helper_prio(const char *who)
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) logm("%s: no SCHED_FIFO", who);
 }
 
+static uint32_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+}
+
+/* What the port does every 10 ms besides the hook. 1: the SLIC is to be
+ * started again. */
+static int ring_step(obiring *r)
+{
+    static const struct { unsigned what; const char *text; } say[] = {
+        { OBIRING_REFUSED, "the SLIC does not ring, ringing is off" },
+        { OBIRING_ALARM, "power alarm while ringing, ringing is off" },
+        { OBIRING_LATE, "the ringing has not ended in time, no caller ID after it" },
+        { OBIRING_BAD, "line feed fault after ringing, the SLIC starts again when the line is free" },
+        { OBIRING_AGAIN, "line feed fault again after a new start, ringing is off" },
+        { OBIRING_RESTART, "starting the SLIC again after a line feed fault" },
+        { OBIRING_STANDBY, "the SLIC does not take the voltage on hook" },
+    };
+    obiring_want w;
+    unsigned told, i;
+    pthread_mutex_lock(&lk); w = want; want.forget = 0; pthread_mutex_unlock(&lk);
+    if (!can_ring) w.may = 0;
+    told = obiring_step(&bus0, r, &w, hook, now_ms());
+    pthread_mutex_lock(&lk);
+    if (told & OBIRING_OVER) want.ring = 0;
+    ring_bits = r->bits;
+    pthread_mutex_unlock(&lk);
+    for (i = 0; i < sizeof say / sizeof say[0]; i++) if (told & say[i].what) logm("%s", say[i].text);
+    return (told & OBIRING_RESTART) != 0;
+}
+
 static void *slic_loop(void *arg)
 {
+    obiring ring;
     int seen = 0, run = 0, tick = 0, fails = 0, shown = -1;
     (void)arg;
+    memset(&ring, 0, sizeof ring);
+    obiring_start(&ring);
     helper_prio("hook");
     for (;;) {
-        int h, wl, wn, changed, light;
+        int h, wl, wn, changed, light, again;
         if (!slic_up) {
+            obiring_start(&ring);
+            pthread_mutex_lock(&lk); ring_bits &= OBIRING_CAN; pthread_mutex_unlock(&lk);
             if (bring_up()) {
+                pthread_mutex_lock(&lk); ring_bits = 0; pthread_mutex_unlock(&lk);
                 fails++;
                 write_stats();
                 sleep_ms(fails < 5 ? 5000 : 60000);
@@ -383,7 +438,7 @@ static void *slic_loop(void *arg)
             pthread_mutex_lock(&lk);
             ww = want_wide; oh = hook;
             pthread_mutex_unlock(&lk);
-            if (ww != wide && !oh) {
+            if (ww != wide && !oh && !ring.ringing) {
                 if (slic_rx_band(&bus0, ww) == 0) {
                     wide = ww;
                     logm("receive filter %s", ww ? "wide (3800 Hz)" : "standard (3400 Hz)");
@@ -392,16 +447,18 @@ static void *slic_loop(void *arg)
             }
         }
         /* the hook, believed when it reads the same three times running */
-        h = slic_offhook(&bus0);
+        h = ring.ringing ? 0 : slic_offhook(&bus0);
         if (h == seen) {
             if (run < 3 && ++run == 3 && h != hook) {
                 pthread_mutex_lock(&lk); pump_restart_locked(h); pthread_mutex_unlock(&lk);
+                ring.feed.soon = h;
                 if (verbose) logm("%s hook", h ? "off" : "on");
             }
         } else {
             seen = h;
             run = 1;
         }
+        again = ring_step(&ring);
         pthread_mutex_lock(&lk);
         light = hook && want_phone;
         pthread_mutex_unlock(&lk);
@@ -411,11 +468,14 @@ static void *slic_loop(void *arg)
             vbat_mv = slic_vbat_mv(&bus0);
             if (ps_rd(&bus0, PS_PCMMODE) != (0x10 | SLIC_PCM_LINEAR)) {
                 logm("the SLIC lost its settings, starting it again");
-                slic_up = 0;
-                phone_led(0); shown = 0;
-                pthread_mutex_lock(&lk); pump_restart_locked(0); pthread_mutex_unlock(&lk);
+                again = 1;
             }
             write_stats();
+        }
+        if (again) {
+            slic_up = 0;
+            phone_led(0); shown = 0;
+            pthread_mutex_lock(&lk); pump_restart_locked(0); pthread_mutex_unlock(&lk);
         }
         sleep_ms(10);
     }
@@ -441,7 +501,7 @@ static void serve(int cl)
             int got;
             pthread_mutex_lock(&lk);
             got = pump_read(&pump, smp);
-            if (got) { len = pump_block_out(hook, lin, smp, blk); fresh = 0; }
+            if (got) { len = pump_block_out(hook, lin, smp, blk); blk[0] |= ring_bits; fresh = 0; }
             pthread_mutex_unlock(&lk);
             if (!got) break;
             if (send(cl, blk, len, MSG_NOSIGNAL) < 0) return;
@@ -456,7 +516,17 @@ static void serve(int cl)
                 else if (msg[0] == 'u' || msg[0] == 'a') want_law = msg[0] == 'a';
                 else if (msg[0] == 'l' || msg[0] == 'c') want_lin = msg[0] == 'l';
                 else if (msg[0] == 'w' || msg[0] == 'n') want_wide = msg[0] == 'w';
+                else if (msg[0] == 'R' || msg[0] == 'r') want.ring = want.may && msg[0] == 'R';
+                else if (msg[0] == 'T' || msg[0] == 't') want.audio = want.may && msg[0] == 'T';
                 pthread_mutex_unlock(&lk);
+            } else if (n == 2 && msg[0] == 'M') {
+                if (msg[1] == 20 || msg[1] == 25) {
+                    pthread_mutex_lock(&lk); want.may = msg[1]; want.forget = 1; want.ring = 0; pthread_mutex_unlock(&lk);
+                }
+            } else if (n == 2 && msg[0] == 'V') {
+                if (msg[1] >= SLIC_STANDBY_MIN_V && msg[1] <= SLIC_STANDBY_MAX_V) {
+                    pthread_mutex_lock(&lk); want.standby = msg[1]; pthread_mutex_unlock(&lk);
+                }
             } else if (n == PUMP_BLOCK) {
                 pthread_mutex_lock(&lk);
                 /* an answer to a block read before the pump was restarted
@@ -505,6 +575,7 @@ int main(int argc, char **argv)
     bus0.reg_rd = fxs_rd; bus0.reg_wr = fxs_wr;
     if (slic_family(&bus0) != SLIC_FAM_3226X)
         logm("warning: the part on /dev/fxs0 is not a Si3226x rev C (id %02x)", ps_rd(&bus0, PS_ID));
+    signal(SIGTERM, on_term); signal(SIGINT, on_term);
 
     if (pipe2(notify, O_CLOEXEC | O_NONBLOCK) < 0) { logm("pipe: %s", strerror(errno)); return 1; }
 
@@ -546,7 +617,7 @@ int main(int argc, char **argv)
         fcntl(cl, F_SETFD, FD_CLOEXEC);
         if (verbose) logm("daemon connected");
         serve(cl);
-        pthread_mutex_lock(&lk); want_phone = 0; pthread_mutex_unlock(&lk);
+        pthread_mutex_lock(&lk); want_phone = want.ring = want.audio = 0; pthread_mutex_unlock(&lk);
         close(cl);
         if (verbose) logm("daemon gone");
     }

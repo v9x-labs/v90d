@@ -229,11 +229,8 @@ static void start_modem(dialout_t *d, int answer)
     d->spec_last = 0;
 }
 
-/* 0, or -1: a phone port that nobody is calling */
-static int start_call(dialout_t *d, int answer)
+static void begin_call(dialout_t *d, int answer, int state)
 {
-    if (!d->line) start_modem(d, answer);
-    else if (d->line->answer(d->ctx) < 0) return -1;
     d->in_call = 1;
     d->answering = answer;
     d->gave_up = 0;
@@ -243,9 +240,17 @@ static int start_call(dialout_t *d, int answer)
     d->chars_tx = d->chars_rx = 0;
     d->snr_db10 = -1;
     d->ec_seen = d->comp_seen = 0;
-    d->state = DIALOUT_CONNECTING;
+    d->state = state;
     d->st_n = 0;
     d->deadline = MS((uint32_t)d->v.s[S_CARRIER] * 1000u);
+}
+
+/* 0, or -1: a phone port that nobody is calling */
+static int start_call(dialout_t *d, int answer)
+{
+    if (!d->line) start_modem(d, answer);
+    else if (d->line->answer(d->ctx) < 0) return -1;
+    begin_call(d, answer, DIALOUT_CONNECTING);
     return 0;
 }
 
@@ -261,7 +266,7 @@ static void end_call(dialout_t *d)
 /* back on hook, with a result (or none: -1) */
 static void idle(dialout_t *d, int code)
 {
-    d->in_call = 0;
+    d->in_call = d->calling = 0;
     d->hook = 0;
     d->state = DIALOUT_IDLE;
     d->at = 0; d->cmd_n = 0;
@@ -340,6 +345,33 @@ static void dial(dialout_t *d, const char *p)
     logm(d, "dial-out: dialling \"%s\"", d->num);
 }
 
+/* a phone port's D: the digits alone, the box knows its ports by them */
+static void dial_port(dialout_t *d, const char *p)
+{
+    size_t n = 0;
+    int r;
+    for (; *p && n < DIALOUT_NUM_MAX; p++)
+        if ((*p >= '0' && *p <= '9') || *p == '*' || *p == '#') d->num[n++] = *p;
+    d->num[n] = 0;
+    r = d->line->dial(d->ctx, d->num);
+    if (r) { result(d, r > 0 ? R_BUSY : R_ERROR); return; }
+    memset(&d->ds, 0, sizeof d->ds);
+    begin_call(d, 0, DIALOUT_DIALING);
+    d->calling = 1;
+}
+
+void dialout_dialed(dialout_t *d, int far)
+{
+    if (!d->calling) return;
+    d->calling = 0;
+    if (far == DIALOUT_FAR_ANSWERED) {
+        if (d->state == DIALOUT_DIALING) d->state = DIALOUT_CONNECTING;
+        return;
+    }
+    if (d->state == DIALOUT_HANGUP) idle(d, d->gave_up ? R_NOCARRIER : R_OK);
+    else idle(d, far == DIALOUT_FAR_BUSY ? R_BUSY : far == DIALOUT_FAR_SILENT ? R_NOANSWER : R_NOCARRIER);
+}
+
 /* ---- V.250's extended commands: +NAME, +NAME?, +NAME=?, +NAME=values ---- */
 
 /* n numbers with commas between, up to ';' or the end, into v; one left out
@@ -393,10 +425,10 @@ static int set_es(dialout_t *d, const char **p)
 /* p behind the '+'. 0, or -1: an error */
 static int extended(dialout_t *d, const char **p)
 {
-    enum { X_MS, X_ES, X_DS, X_DS44, X_MR, X_ER, X_DR, X_FCLASS, X_IFC, X_ILRR, X_IPR, X_SET, X_GMI = X_SET, X_GMM, X_GMR, X_GCAP, X_N };
-    static const char *const name[X_N] = { "MS", "ES", "DS", "DS44", "MR", "ER", "DR", "FCLASS", "IFC", "ILRR", "IPR", "GMI", "GMM", "GMR", "GCAP" };
+    enum { X_MS, X_ES, X_DS, X_DS44, X_MR, X_ER, X_DR, X_VCID, X_FCLASS, X_IFC, X_ILRR, X_IPR, X_SET, X_GMI = X_SET, X_GMM, X_GMR, X_GCAP, X_N };
+    static const char *const name[X_N] = { "MS", "ES", "DS", "DS44", "MR", "ER", "DR", "VCID", "FCLASS", "IFC", "ILRR", "IPR", "GMI", "GMM", "GMR", "GCAP" };
     static const char *const may[X_SET] = { "(V21,V22,V22B,V32,V32B,V34,V90,V92),(1),(0,300),(0,300-56000),(0,300),(0,300-56000)",
-        "(1,3),(0,2,3),(1,2,4,5)", "(0-3),(0)", "(0-3),(0)", "(0,1)", "(0,1)", "(0,1)", "0", "(2),(2)", "(0)", "(0,300-921600)" };
+        "(1,3),(0,2,3),(1,2,4,5)", "(0-3),(0)", "(0-3),(0)", "(0,1)", "(0,1)", "(0,1)", "(0-2)", "0", "(2),(2)", "(0)", "(0,300-921600)" };
     char n[8], b[112]; size_t k = 0; int x, v[2] = { 0, 0 };
     dialout_set_t *s = &d->v;
     while ((**p >= 'A' && **p <= 'Z') || (**p >= 'a' && **p <= 'z') || (**p >= '0' && **p <= '9')) {
@@ -406,7 +438,7 @@ static int extended(dialout_t *d, const char **p)
     }
     n[k] = 0;
     for (x = 0; x < X_N && strcmp(name[x], n) != 0; x++) ;
-    if (x == X_N) return -1;
+    if (x == X_N || (x == X_VCID && !d->line)) return -1;
     if (**p == '=' && (*p)[1] == '?') {
         *p += 2;
         if (x == X_FCLASS) line(d, may[x]);
@@ -434,7 +466,7 @@ static int extended(dialout_t *d, const char **p)
         case X_FCLASS: snprintf(b, sizeof b, "0"); break;
         case X_IPR: snprintf(b + k, sizeof b - k, "%d", s->ipr); break;
         case X_IFC: snprintf(b + k, sizeof b - k, "2,2"); break;
-        default: snprintf(b + k, sizeof b - k, "%d", x == X_MR ? s->rep_mod : x == X_ER ? s->rep_ec : x == X_DR ? s->rep_comp : 0); break;
+        default: snprintf(b + k, sizeof b - k, "%d", x == X_MR ? s->rep_mod : x == X_ER ? s->rep_ec : x == X_DR ? s->rep_comp : x == X_VCID ? s->vcid : 0); break;
         }
         line(d, b);
         return 0;
@@ -455,10 +487,11 @@ static int extended(dialout_t *d, const char **p)
         s->ipr = v[0];
         return 0;
     }
-    if (values(p, v, 1) || v[0] > (x == X_MR || x == X_ER || x == X_DR)) return -1;
+    if (values(p, v, 1) || v[0] > (x == X_VCID ? 2 : x == X_MR || x == X_ER || x == X_DR)) return -1;
     if (x == X_MR) s->rep_mod = v[0];
     if (x == X_ER) s->rep_ec = v[0];
     if (x == X_DR) s->rep_comp = v[0];
+    if (x == X_VCID) s->vcid = v[0];
     return 0;
 }
 
@@ -481,8 +514,8 @@ static void command(dialout_t *d, const char *p)
             logm(d, "dial-out: answering");
             return;
         case 'D':
-            if (d->in_call || d->line) { result(d, R_ERROR); return; }      /* a phone port cannot call */
-            dial(d, p);
+            if (d->in_call) { result(d, R_ERROR); return; }
+            if (d->line) dial_port(d, p); else dial(d, p);
             d->key_wait = MS(125);
             return;
         case 'E': case 'Q': case 'V':
@@ -716,6 +749,15 @@ static void next_digit(dialout_t *d)
     d->step = 0;
 }
 
+/* the caller ID, once a call, after the first RING */
+static void caller_id(dialout_t *d)
+{
+    char b[256];
+    if (!d->v.vcid || !d->line || d->v.quiet || d->silent || !d->line->caller(d->ctx, b, sizeof b, d->v.vcid == 2)) return;
+    if (d->v.verbose) outs(d, "\r\n");
+    outs(d, b);
+}
+
 /* the line's status bits, n samples of it */
 static void ringing(dialout_t *d, int line, uint32_t n)
 {
@@ -724,6 +766,7 @@ static void ringing(dialout_t *d, int line, uint32_t n)
         d->rings++;
         d->v.s[S_RINGCNT] = (uint8_t)(d->rings > 255 ? 255 : d->rings);
         result(d, R_RING);
+        if (d->rings == 1) caller_id(d);
         if (d->v.s[S_RINGS] && d->rings >= d->v.s[S_RINGS] && (d->dtr || d->v.dtr_mode < 2)) {
             if (start_call(d, 1) < 0) return;
             d->hook = 1;
@@ -733,6 +776,14 @@ static void ringing(dialout_t *d, int line, uint32_t n)
     if (r) d->ring_quiet = 0;
     else if (d->ring_quiet < RING_RESET && (d->ring_quiet += n) >= RING_RESET) d->rings = 0;
     d->ring_was = r;
+}
+
+/* the call has had S7 seconds */
+static void no_carrier_in_time(dialout_t *d)
+{
+    logm(d, "dial-out: no carrier after %d s", d->v.s[S_CARRIER]);
+    end_call(d);
+    d->gave_up = 1;
 }
 
 static void call_block(dialout_t *d)
@@ -756,11 +807,7 @@ static void call_block(dialout_t *d)
              d->ds.ec_protocol == V90M_EC_PROTO_MNP ? (d->ds.comp_tx || d->ds.comp_rx ? ", MNP with compression" : ", MNP") :
              d->ds.error_control ? (d->ds.comp_tx || d->ds.comp_rx ? ", LAPM with compression" : ", LAPM") : ", no error control");
     }
-    if (d->state == DIALOUT_CONNECTING && d->st_n >= d->deadline) {
-        logm(d, "dial-out: no carrier after %d s", d->v.s[S_CARRIER]);
-        end_call(d);
-        d->gave_up = 1;
-    }
+    if (d->state == DIALOUT_CONNECTING && d->st_n >= d->deadline) no_carrier_in_time(d);
     if (d->state == DIALOUT_ONLINE || d->state == DIALOUT_ONLINE_CMD) {
         /* the host's octets towards the line, as the call takes them */
         while (d->tx_n) {
@@ -851,6 +898,10 @@ void dialout_block(dialout_t *d, int line, int up)
     int had = d->in_call;       /* up is about a call answered before this block */
     pass(d, line, BLOCK);
     if (!had) return;
+    if (d->calling) {           /* until dialout_dialed */
+        if (d->state == DIALOUT_DIALING && d->st_n >= d->deadline) no_carrier_in_time(d);
+        return;
+    }
     if (up) { call_block(d); return; }
     dce_get_status(d->dce, &d->ds);
     idle(d, d->state == DIALOUT_HANGUP && !d->gave_up ? R_OK : R_NOCARRIER);

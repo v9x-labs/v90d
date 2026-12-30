@@ -254,6 +254,30 @@ With Links at 1 a second line of the same computer is hung up, and also when
 there is no memory left for it; the first one goes on. Another computer that
 logs in with the same name gets a connection of its own.
 
+## Calling
+
+Under Phone Lines > Calling the box can call the modem or telephone on one of
+its ports: Dial takes the number and whose number is shown as the caller ID.
+When a modem answers, the box is the calling modem (V.34 at most) and serves
+it like a caller. A port with a **number** can also be dialed from
+the other port: the two are joined inside the box, and the caller hears
+ringback, busy tone, or congestion tone when nobody answers. Calling is
+off by default. The HT801, HT802, HT812, the PHONE port of the HT813 and the
+OBi200 ring, each with the voltage of its original firmware. It has been tried
+on an HT802 with one two-channel line chip, and not yet on the HT801, the
+HT813, the OBi200 and the HT802 with two line chips.
+
+What a line rings with is its own, under Phone Lines > Line Settings: the
+standby voltage, the rhythm, the ring frequency and the caller ID. The line's
+region, North America or Europe, gives the defaults: 2 s of ringing in 6 s and
+caller ID as Bell 202 with number and name, or 1 s in 5 s and ETSI data. The
+ring frequency is 20 Hz in both, and can be set to 25 Hz.
+
+**Caller ID** is sent after the first ring: as Bell 202, a single data message
+(number) or a multiple one (number and name), or as V.23 to ETSI EN 300 659-1
+and -3. The date and time go with it once the clock is set. The status page
+and the call log show the calls placed, with both numbers and the result.
+
 ## Fax
 
 Set a **fax number** on Status > Fax and a fax machine that dials it, on
@@ -541,9 +565,15 @@ While a computer is connected, a call to the port's number rings there: `RING`
 and RI. The box does not answer it; the computer does, with `ATA`, or by itself
 after `ATS0=1`. Then come `CONNECT`, DCD and the call's data. `+++` and `ATH`
 or DTR off hang up, and so does closing the connection. The commands are those
-of the dial-out modem but for `ATD`, which is an error: the box cannot ring its
-phone ports. The port's settings are the most a call may have, and the
-commands can only take from them.
+of the dial-out modem. After `AT+VCID=1` the first `RING` is followed by the
+date, the time and the number of the calling port (`NMBR = 5550101`, from
+Calling); `AT+VCID=2` gives the same as one message in hexadecimal.
+`ATD` with the number of a phone port rings that port, its own or the other
+one, and the modem there that answers is connected to the computer; `BUSY` and
+`NO ANSWER` say why not. It is an error for any other number, and while Calling
+is off or the box cannot ring its ports. S7, 50 seconds, counts the ringing too.
+The port's settings are the most a call may have, and the commands can only take
+from them.
 **A computer that is connected and does not answer leaves the caller ringing.**
 
 To keep the port's number for the box and give the computer numbers of its
