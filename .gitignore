@@ -3,6 +3,7 @@ build-asan/
 __pycache__/
 /toolchain
 /libv90modem/
+/tinyalsa/
 /peers/
 /recon
 /fw/dl/

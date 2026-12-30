@@ -1,10 +1,12 @@
 HOSTCC ?= cc
 ARM_CC ?= arm-linux-gnueabihf-gcc
-TINYALSA_SRC ?= ../../../tinyalsa
 CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra -Werror
 
 DRV := ../drv
 BUILD := build
+ifneq ($(filter-out clean check test build build/test_adapter,$(or $(MAKECMDGOALS),all)),)
+include ../../tinyalsa.mk
+endif
 TINYALSA_A := $(TINYALSA_SRC)/src/libtinyalsa.a
 
 .PHONY: all clean

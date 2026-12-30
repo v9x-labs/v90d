@@ -19,6 +19,9 @@ BB=busybox-1.36.1
 # move to a new modem; libv90m.mk builds whatever is unpacked at $top/libv90modem.
 LIBV90M_VER=0.10.5
 LIBV90M_SHA=c16e532ff2d337ef0d5bbb96b06cf2430ffdda2493e10a78ee074582b5cc6e2d
+# TinyALSA for the HT8xxV2 line adapter (fw/setup-tinyalsa.sh).
+TINYALSA_VER=2.0.0
+TINYALSA_SHA=573ae0b2d3480851c1d2a12503ead2beea27f92d44ed47b74b553ba947994ef1
 
 get() { # get URL FILE SHA256 [MIRROR]: the mirror when URL does not answer, checked the same
     mkdir -p "$(dirname "$2")"
@@ -46,6 +49,9 @@ get https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-2.28.9/mbedtls
     "$fw/dl/mbedtls-2.28.9.tar.bz2" e85ea97aaf78dd6c0a5ba2e54dd5932ffa15f39abfc189c26beef7684630c02b
 
 sh "$fw/setup-libv90m.sh"
+if [ "${HT8XXV2:-}" = 1 ] && [ -z "${TINYALSA_SRC:-}" ]; then
+    sh "$fw/setup-tinyalsa.sh"
+fi
 
 [ -x "$top/toolchain/$TC/bin/arm-linux-gcc" ] || { echo "unpacking the toolchain"; tar -C "$top/toolchain" -xjf "$top/toolchain/$TC.tar.bz2"; "$top/toolchain/$TC/relocate-sdk.sh" >/dev/null; }
 mkdir -p "$fw/build"
