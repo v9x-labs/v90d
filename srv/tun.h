@@ -56,5 +56,12 @@ int tun_open6(const char *name, int mtu, const uint8_t prefix[16], int plen);
 uint32_t if_address(const char *ifname);
 /* the interface's hardware address into mac; 0, or -1 when it has none */
 int if_mac(const char *ifname, uint8_t mac[6]);
+/* The link of a network jack: 1 = up, 0 = no cable, -1 = not known; with a
+ * link its speed in Mbit/s (0 = not known) and full duplex or not. `jack` is
+ * "lan" or "wan" on a box with a driver for the jacks of its switch
+ * (v90jacks.c). Without that driver "lan" is the interface itself, when the
+ * kernel has a PHY for it, and not a fixed link to a switch. `sys` is where
+ * sysfs is mounted. */
+int if_jack(const char *sys, const char *ifname, const char *jack, int *mbps, int *full);
 
 #endif

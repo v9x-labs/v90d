@@ -10,13 +10,13 @@ void page_top(sbuf_t *b, const char *title, const char *head, int active, const 
         { "/services", "Dialplan" }, { "/dialout", "Modem (FXO)" }, { "/radius", "RADIUS" },
         { "/syslog", "System Log" }, { "/diagnostics", "Diagnostics" }, { "/webtv", "WebTV" },
         { "/profiles", "Modem Profiles" }, { "/ppp", "Internet / PPP" }, { "/l2tp", "L2TP" },
-        { "/fax", "Fax" }, { "/ppp/status", "PPP" },
+        { "/fax", "Fax" }, { "/ppp/status", "PPP" }, { "/calling", "Calling" },
     };
     /* the sections and their pages, in the order they are shown; -1 ends a section */
     static const struct { const char *label; signed char tab[9]; } sections[] = {
         { "Status",         { 0, 7, PAGE_TAB_PPPSTATUS, PAGE_TAB_FAX, PAGE_TAB_SYSLOG, -1 } },
         { "Dialplan",       { PAGE_TAB_SERVICES, -1 } },
-        { "Phone Lines",    { 1, PAGE_TAB_FXO, -1 } },
+        { "Phone Lines",    { 1, PAGE_TAB_CALLING, PAGE_TAB_FXO, -1 } },
         { "Modem",          { 2, -1 } },
         { "Users",          { 3, -1 } },
         { "Services",       { PAGE_TAB_PROFILES, PAGE_TAB_PPP, PAGE_TAB_L2TP, PAGE_TAB_WEBTV, PAGE_TAB_BBS, PAGE_TAB_CONSOLES, PAGE_TAB_RADIUS, -1 } },
@@ -65,7 +65,7 @@ void page_top(sbuf_t *b, const char *title, const char *head, int active, const 
         for (k = 0; k < 9 && sections[s].tab[k] >= 0; k++) {
             int i = sections[s].tab[k];
 
-            if (i == PAGE_TAB_FXO && !page_fxo_tab) continue;
+            if ((i == PAGE_TAB_FXO && !page_fxo_tab) || (i == PAGE_TAB_CALLING && !page_calling_tab)) continue;
             if (first < 0) first = i;
             if (i == active) here = s;
         }
@@ -81,7 +81,7 @@ void page_top(sbuf_t *b, const char *title, const char *head, int active, const 
             int i = sections[here].tab[k];
             const char *label = i == 2 && page_fxo_tab ? "Modem (FXS)" : tabs[i].label;
 
-            if (i == PAGE_TAB_FXO && !page_fxo_tab) continue;
+            if ((i == PAGE_TAB_FXO && !page_fxo_tab) || (i == PAGE_TAB_CALLING && !page_calling_tab)) continue;
             sb_puts(b, i == active ? "<a class=\"sel\" aria-current=page href=\"" : "<a href=\"");
             sb_puts(b, tabs[i].href); sb_puts(b, "\">"); sb_puts(b, label); sb_puts(b, "</a>");
             if (i == active) {

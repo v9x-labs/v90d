@@ -138,7 +138,10 @@ enum { SETTINGS_ALL, SETTINGS_LINE, SETTINGS_MODEM, SETTINGS_USERS, SETTINGS_NET
        SETTINGS_RADIUS, SETTINGS_DIAG, SETTINGS_WEBTV, SETTINGS_PROFILES, SETTINGS_PPP, SETTINGS_L2TP,
        /* the Fax page (/fax, under Status): the received faxes
         * (settings_set_fax) and the settings of [fax] */
-       SETTINGS_FAX, SETTINGS_PAGES };
+       SETTINGS_FAX,
+       /* the Calling page (/calling, under Phone Lines): ringing the ports
+        * (settings_set_calling) and the settings of [calling] */
+       SETTINGS_CALLING, SETTINGS_PAGES };
 int settings_render_page(const cfg_t *c, int page, int saved, const char *error, char *buf, size_t cap);
 /* The same with add: one more empty row on the Users and Dialplan pages (the
  * Add button: the page saved, then shown again with a row to fill in). Those
@@ -176,6 +179,11 @@ int settings_dcnow_form(const char *body, size_t len, char user[DCPROF_USER_MAX 
  * no Port 2 switch, the port-2 paths (/line2, /modem2, /dreamcast2) do not
  * resolve, and a port=2 post is refused. The default is two. */
 void settings_set_two_ports(int two);
+/* What the line driver can do: ring, ring a line; standby, set the voltage
+ * on hook. Without the first there is no Calling page (/calling does not
+ * resolve), and no settings for ringing, caller ID and the numbers that ring
+ * a line; without the second none for the standby voltage. Both by default. */
+void settings_set_ringing(int ring, int standby);
 /* Whether the box has an FXO line (the HT813; the daemon tells the web layer
  * once at start). With one, the Modem (FXO) page is there and the phone
  * ports' Modem page is called Modem (FXS); without, /dialout does not
@@ -206,9 +214,10 @@ enum { SETTINGS_ROW_OWN,        /* c->services[i] */
        SETTINGS_ROW_FAX,
        SETTINGS_ROW_FIXED,      /* entry i of settings_numbers_fn */
        SETTINGS_ROW_LIST,       /* entry i of Netstalgia's list */
-       SETTINGS_ROW_LISTS };    /* that list as a whole */
+       SETTINGS_ROW_LISTS,      /* that list as a whole */
+       SETTINGS_ROW_FAR };      /* the number that rings line i + 1 */
 enum { SETTINGS_BY_OWN, SETTINGS_BY_LINE, SETTINGS_BY_FAX, SETTINGS_BY_BBS, SETTINGS_BY_BOARD, SETTINGS_BY_PROTOWEB,
-       SETTINGS_BY_TIME, SETTINGS_BY_LIST,
+       SETTINGS_BY_TIME, SETTINGS_BY_FAR, SETTINGS_BY_LIST,
        SETTINGS_BY_SERIAL };    /* entry index % CFG_NUMS_MAX of serial_numbers of line index / CFG_NUMS_MAX + 1 */
 enum { SETTINGS_MARK_NEVER,     /* no dialling reaches it */
        SETTINGS_MARK_WEBTV,     /* no line but WebTV ones, which take every call */
@@ -244,6 +253,9 @@ size_t settings_mark_html(char *buf, size_t cap, const settings_mark_t *m);
  * buf[0..cap) and returns how many octets. NULL (the default): none. */
 typedef size_t (*settings_fax_fn)(char *buf, size_t cap);
 void settings_set_fax(settings_fax_fn fn);
+/* The state of the ports for the Calling page, with the form that dials,
+ * the same way. */
+void settings_set_calling(settings_fax_fn fn);
 const char *settings_page_path(int page);
 /* the page whose path is path[0..len), -1 if it is none */
 int settings_page_of(const char *path, size_t len);

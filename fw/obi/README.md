@@ -10,7 +10,7 @@ the maker's kernel boots first and `/obi/obi` then starts ours from RAM (see
 maker's kernel, where the same v90d runs too.
 
 Each release carries **`v90d-obi200.fw`**, ready to install. It is built by
-the release CI from the community firmware file arrynrob13 (fetched and
+the release CI from the community firmware file arrynrob14 (fetched and
 checked by `getbase.sh`): it is that whole file with our `/obi` in place of
 the maker's, the maker's telephony, LED and watchdog kernel modules copied
 into it. You can also build it yourself, below.
@@ -34,16 +34,16 @@ files.
 ## What you need
 
 - An OBi200 that accepts firmware the maker did not sign. `v90d-obi200.fw`
-  is the community firmware arrynrob13 (obifirmware.com) with v90d in it, so
+  is the community firmware arrynrob14 (obifirmware.com) with v90d in it, so
   it goes on wherever that firmware goes, by the same route: follow the
   community install instructions and upload `v90d-obi200.fw` where they say
-  arrynrob13. In short: stock before build 5853, directly; 5853 to 6258,
+  arrynrob14. In short: stock before build 5853, directly; 5853 to 6258,
   after `bypass-uboot-mod`; 6259 and later, after stock 5921EX and then
   `bypass-uboot-mod` (that one straight from 6259 or later ends in recovery
   mode). A box already on the community firmware is ready; that is the path
   tested here, the stock routes have not been tried with v90d.
-- The community firmware file (`OBi2xx-3-2-2-8680EX-arrynrob13.fw`, md5
-  `b438e5161220e1e7c161e005de1d6bb6`): it is your way back.
+- The community firmware file (`OBi2xx-3-2-2-8680EX-arrynrob14.fw`, md5
+  `0efaa028e9b7acf341953e77afd5649e`): it is your way back.
 
 ## Build it yourself (optional)
 

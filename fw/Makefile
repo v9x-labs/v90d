@@ -131,7 +131,7 @@ kernel: parts
 	@if cmp -s $(LIST).part $(LIST); then rm -f $(LIST).part; else mv $(LIST).part $(LIST); fi
 	$(KMAKE) ht802_defconfig
 	$(LINUX)/scripts/config --file $(KOUT)/.config --set-str INITRAMFS_SOURCE "$(LIST)"
-	$(if $(HT812),$(LINUX)/scripts/config --file $(KOUT)/.config -e MTD_DVF99_QSPI_MX25)
+	$(if $(HT812),$(LINUX)/scripts/config --file $(KOUT)/.config -e MTD_DVF99_QSPI_MX25 -e V90JACKS)
 	$(if $(KARGS),$(LINUX)/scripts/config --file $(KOUT)/.config --set-str CMDLINE "$(KARGS)" -d CMDLINE_FROM_BOOTLOADER -e CMDLINE_EXTEND)
 	$(KMAKE) olddefconfig
 	$(KMAKE) -j$$(nproc) zImage dtbs

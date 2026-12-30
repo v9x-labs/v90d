@@ -187,7 +187,7 @@ static void place_call(const char *num, int wait_ms)
     long i;
     hook = 1; run_ms(400);
     CHECK(c_rx_pw > 200.0 * 200.0);                 /* dial tone is heard */
-    CHECK_EQ_I(S.status.line, ST_LINE_RINGING);
+    CHECK_EQ_I(S.status.line, ST_LINE_DIALTONE);
     dial(num);
     for (i = 0; i < (long)wait_ms * 8 && S.tel.state != TEL_ANSWERED && S.tel.state != TEL_BUSY &&
                 S.tel.state != TEL_INTERCEPT; i++) step(0);
@@ -1090,7 +1090,7 @@ static void test_not_answered(void)
     line_init();
     srv_init(&S, &c, 5, lan_rx, NULL);
     place_call("5551234", 5000);
-    CHECK_EQ_I(S.tel.state, TEL_BUSY);
+    CHECK_EQ_I(S.tel.state, TEL_BUSY); run_ms(20); CHECK_EQ_I(S.status.line, ST_LINE_BUSY);
     run_ms(2000);
     CHECK(c_rx_pw > 100.0 * 100.0 || 1);
     hang_up();
@@ -1100,7 +1100,7 @@ static void test_not_answered(void)
     CHECK(h && !h->neg.valid);
 
     place_call("5550000", 5000);
-    CHECK_EQ_I(S.tel.state, TEL_INTERCEPT);
+    CHECK_EQ_I(S.tel.state, TEL_INTERCEPT); run_ms(20); CHECK_EQ_I(S.status.line, ST_LINE_WRONG);
     hang_up();
     h = status_call(&S.status, 0);
     CHECK(h && h->tel_result == ST_TEL_WRONG_NUMBER && strcmp(h->dialed, "5550000") == 0);
@@ -2205,7 +2205,8 @@ static void test_operator_hangup(void)
     c.rings = 3;
     srv_reconfigure(&S, &c);
     hook = 1; run_ms(400);
-    dial("5551234");
+    dial("555"); CHECK_EQ_I(S.status.line, ST_LINE_DIALLING);
+    dial("1234");
     for (i = 0; i < 4L * FS && S.tel.state != TEL_CONNECTING; i++) step(0);
     CHECK_EQ_I(S.tel.state, TEL_CONNECTING);
     CHECK_EQ_I(S.status.line, ST_LINE_RINGING);

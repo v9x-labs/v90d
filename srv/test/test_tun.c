@@ -12,6 +12,7 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "test.h"
 #include "tun.h"
 
@@ -36,6 +37,63 @@ static void take(int s, size_t max)
     while (max && n_got < sizeof got && (r = read(s, got + n_got, max < sizeof got - n_got ? max : sizeof got - n_got)) > 0) {
         n_got += (size_t)r; max -= (size_t)r;
     }
+}
+
+/* Made-up files as sysfs has them, for if_jack. */
+static char sys[] = "/tmp/v90d-sys-XXXXXX";
+static const char *const sys_dirs[] = { "class", "class/net", "class/net/eth0", "class/net/eth0/phydev",
+                                        "devices", "devices/platform", "devices/platform/jacks" };
+static void put(const char *file, const char *text)
+{
+    char path[160];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/%s", sys, file);
+    if (!text) { unlink(path); return; }
+    f = fopen(path, "w");
+    CHECK(f && fputs(text, f) >= 0 && fclose(f) == 0);
+}
+static void sys_dir(int i, int make)
+{
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", sys, sys_dirs[i]);
+    CHECK((make ? mkdir(path, 0700) : rmdir(path)) == 0);
+}
+static void jack(const char *name, int link, int mbps, int full)
+{
+    int m = -1, f = -1;
+    CHECK_EQ_I(if_jack(sys, "eth0", name, &m, &f), link);
+    CHECK_EQ_I(m, mbps); CHECK_EQ_I(!!f, full);
+}
+static void test_jacks(void)
+{
+    int i;
+    CHECK(mkdtemp(sys) != NULL);
+    jack("lan", -1, 0, 0);                                      /* nothing there */
+    for (i = 0; i < 3; i++) sys_dir(i, 1);
+    put("class/net/eth0/carrier", "1\n"); put("class/net/eth0/speed", "1000\n"); put("class/net/eth0/duplex", "full\n");
+    jack("lan", -1, 0, 0);                                      /* a fixed link to a switch: no PHY */
+    sys_dir(3, 1);
+    jack("lan", 1, 1000, 1); jack("wan", -1, 0, 0);
+    put("class/net/eth0/speed", "10\n"); put("class/net/eth0/duplex", "half\n");
+    jack("lan", 1, 10, 0);
+    put("class/net/eth0/speed", "-1\n"); put("class/net/eth0/duplex", "unknown\n");
+    jack("lan", 1, 0, 0);
+    put("class/net/eth0/carrier", "0\n");
+    jack("lan", 0, 0, 0);
+    put("class/net/eth0/carrier", NULL);                        /* the interface is not up */
+    jack("lan", -1, 0, 0);
+    /* a driver for the jacks goes before the interface */
+    for (i = 4; i < 7; i++) sys_dir(i, 1);
+    put("devices/platform/jacks/lan", "1000 full\n"); put("devices/platform/jacks/wan", "down\n");
+    jack("lan", 1, 1000, 1); jack("wan", 0, 0, 0);
+    put("devices/platform/jacks/lan", "unknown\n"); put("devices/platform/jacks/wan", "100 half\n");
+    jack("lan", -1, 0, 0); jack("wan", 1, 100, 0);
+    put("devices/platform/jacks/lan", "0 half\n");
+    jack("lan", 1, 0, 0);
+    put("devices/platform/jacks/lan", NULL); put("devices/platform/jacks/wan", NULL);
+    put("class/net/eth0/speed", NULL); put("class/net/eth0/duplex", NULL);
+    for (i = 7; i-- > 0; ) sys_dir(i, 0);
+    CHECK(rmdir(sys) == 0);
 }
 
 int main(void)
@@ -141,5 +199,6 @@ int main(void)
         close(pp[0]); close(pp[1]);
     }
 
+    test_jacks();
     T_REPORT("tun");
 }

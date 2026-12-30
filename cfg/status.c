@@ -9,6 +9,7 @@
 #include "page.h"
 
 int page_fxo_tab;           /* page.h */
+int page_calling_tab = 1;   /* page.h */
 void (*page_side)(sbuf_t *b); /* page.h; status_side */
 const char *page_model;     /* page.h; status_model */
 int page_theme;             /* page.h; httpd.c, from the theme cookie */
@@ -17,7 +18,8 @@ char page_mark[9];          /* page.h; httpd_init */
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /* names: machine form for JSON, display form for HTML */
-static const char *const line_names[]  = { "idle", "ringing", "negotiating", "connected", "hanging up" };
+static const char *const line_names[]  = { "idle", "ringing", "negotiating", "connected", "hanging up", "rung", "joined",
+                                           "dial tone", "dialling", "busy", "wrong number", "no number" };
 static const char *const mod_json[]    = { "none", "v90", "v34", "v32bis", "v22bis", "v22", "v21", "v92", "bell103", "bell212a", "x2", "k56flex", "v23", "hst", "vfc", "v32terbo", "v32", "fax" };
 static const char *const mod_html[]    = { "none", "V.90", "V.34", "V.32bis", "V.22bis", "V.22", "V.21", "V.92", "Bell 103", "Bell 212A", "x2", "K56flex", "V.23", "HST", "V.FC", "V.32terbo", "V.32", "Fax" };
 typedef char mod_names_whole[COUNT(mod_json) == ST_MOD_COUNT && COUNT(mod_html) == ST_MOD_COUNT ? 1 : -1];
@@ -28,19 +30,19 @@ static const char *const ppp_names[]   = { "dead", "establish", "authenticate", 
 static const char *const end_json[]    = { "none", "caller_hangup", "carrier_lost", "train_failed",
                                            "auth_failed", "ppp_closed", "echo_timeout", "local",
                                            "error", "retrain_failed", "operator_hangup",
-                                           "encryption_required" };
+                                           "encryption_required", "line_fault" };
 #define HUNG_UP_HERE "hung up from the web page"
 static const char *const end_html[]    = { "-", "caller hung up", "carrier lost", "negotiation failed",
                                            "authentication failed", "closed by peer",
                                            "echo timeout", "cleared locally", "error", "retrain failed",
-                                           HUNG_UP_HERE, "encryption required, not agreed" };
+                                           HUNG_UP_HERE, "encryption required, not agreed", "line fault" };
 static const char *const tel_json[]    = { "answered", "busy", "wrong_number", "abandoned",
-                                           "dropped", "session_limit", "idle", "dialed", "operator" };
-static const char *const tel_html[]    = { "answered", "busy", "wrong number", "abandoned",
+                                           "dropped", "session_limit", "idle", "dialed", "operator", "no_answer", "joined" };
+static const char *const tel_html[]    = { "answered", "busy", "wrong number", "hung up, aborted",
                                            "line dropped", "session limit", "idle timeout", "dialed",
-                                           HUNG_UP_HERE };
-typedef char end_names_whole[COUNT(end_json) == ST_END_ENCRYPTION + 1 && COUNT(end_html) == ST_END_ENCRYPTION + 1 ? 1 : -1];
-typedef char tel_names_whole[COUNT(tel_json) == ST_TEL_OPERATOR + 1 && COUNT(tel_html) == ST_TEL_OPERATOR + 1 ? 1 : -1];
+                                           HUNG_UP_HERE, "no answer", "joined to the other line" };
+typedef char end_names_whole[COUNT(end_json) == ST_END_LINE_FAULT + 1 && COUNT(end_html) == ST_END_LINE_FAULT + 1 ? 1 : -1];
+typedef char tel_names_whole[COUNT(tel_json) == ST_TEL_JOINED + 1 && COUNT(tel_html) == ST_TEL_JOINED + 1 ? 1 : -1];
 
 static const char *const login_text[ST_LOGIN_COUNT] = {
     "none", "local list accepted", "local list rejected", "RADIUS accepted",
@@ -182,7 +184,7 @@ static void ratings_json(sbuf_t *b, const status_t *s)
     sb_putc(b, '}');
 }
 
-static const char *const ser_modes[] = { "Commands", "Answering", "Online", "Online, commands", "Hanging up" };
+static const char *const ser_modes[] = { "Commands", "Answering", "Online", "Online, commands", "Hanging up", "Calling" };
 
 static void serial_json(sbuf_t *b, const st_serial_t *p)
 {
@@ -300,6 +302,13 @@ int status_render_json(const status_t *s, char *buf, size_t cap)
         j_key(&b, "retrains");
         if (c->neg.valid) sb_u64(&b, c->neg.retrains); else sb_puts(&b, "null");
         if (c->ml_line) { sb_puts(&b, ",\"multilink_line\":"); sb_u64(&b, (unsigned)c->ml_line); }
+        /* a call the box placed, and the caller's number it sent */
+        if (c->outgoing) { sb_puts(&b, ",\"outgoing\":true,\"from\":"); json_text(&b, c->from, sizeof c->from); }
+        if (c->source > 0 && c->source < ST_SRC_COUNT) {
+            static const char *const src[ST_SRC_COUNT] = { "", "line", "serial", "server" };
+            sb_puts(&b, ",\"source\":\""); sb_puts(&b, src[c->source]);
+            sb_puts(&b, "\",\"source_line\":"); sb_i32(&b, c->source_line);
+        }
         sb_putc(&b, '}');
     }
     sb_puts(&b, "]}\n");
@@ -400,7 +409,8 @@ static void log_link(sbuf_t *b, const st_call_t *c, int port)
 void status_outcome(sbuf_t *b, const st_call_t *c)
 {
     if (!c) sb_puts(b, "&mdash;");
-    else if (c->tel_result != ST_TEL_ANSWERED && !c->outgoing) sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
+    else if (c->end == ST_END_LINE_FAULT && c->tel_result == ST_TEL_ABANDONED) sb_puts(b, end_text(c, 0));
+    else if ((c->tel_result != ST_TEL_ANSWERED && !c->outgoing) || c->tel_result >= ST_TEL_NO_ANSWER) sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
     else if (c->end == ST_END_TRAIN_FAILED) sb_puts(b, "<span class=fail>Negotiation failed</span>");
     else sb_puts(b, end_text(c, 0));
 }
@@ -418,17 +428,53 @@ static void rates_text(sbuf_t *b, const st_call_t *c)
     sb_puts(b, " / "); sb_u64(b, c->up_bps);
 }
 
+/* the mode with the rates below it */
+static void put_mode(sbuf_t *b, const st_call_t *c)
+{
+    sb_puts(b, status_mod_name(c->modulation, c->down_bps));
+    if (c->down_bps || c->up_bps) { sb_puts(b, "<br><small>"); rates_text(b, c); sb_puts(b, "</small>"); }
+}
+
+/* a number or name of at most STATUS_DIALED_MAX + 1 octets */
+static void put_word(sbuf_t *b, const char *z, int html)
+{
+    unsigned i;
+    if (html) { sb_html(b, z, STATUS_DIALED_MAX + 1, 0); return; }
+    for (i = 0; i <= STATUS_DIALED_MAX && z[i]; i++) sb_putc(b, z[i] >= 0x20 && z[i] <= 0x7e ? z[i] : '?');
+}
+
+static const char *const src_text[] = { "", "line ", "serial port, line ", "server" };
+typedef char src_text_whole[COUNT(src_text) == ST_SRC_COUNT ? 1 : -1];
+
+void status_call_words(sbuf_t *b, const char *number, int source, int line, int html)
+{
+    if (number[0]) { put_word(b, number, html); if (source) sb_putc(b, ' '); }
+    if (!source) return;
+    sb_puts(b, "from "); sb_puts(b, name_of(src_text, COUNT(src_text), (long)source));
+    if (source == ST_SRC_LINE || source == ST_SRC_SERIAL) sb_i32(b, line);
+    else if (source == ST_SRC_SERVER && line > 0) { sb_puts(b, ", as line "); sb_i32(b, line); }
+}
+
+void status_call_who(sbuf_t *b, const st_call_t *c, int port, int html)
+{
+    int source = c->source, line = c->source_line;
+    if (!source && port != STATUS_PORT_FXO && !c->outgoing) { source = ST_SRC_LINE; line = port; }
+    if (!source && !c->dialed[0]) sb_putc(b, '-');
+    status_call_words(b, c->dialed, source, line, html);
+    if (html && c->ml_line) { sb_puts(b, "<br><small>Multilink with line "); sb_u64(b, (unsigned)c->ml_line); sb_puts(b, "</small>"); }
+}
+
 static void put_call(sbuf_t *b, const st_call_t *c, int port)
 {
     sb_puts(b, "<tr><td>");
     if (c->start_time) sb_local(b, c->start_time, ' ', 0); else sb_putc(b, '-');
     sb_puts(b, "</td><td>"); put_port(b, port);
-    sb_puts(b, "</td><td title=\"Dialed: ");
-    if (c->dialed[0]) sb_html(b, c->dialed, sizeof c->dialed, 0); else sb_putc(b, '-');
-    sb_puts(b, ", "); sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
+    sb_puts(b, "</td><td>"); status_call_who(b, c, port, 1);
+    sb_puts(b, "</td><td title=\"");
+    if (c->from[0]) { sb_puts(b, "Number sent: "); sb_html(b, c->from, sizeof c->from, 0); sb_puts(b, ", "); }
+    sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
     sb_puts(b, ", "); rates_text(b, c);
-    sb_puts(b, " bit/s\">");
-    sb_puts(b, status_mod_name(c->modulation, c->down_bps));
+    sb_puts(b, " bit/s\">"); put_mode(b, c);
     sb_puts(b, "</td><td>"); length_text(b, c->duration_s);
     sb_puts(b, "</td><td>"); status_outcome(b, c);
     sb_puts(b, "</td><td></td><td>");
@@ -573,7 +619,7 @@ int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, si
                 "<section id=\"calls\"><h2>Call History<small>Newest first</small></h2>\n<div class=x><table class=history>\n"
                 "<tr><th>Start (");
     sb_puts(&b, zone_word());
-    sb_puts(&b, ")</th><th>Line</th><th>Mode</th><th>Length</th><th>Ended</th>"
+    sb_puts(&b, ")</th><th>Line</th><th>Call</th><th>Mode</th><th>Length</th><th>Ended</th>"
                 "<th>Start-up picture</th><th>Details</th></tr>\n");
     /* each port's calls are newest first already: take the newest head
      * (the lower port when two began in the same second) */
@@ -586,7 +632,7 @@ int status_render_calls(const status_t *const ports[STATUS_PORTS], char *buf, si
         put_call(&b, status_call(ports[q], at[q]), q + 1);
         at[q]++;
     }
-    if (rows == 0) sb_puts(&b, "<tr><td colspan=7>none yet</td></tr>\n");
+    if (rows == 0) sb_puts(&b, "<tr><td colspan=8>none yet</td></tr>\n");
     sb_puts(&b, "</table></div></section><div class=bottom>The latest four start-up pictures per port are kept in memory. Select a picture to enlarge it."
                 "<a href=/syslog>System log</a></div>" PAGE_END);
     return sb_end(&b);
@@ -907,11 +953,11 @@ static void call_log_text(sbuf_t *b, const st_call_t *c, int port)
     else { sb_puts(b, "Port "); sb_u64(b, (uint64_t)port); }
     sb_puts(b, ", call "); sb_u64(b, c->number);
     if (c->start_time) { sb_puts(b, ", "); sb_local(b, c->start_time, ' ', 1); }
-    sb_puts(b, "\nDialed: ");
-    if (c->dialed[0]) {             /* digits from outside: printable ASCII only */
-        for (i = 0; i < sizeof c->dialed && c->dialed[i]; i++)
-            sb_putc(b, c->dialed[i] >= 0x20 && c->dialed[i] <= 0x7e ? c->dialed[i] : '?');
-    } else sb_putc(b, '-');
+    sb_puts(b, "\nCall: "); status_call_who(b, c, port, 0);
+    if (c->from[0]) {
+        sb_puts(b, "\nCaller's number sent: ");
+        for (i = 0; i < sizeof c->from && c->from[i]; i++) sb_putc(b, c->from[i] >= 0x20 && c->from[i] <= 0x7e ? c->from[i] : '?');
+    }
     if (c->ml_line) { sb_puts(b, "\nMultilink with line "); sb_u64(b, (unsigned)c->ml_line); }
     sb_puts(b, "\nResult: "); sb_puts(b, name_of(tel_html, COUNT(tel_html), (long)c->tel_result));
     sb_puts(b, "\nEnded: "); sb_puts(b, end_text(c, 0));
@@ -1125,11 +1171,32 @@ static const char *service_name(const status_t *s)
     return (unsigned)s->service < COUNT(svc) ? svc[s->service] : svc[0];
 }
 
+static const char *const states[] = { "On hook", "Calling", "Training", "Connected", "Hanging up", "Ringing", "Joined to the other line",
+                                     "Dial tone", "Dialling", "Busy tone", "Wrong number", "No number dialled" };
+static const char fault_word[] = "Line fault";
+static int has_fault(const status_t *s) { return s->fault && s->line == ST_LINE_IDLE; }
+
 static void line_state(sbuf_t *b, const status_t *s)
 {
-    static const char *const states[] = { "On hook", "Ringing", "Training", "Connected", "Hanging up" };
-    if (s->line == ST_LINE_IDLE || s->line == ST_LINE_CONNECTED) sb_puts(b, "<i class=led></i>");
-    sb_puts(b, name_of(states, COUNT(states), (long)s->line));
+    const st_dial_t *d = &s->dial;
+    const int calls = d->role == ST_DIAL_CALLS;
+    const st_line_t line = calls ? d->called->line : s->line;
+    if (calls || d->role == ST_DIAL_CALLED) {
+        const int up = line == ST_LINE_CONNECTED || line == ST_LINE_JOINED;
+        if (up) sb_puts(b, "<i class=led></i>");
+        if (!calls && line == ST_LINE_RUNG) {
+            sb_puts(b, "Ringing, call "); status_call_words(b, "", d->source, d->source_line, 1);
+            if (d->from[0]) { sb_puts(b, " ("); put_word(b, d->from, 1); sb_putc(b, ')'); }
+            return;
+        }
+        sb_puts(b, up ? "Connected, " : calls ? "Calling " : name_of(states, COUNT(states), (long)line));
+        if (!up && !calls) sb_puts(b, ", ");
+        status_call_words(b, d->number, d->source, d->source_line, 1);
+        return;
+    }
+    if (has_fault(s)) { sb_puts(b, fault_word); return; }
+    if (line == ST_LINE_IDLE || line == ST_LINE_CONNECTED) sb_puts(b, "<i class=led></i>");
+    sb_puts(b, name_of(states, COUNT(states), (long)line));
 }
 
 /* the part of a line in a connection that has or had both lines */
@@ -1146,17 +1213,24 @@ static void multilink_text(sbuf_t *b, const status_t *s, int second)
     sb_puts(b, s->ml_lines == 3 ? " together</a></small>" : "</a></small>");
 }
 
+void status_line_words(sbuf_t *b, const status_t *s) { line_state(b, s); }
+
 static void line_row(sbuf_t *b, const status_t *s, int second)
 {
+    const status_t *at = s;
+    int port = second + 1;
     sb_puts(b, second ? "<tr><td><a href=/port2#statusDetails>Line 2</a>" : "<tr><td><a href=/#statusDetails>Line 1</a>");
     sb_puts(b, "</td><td>");
-    if (s->can_hang_up) {
+    /* the call that a computer on this line's serial port makes is on the
+     * line it calls, and is ended there */
+    if (!s->can_hang_up && s->dial.role == ST_DIAL_CALLS && s->dial.called->can_hang_up) { at = s->dial.called; port = !second + 1; }
+    if (at->can_hang_up) {
         /* floats right of the state, so it comes first; posts (httpd.c,
          * POST /hangup) once /ui.js has asked, or at once without it; the
          * call's number, so that a later call on the line is not the one ended */
         const char n = second ? '2' : '1';
-        sb_puts(b, "<form class=hup method=post action=/hangup><input type=hidden name=port value="); sb_putc(b, n);
-        sb_puts(b, "><input type=hidden name=call value="); sb_u64(b, (uint64_t)s->calls_total + 1u);
+        sb_puts(b, "<form class=hup method=post action=/hangup><input type=hidden name=port value="); sb_putc(b, (char)('0' + port));
+        sb_puts(b, "><input type=hidden name=call value="); sb_u64(b, (uint64_t)at->calls_total + 1u);
         sb_puts(b, "><input type=submit value=\"Hang up\" title=\"Hang up Line "); sb_putc(b, n);
         sb_puts(b, "\" aria-label=\"Hang up Line "); sb_putc(b, n); sb_puts(b, "\"></form>");
     }
@@ -1179,7 +1253,7 @@ static void recent(sbuf_t *b, const status_t *const *ports, const status_t *s)
     sb_puts(b, "<section><h2>Recent Calls<a href=\"/calls\">Full log</a></h2>\n<div class=x><table class=rates>\n"
                "<tr><th>Time (");
     sb_puts(b, zone_word());
-    sb_puts(b, ")</th><th>Line</th><th>Mode</th><th>Rx / Tx (bit/s)</th><th>Length</th><th>Ended</th></tr>\n");
+    sb_puts(b, ")</th><th>Line</th><th>Call</th><th>Mode, Rx / Tx (bit/s)</th><th>Length</th><th>Ended</th></tr>\n");
     for (rows = 0; rows < RECENT_CALLS && (at[0] < have[0] || at[1] < have[1]); rows++) {
         const st_call_t *c;
         int k, log;
@@ -1197,10 +1271,8 @@ static void recent(sbuf_t *b, const status_t *const *ports, const status_t *s)
         } else sb_putc(b, '-');
         if (log) sb_puts(b, "</a>");
         sb_puts(b, "</td><td>"); sb_u64(b, (uint64_t)(k + 1));
-        sb_puts(b, "</td><td>"); sb_puts(b, status_mod_name(c->modulation, c->down_bps));
-        sb_puts(b, "</td><td>");
-        if (c->down_bps || c->up_bps) rates_text(b, c);
-        else sb_puts(b, "&mdash;");
+        sb_puts(b, "</td><td>"); status_call_who(b, c, k + 1, 1);
+        sb_puts(b, "</td><td>"); put_mode(b, c);
         sb_puts(b, "</td><td>"); length_text(b, c->duration_s);
         sb_puts(b, "</td><td>"); status_outcome(b, c);
         sb_puts(b, "</td></tr>\n");
@@ -1212,31 +1284,76 @@ static void recent(sbuf_t *b, const status_t *const *ports, const status_t *s)
 /* The top of every page's left column (page.h, page_side): the box's lamps
  * and its lines at a glance, from the lines status_side was given. */
 static const status_t *side_p[2];
-static void lamp(sbuf_t *b, const char *cls, const char *name)
+static int has_address;
+/* a lamp of the box: the class of its dot, its name, and its state in words */
+static void lamp(sbuf_t *b, const char *cls, const char *name, const char *state)
 {
-    sb_puts(b, "<span><i"); if (cls) { sb_puts(b, " class=\""); sb_puts(b, cls); sb_putc(b, '"'); }
+    int i;
+    sb_puts(b, "<span role=img");
+    for (i = 0; i < 2; i++) {
+        sb_puts(b, i ? " aria-label=\"" : " title=\"");
+        sb_puts(b, name); sb_puts(b, ": "); sb_puts(b, state); sb_putc(b, '"');
+    }
+    sb_puts(b, "><i"); if (cls) { sb_puts(b, " class="); sb_puts(b, cls); }
     sb_puts(b, "></i>"); sb_puts(b, name); sb_puts(b, "</span>");
+}
+static void (*jacks_read)(st_jack_t j[2]);
+/* a network jack's lamp, lit with a link; after the link in words comes `more` */
+static void jack_lamp(sbuf_t *b, const st_jack_t *j, const char *name, const char *more)
+{
+    char state[72];
+    sbuf_t t;
+    sb_init(&t, state, sizeof state);
+    if (j->link <= 0) sb_puts(&t, j->link ? "link not known" : "no cable");
+    else if (!j->mbps) sb_puts(&t, "connected");
+    else {
+        sb_u64(&t, (uint64_t)j->mbps); sb_puts(&t, " Mbit/s ");
+        sb_puts(&t, j->full ? "full duplex" : "half duplex");
+    }
+    sb_puts(&t, more);
+    (void)sb_end(&t);
+    lamp(b, j->link > 0 ? "on" : NULL, name, state);
+}
+/* A port's lamp is lit as the box's own. The box's stays dark while the port
+ * rings, hears a busy tone or has a fault: then the dot is marked, not lit. */
+static void port_lamp(sbuf_t *b, const status_t *s, const char *name)
+{
+    const int bad = has_fault(s);
+    lamp(b, bad ? "bad" : s->lamp == ST_LAMP_ON ? "on" : s->lamp == ST_LAMP_BLINK ? "\"on blink\""
+            : s->line != ST_LINE_IDLE ? "use" : NULL,
+         name, bad ? fault_word : name_of(states, COUNT(states), (long)s->line));
 }
 static void glance(sbuf_t *b, const status_t *s, const char *name)
 {
-    static const char *const state[] = { "On hook", "Ringing", "Training", "Connected", "Hanging up" };
+    static const char *const state[] = { "On hook", "Calling", "Training", "Connected", "Hanging up", "Ringing", "Joined",
+                                        "Dial tone", "Dialling", "Busy tone", "Wrong number", "No number" };
+    st_line_t line = s->line;
+    if (s->dial.role == ST_DIAL_CALLS) {
+        const st_line_t far = s->dial.called->line;
+        line = far == ST_LINE_CONNECTED || far == ST_LINE_JOINED ? far : ST_LINE_RINGING;
+    }
     sb_puts(b, "<div class=\"sl\"><span>"); sb_puts(b, name); sb_puts(b, "</span><span>");
     if (s->modulation && s->line == ST_LINE_CONNECTED) {
         sb_puts(b, "<strong>"); sb_fix1(b, (int32_t)((s->modulation == ST_MOD_FAX ? s->up_bps : s->down_bps) / 100u)); sb_puts(b, "k</strong> ");
         sb_puts(b, name_of(mod_html, COUNT(mod_html), (long)s->modulation));
-    } else sb_puts(b, state[(unsigned)s->line < COUNT(state) ? (unsigned)s->line : 0u]);
+    } else if (line == ST_LINE_IDLE && has_fault(s)) sb_puts(b, fault_word);
+    else sb_puts(b, state[(unsigned)line < COUNT(state) ? (unsigned)line : 0u]);
     sb_puts(b, "</span></div>");
 }
 static void side(sbuf_t *b)
 {
     const status_t *s = side_p[0];
+    st_jack_t jack[2] = { { -1, 0, 0 }, { -1, 0, 0 } };
     int i, n = side_p[1] ? 2 : 1;
-    sb_puts(b, "<div class=lampbox role=\"img\" aria-label=\"The box's lamps\"><div class=label>");
+    if (jacks_read) jacks_read(jack);
+    sb_puts(b, "<div class=lampbox role=\"group\" aria-label=\"The box's lamps\"><div class=label>");
     sb_puts(b, page_model ? page_model : "v90d");
     sb_puts(b, " FRONT PANEL</div><div class=lights>");
-    lamp(b, "on", "PWR"); lamp(b, "on", "LAN");
-    for (i = 0; i < n; i++)
-        lamp(b, side_p[i]->line == ST_LINE_IDLE ? NULL : "on", i ? "PH 2" : n == 2 ? "PH 1" : "PHONE");
+    lamp(b, "on", "PWR", "On"); jack_lamp(b, &jack[0], "LAN", "");
+    /* these two have a LAN and a WAN port */
+    if (page_model && (strstr(page_model, "HT812") || strstr(page_model, "HT813")))
+        jack_lamp(b, &jack[1], "WAN", !jack[1].link ? "" : has_address ? ", has an IP address" : ", no IP address");
+    for (i = 0; i < n; i++) port_lamp(b, side_p[i], i ? "PH 2" : n == 2 ? "PH 1" : "PHONE");
     sb_puts(b, "</div></div><div class=label>At a glance</div><div class=meter>");
     for (i = 0; i < n; i++) glance(b, side_p[i], n == 1 ? "Line" : i ? "Line 2" : "Line 1");
     sb_puts(b, "<div class=\"sl\"><span>Calls</span><span>");
@@ -1253,6 +1370,8 @@ void status_side(const status_t *port1, const status_t *port2)
     page_side = port1 ? side : NULL;
 }
 void status_model(const char *model) { page_model = model; }
+void status_network(int address) { has_address = address; }
+void status_jacks(void (*read)(st_jack_t j[2])) { jacks_read = read; }
 int page_auto_reports, page_full_recording;
 static const char *diag_ports, *diag_upload;
 void status_diag(const char *ports, const char *upload) { diag_ports = ports; diag_upload = upload; }
@@ -1431,7 +1550,7 @@ static int render(const status_t *s, const status_t *const *ports, int sel, char
     sb_puts(&b, "<p><b>Rx / Tx rate</b><br>Speed toward the caller and from the caller in bits per second.</p>"
                 "<p><b>Negotiation failed</b><br>The call ended before data mode. Select a call time for its log and start-up picture.</p>"
                 "<p><b>Recording</b><br>Automatic reporting is optional. <a href=/diagnostics>Manage diagnostics</a></p>" PAGE_HELP_END
-                "<section><h2>Telephone Lines</h2><div class=x><table class=list><tr><th>Line</th><th>State</th><th>Service</th><th>Calls</th><th>Last result</th></tr>");
+                "<section><h2>Telephone Lines</h2><div class=x><table class=\"list tl\"><tr><th>Line</th><th>State</th><th>Service</th><th>Calls</th><th>Last result</th></tr>");
     line_row(&b, ports ? ports[0] : s, 0);
     if (ports) line_row(&b, ports[1], 1);
     sb_puts(&b, "</table></div></section>");

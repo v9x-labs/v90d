@@ -27,7 +27,7 @@ edit() {
 done
 
 # the line driver's portable part lives in fw/drv, where its tests are
-for f in pump proslic slic daa; do
+for f in pump proslic slic slicring daa; do
     put "$here/../drv/$f.c" "$tree/drivers/misc/v90line/$f.c"
     put "$here/../drv/$f.h" "$tree/drivers/misc/v90line/$f.h"
 done
@@ -99,6 +99,11 @@ add "$tree/drivers/gpio/Kconfig" 'config GPIO_DVF99
 add "$tree/drivers/gpio/Makefile" 'obj-$(CONFIG_GPIO_DVF99)		+= gpio-dvf99.o'
 add "$tree/drivers/misc/Kconfig" 'source "drivers/misc/v90line/Kconfig"' '^endmenu'
 add "$tree/drivers/misc/Makefile" 'obj-$(CONFIG_V90LINE)		+= v90line/'
+add "$tree/drivers/misc/Kconfig" 'config V90JACKS
+	bool "State of the two network jacks of the Grandstream HT812"
+	depends on ARCH_DVF99
+' '^endmenu'
+add "$tree/drivers/misc/Makefile" 'obj-$(CONFIG_V90JACKS)		+= v90jacks.o'
 add "$tree/drivers/watchdog/Kconfig" 'config DVF99_WATCHDOG
 	bool "DSPG DVF99 watchdog"
 	depends on ARCH_DVF99

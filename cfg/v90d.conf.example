@@ -83,8 +83,19 @@ law = ulaw
 # the number callers must dial: 1 to 20 characters out of 0-9 * #, or `any`
 # (default): every number connects.
 number = 6387825442
-# us (default) or eu: dial tone, ringback and busy cadences
+# the region: us (default, North America) or eu (Europe): dial tone, ringback
+# and busy tone, and what `region` stands for below
 tones = us
+# the voltage while on hook, 30 to 48 V
+standby_voltage = 48
+# region (default); us: 2 s of ringing every 6 s; eu: 1 s every 5 s
+cadence = region
+# what the telephone or modem on the line understands, sent after the first
+# ring: region (default: mdmf or etsi); off; North America, Bell 202: sdmf
+# (the number alone), mdmf; Europe, V.23: etsi
+caller_id = region
+# on (default) or off: the date and time go with the number
+send_date = on
 # percent of calls that get a busy signal instead of an answer
 busy_chance = 0
 # mean minutes of connect time before the line drops at random, 0 = never
@@ -240,3 +251,20 @@ post_url = ""
 # the login; http and https without a user: post_secret is a bearer token
 post_user = ""
 post_secret = ""
+
+[calling]
+# on: the box can ring its own ports, from Phone Lines > Calling or when one
+# port dials the other. Only where the line driver can ring. Default: off
+enabled = off
+# what the other port dials to reach this one: 2 to 15 digits; empty
+# (default): it cannot be dialled. Also the caller ID number of its calls
+port1_number = ""
+port2_number = ""
+# rings before the call counts as not answered (1..10)
+rings = 6
+# shown (default), private or unavailable
+identity = shown
+# the number (up to 20 digits) and name (up to 50 characters) sent when the
+# box itself calls
+number = ""
+name = ""

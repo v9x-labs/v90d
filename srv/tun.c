@@ -371,3 +371,40 @@ int if_mac(const char *ifname, uint8_t mac[6])
     close(s);
     return r;
 }
+
+/* the text of the file sys/dir/name/file, "" when it cannot be read; 0 or -1 */
+static int sys_text(const char *sys, const char *dir, const char *name, const char *file, char *b, size_t cap)
+{
+    char path[128];
+    ssize_t n = -1;
+    int fd;
+    b[0] = 0;
+    if ((size_t)snprintf(path, sizeof path, "%s/%s/%s%s", sys, dir, name, file) >= sizeof path) return -1;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    n = read(fd, b, cap - 1);
+    close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return n > 0 ? 0 : -1;
+}
+
+int if_jack(const char *sys, const char *ifname, const char *jack, int *mbps, int *full)
+{
+    char b[24], phy[128];
+    *mbps = *full = 0;
+    if (sys_text(sys, "devices/platform/jacks", jack, "", b, sizeof b) == 0) {
+        if (strncmp(b, "down", 4) == 0) return 0;
+        if (b[0] < '0' || b[0] > '9') return -1;
+        *mbps = atoi(b);
+        *full = strstr(b, "full") != NULL;
+        return 1;
+    }
+    if ((size_t)snprintf(phy, sizeof phy, "%s/class/net/%s/phydev", sys, ifname) >= sizeof phy ||
+        strcmp(jack, "lan") != 0 || access(phy, F_OK) != 0) return -1;
+    if (sys_text(sys, "class/net", ifname, "/carrier", b, sizeof b) != 0) return -1;
+    if (b[0] != '1') return 0;
+    /* the kernel says -1 for a speed it does not know */
+    if (sys_text(sys, "class/net", ifname, "/speed", b, sizeof b) == 0 && atoi(b) > 0) *mbps = atoi(b);
+    *full = sys_text(sys, "class/net", ifname, "/duplex", b, sizeof b) == 0 && strncmp(b, "full", 4) == 0;
+    return 1;
+}

@@ -50,6 +50,7 @@
 #include "page.h"
 
 int page_fxo_tab;
+int page_calling_tab;
 void (*page_side)(sbuf_t *b);
 const char *page_model;
 int page_theme;

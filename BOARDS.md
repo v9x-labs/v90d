@@ -125,6 +125,14 @@ How it is built:
   jacks apart from each other: either jack reaches v90d, and the box does not
   pass traffic from one jack to the other. This is read from the boot loader's
   code.
+- Each jack has a PHY in the switch, on the MAC's MDIO bus: LAN at address 1,
+  WAN at 2 on a QCA8334 and at 3 on an RTL8363NB. This is read from the stock
+  kernel's code. The driver `v90jacks` reads link and speed there for the
+  lamps on the pages (`/sys/devices/platform/jacks/lan` and `wan`). It writes
+  nothing to the switch. It needs nothing in the device tree: the tree comes
+  from the loader, which an upgrade from v90d's own Firmware page leaves as
+  it is. Seen on the unit: PHY ID 004dd036 (QCA8334), LAN at 1000 Mbit/s full
+  duplex, WAN without a cable. The RTL8363NB is untried.
 - Flash chips: those of the HT80x and the Macronix MX25L12833F
   (refs/qspi-chips.md). The stock boot loader also knows the EN25QH128A
   (id 1c 70 18), which v90d does not carry: on a unit with it the loader goes

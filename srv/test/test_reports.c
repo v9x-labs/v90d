@@ -85,25 +85,26 @@ static void test_phone_light(void)
         if (i == 80) { port.tel.state = TEL_ANSWERED; port.in_call = 1; }
         if (i == 120) port.dce.line.now.state = DCE_NEGOTIATING;
         assert(phone_light(&port, 1, &phase) == (i % 50 < 25));
+        assert(port.status.lamp == ST_LAMP_BLINK);
     }
     port.dce.line.now.state = DCE_ONLINE;
-    for (int i = 0; i < 100; i++) assert(phone_light(&port, 1, &phase));
+    for (int i = 0; i < 100; i++) assert(phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_ON);
     port.dce.line.now.retraining = 1;
-    for (int i = 0; i < 40; i++) assert(phone_light(&port, 1, &phase) == (i < 25));
+    for (int i = 0; i < 40; i++) assert(phone_light(&port, 1, &phase) == (i < 25) && port.status.lamp == ST_LAMP_BLINK);
     port.dce.line.now.retraining = 0;
-    assert(phone_light(&port, 1, &phase));
+    assert(phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_ON);
     port.dce.line.now.state = DCE_CLOSING;
-    assert(!phone_light(&port, 1, &phase));
+    assert(!phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_OFF);
     port.tel.state = TEL_BUSY;
-    assert(!phone_light(&port, 1, &phase));
+    assert(!phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_OFF);
     port.tel.state = TEL_DIALING;
-    assert(phone_light(&port, 1, &phase));
-    assert(!phone_light(&port, 0, &phase) && !phase);
+    assert(phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_BLINK);
+    assert(!phone_light(&port, 0, &phase) && !phase && port.status.lamp == ST_LAMP_OFF);
     /* a fax call: blinking until the modems agree on a rate, then steady */
     port.tel.state = TEL_ANSWERED; port.in_call = 0; port.fax_call = 1; port.fax = &fax;
-    for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase) == (i < 25));
+    for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase) == (i < 25) && port.status.lamp == ST_LAMP_BLINK);
     fax.st.bitrate = 9600;
-    for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase));
+    for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase) && port.status.lamp == ST_LAMP_ON);
     puts("phone light: dialing, training, fax, error control, data, retrain and hangup passed");
 }
 

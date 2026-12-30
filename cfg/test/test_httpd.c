@@ -1975,6 +1975,32 @@ static void test_fuzz(void)
  * arrives, the answer is one well-formed response or none, the slot comes
  * back, and the config the server holds is valid and only ever changed
  * through the callback. */
+/* the box's lamps on the pages as they are served: the state of each port,
+ * on a Status page and on a settings page, for one and for two ports */
+static void test_panel(void)
+{
+    static const char *const words[] = { "On hook", "Calling", "Training", "Connected", "Hanging up", "Ringing", "Joined to the other line",
+                                         "Dial tone", "Dialling", "Busy tone", "Wrong number", "No number dialled" };
+    static const char *const uri[] = { "/", "/line" };
+    static status_t S2;
+    char want[80];
+    unsigned i, k;
+    fixture(); status_init(&S2);
+    for (i = 0; i < 2 * (sizeof words / sizeof words[0]); i++) {
+        const unsigned state = i / 2;
+        if (i & 1) httpd_status2(&H, &S2); else httpd_status2(&H, NULL);
+        S.line = (st_line_t)state; S2.line = (st_line_t)(ST_LINE_NO_NUMBER - state);
+        for (k = 0; k < 2; k++) {
+            const char *b = got(uri[k]);
+            snprintf(want, sizeof want, "aria-label=\"%s: %s\"", i & 1 ? "PH 1" : "PHONE", words[state]);
+            CHECK(strstr(b, want) != NULL);
+            snprintf(want, sizeof want, "aria-label=\"PH 2: %s\"", words[ST_LINE_NO_NUMBER - state]);
+            CHECK((strstr(b, want) != NULL) == (i & 1));
+        }
+    }
+    httpd_status2(&H, NULL);
+}
+
 /* the settings pages: each its own path, form and way back */
 /* two ports: a second dashboard and a second JSON view */
 static void test_two_ports(void)
@@ -2095,7 +2121,7 @@ static void test_two_ports(void)
         CHECK(strstr(resp, "<td>FXO</td>") != NULL && strstr(resp, "/calls/log?port=3&amp;call=1\"") != NULL);
         len = exchange("GET /calls/log?port=3&call=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
         CHECK(parse_resp(resp, len, &r) && r.code == 200);
-        CHECK(strstr(resp, "Dial-out modem (FXO), call 1, ") != NULL && strstr(resp, " UTC\nDialed: 5000\nResult: dialed\n") != NULL);
+        CHECK(strstr(resp, "Dial-out modem (FXO), call 1, ") != NULL && strstr(resp, " UTC\nCall: 5000\nResult: dialed\n") != NULL);
         CHECK_EQ_I(code_of("GET /calls/log?port=4&call=1 HTTP/1.0\r\n\r\n"), 404);
         httpd_status_fxo(&H, NULL);
     }
@@ -2844,6 +2870,45 @@ static void test_in_call(void)
     now = was;
     fixture();
     httpd_on_save(&H, on_save, &sv);
+}
+
+/* the Calling page's Dial form: the checks of /hangup, then the owner */
+static int rung;
+static const char *dial_it(void *ctx, const char *number, int from)
+{
+    CHECK(ctx == &rung);
+    if (from == 2) { CHECK(!strcmp(number, "*202#")); return "The line is in use."; }
+    CHECK(!strcmp(number, "201")); rung++;
+    return NULL;
+}
+static void test_ring(void)
+{
+    cfg_t before = C; static status_t two; char hdr[400];
+    const char *here = "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n";
+    fixture();
+    CHECK_EQ_I(code_of("GET /calling/dial HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 405);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=0"), 409);       /* nobody rings */
+    httpd_on_dial(&H, dial_it, &rung);
+    CHECK_EQ_I(post_to("/calling/dial", "Origin: http://evil.example\r\nHost: 192.168.1.2\r\n", "number=201&from=0"), 403);
+    strcpy(C.admin_password, "pw");
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=0"), 401);
+    CHECK_EQ_I(rung, 0);
+    snprintf(hdr, sizeof hdr, "%s%s", here, basic("admin", "pw"));
+    CHECK_EQ_I(post_to("/calling/dial", hdr, "number=201&from=0"), 303);
+    CHECK(strstr(resp, "\r\nLocation: /calling\r\n") != NULL); CHECK_EQ_I(rung, 1);
+    C = before; fixture(); httpd_on_dial(&H, dial_it, &rung);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=2"), 400);       /* one port */
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, ""), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=2a1&from=0"), 400); CHECK(strstr(resp, "up to 15 digits") != NULL);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=1234567890123456&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201%2&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "from=0&number=201"), 400);
+    status_init(&two); httpd_status2(&H, &two);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=*20+2%23&from=2"), 409); CHECK(strstr(resp, "The line is in use.") != NULL);
+    CHECK_EQ_I(rung, 1);
+    fixture(); httpd_on_save(&H, on_save, &sv);
 }
 
 /* ---- the Firmware page: shown here, its two posts handed on ---------------- */
@@ -3973,12 +4038,14 @@ int main(void)
     test_logout_guard();
     test_restart();
     test_hangup();
+    test_ring();
     test_in_call();
     test_firmware();
     test_pages();
     test_recording();
     test_call_spec();
     test_fax();
+    test_panel();
     test_two_ports();
     test_bbs_page();
     test_vpn_profile();

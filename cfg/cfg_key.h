@@ -28,7 +28,8 @@ enum {
     K_OPT, K_OPT_LAST = K_OPT + CFG_OPT_COUNT - 1,     /* the further switches, CFG_OPT_* */
     K_RINGS, K_LAW,
     K_NUMBER, K_TONES, K_BUSY, K_DROP, K_SESSION, K_IDLE, K_SERVICE, K_DCSERVER, K_DCPORT, K_DCPREFIX, K_DCHOST,
-    K_DCNOW, K_DCLAN, K_DCUPNP, K_DCIWANGO, K_SATMATCH, K_SERIAL, K_SERALLOW, K_SERNUMS,
+    K_DCNOW, K_DCLAN, K_DCUPNP, K_DCIWANGO, K_SATMATCH,
+    K_STANDBYV, K_CADENCE, K_CID, K_CIDDATE, K_SERIAL, K_SERALLOW, K_SERNUMS,
     K_LISTEN, K_PORT, K_ADMINPW,                                /* [status] */
     K_LEVEL,                                                    /* [log] */
     K_USER,                                                     /* [ppp] */
@@ -39,6 +40,7 @@ enum {
     K_DIAG_FULL, K_DIAG_AUTO, K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN,     /* [diag] */
     K_FAX_NUMBER, K_FAX_ID, K_FAX_MAX, K_FAX_URL, K_FAX_USER, K_FAX_SECRET,
     K_FAX_DELETE, K_FAX_KEEP, K_FAX_PAGES,                      /* [fax] */
+    K_CALL_ON, K_CALL_NUM1, K_CALL_NUM2, K_CALL_RINGS, K_CALL_IDENT, K_CALL_FROM, K_CALL_NAME,      /* [calling] */
     K_TIME_ZONE, K_NTP, K_NTP_SERVER1, K_NTP_SERVER2, K_NTP_SERVE,      /* [system] */
     /* never checked */
     K_UPDATE_CHECK, K_ARCHIVE, K_ENCRYPTION, K_ENCRYPTION2, K_COMPRESSION,

@@ -168,8 +168,53 @@ void tel_call_ended(tel_t *t)
     go(t, TEL_ENDED);
 }
 
+/* on hook: settings that waited are in force from here */
+static void rest(tel_t *t)
+{
+    t->hook = 0; t->hook_n = 0; t->pulses = 0;
+    t->want_hangup = 0; t->far = TEL_FAR_NONE;
+    go(t, TEL_ONHOOK);
+    if (t->have_next) {
+        uint32_t seed = t->rng;
+        t->cfg = t->next; t->cfg.number[TEL_NUMBER_MAX] = 0;
+        t->rng = seed; t->have_next = 0;
+    }
+}
+
+static void new_call(tel_t *t)
+{
+    t->ndialed = 0; t->dialed[0] = 0; t->overflow = 0; t->match = 0;
+    t->pulses = 0; t->since_make = 0; t->idle = 0;
+    t->end = TEL_END_NONE; t->want_hangup = 0; t->far = TEL_FAR_NONE;
+    t->answered_this = t->was_busy = t->was_wrong = t->rung_this = 0;
+}
+
+static void answered(tel_t *t)
+{
+    t->answered++; t->answered_this = 1;
+    t->call_s = t->idle_s = 0; t->sec = 0;
+    t->until_s = t->idle_max_s = 0;
+    go(t, TEL_ANSWERED);
+}
+
+int tel_ring(tel_t *t, const ringout_cfg *cfg)
+{
+    if (t->state != TEL_ONHOOK || t->hook_n) return 0;
+    t->calls++;
+    new_call(t);
+    t->rung_this = 1;
+    ringout_start(&t->ringout, cfg);
+    go(t, TEL_RINGOUT);
+    return 1;
+}
+
 int tel_end_unanswered(tel_t *t)
 {
+    if (t->state == TEL_RINGOUT) {
+        t->end = TEL_END_FAR; t->ringout.state = RINGOUT_OFF; t->ringout.line = 0;
+        rest(t);
+        return 1;
+    }
     if (t->state != TEL_DIALTONE && t->state != TEL_DIALING && t->state != TEL_CONNECTING) return 0;
     if (t->end == TEL_END_NONE) t->end = TEL_END_FAR;
     t->hold_answer = 0;
@@ -245,10 +290,7 @@ static void hook_logic(tel_t *t, int raw)
         if (t->hook_n >= MS(OFFHOOK_MS)) {
             t->hook = 1; t->hook_n = 0;
             t->calls++;
-            t->ndialed = 0; t->dialed[0] = 0; t->overflow = 0; t->match = 0;
-            t->pulses = 0; t->since_make = 0; t->idle = 0;
-            t->end = TEL_END_NONE; t->want_hangup = 0;
-            t->answered_this = t->was_busy = t->was_wrong = 0;
+            new_call(t);
             tel_dtmf_init(&t->dtmf);
             go(t, TEL_DIALTONE);
         }
@@ -257,15 +299,8 @@ static void hook_logic(tel_t *t, int raw)
     if (!raw) {
         t->since_make = 0;
         if (++t->hook_n >= MS(HANGUP_MS)) {
-            t->hook = 0; t->hook_n = 0; t->pulses = 0;
             if (t->end == TEL_END_NONE) t->end = TEL_END_CALLER;
-            t->want_hangup = 0;
-            go(t, TEL_ONHOOK);
-            if (t->have_next) {
-                uint32_t seed = t->rng;
-                t->cfg = t->next; t->cfg.number[TEL_NUMBER_MAX] = 0;
-                t->rng = seed; t->have_next = 0;
-            }
+            rest(t);
         }
         return;
     }
@@ -319,6 +354,12 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
     int16_t out = 0;
     int32_t at;
 
+    if (t->state == TEL_RINGOUT) {
+        out = ringout_tick(&t->ringout, offhook);
+        if (t->ringout.state == RINGOUT_ANSWERED) { t->hook = 1; t->hook_n = 0; answered(t); }
+        else if (t->ringout.state == RINGOUT_NO_ANSWER) { t->end = TEL_END_NO_ANSWER; rest(t); }
+        return out;
+    }
     hook_logic(t, offhook);
     if (t->state == TEL_ONHOOK) return 0;
 
@@ -332,12 +373,7 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
     case TEL_DIALTONE:
         if (t->cfg.originate) {
             /* the box calls the modem that has just gone off hook */
-            if (at >= MS(TEL_ORIG_MS)) {
-                t->answered++; t->answered_this = 1;
-                t->call_s = t->idle_s = 0; t->sec = 0;
-                t->until_s = t->idle_max_s = 0;
-                go(t, TEL_ANSWERED);
-            }
+            if (at >= MS(TEL_ORIG_MS)) answered(t);
             break;
         }
         out = cadence(t, &tn[T_DIAL], at);
@@ -356,6 +392,13 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
     case TEL_CONNECTING: {
         const tone_t *r = &tn[T_RING];
         int32_t ring_at = at - t->delay;
+        if (t->far) {
+            if (t->far == TEL_FAR_RINGING) out = cadence(t, r, at);
+            else if (t->far == TEL_FAR_ANSWERED) answered(t);
+            else if (t->far == TEL_FAR_BUSY) { t->was_busy = 1; go(t, TEL_BUSY); }
+            else go(t, TEL_TIMEOUT);
+            break;
+        }
         if (t->hold_answer) {
             if (at < MS(55000)) { t->delay++; break; }
             t->hold_answer = 0; t->will_busy = 1;
@@ -364,10 +407,7 @@ int16_t tel_tick(tel_t *t, int offhook, int16_t rx)
         if (t->will_busy) { t->was_busy = 1; go(t, TEL_BUSY); break; }
         if (t->hand ? t->hand == TEL_HAND_ANSWER : t->cfg.rings <= 0 ||
             ring_at >= (int32_t)t->cfg.rings * MS(r->on_ms + r->off_ms) - MS(r->off_ms)) {
-            t->answered++; t->answered_this = 1;
-            t->call_s = t->idle_s = 0; t->sec = 0;
-            t->until_s = t->idle_max_s = 0;
-            go(t, TEL_ANSWERED);
+            answered(t);
             break;
         }
         out = cadence(t, r, ring_at);
