@@ -7,11 +7,19 @@ CC      ?= cc
 CFLAGS  ?= -std=c99 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L
 LDLIBS  ?= -lm
 BUILD   := build
+ifeq ($(HT8XXV2),1)
+BUILD   := build/ht8xxv2
+include ../fw/ht8xxv2/sdk.mk
+endif
 ARM_CC  ?= $(wildcard $(CURDIR)/../toolchain/*/bin/arm-linux-gcc)
 QEMU    ?= qemu-arm-static
 
 # -D options in CFLAGS (the bench experiments of live/*.sh) reach the modem too
 LIBV90M_DEFS ?= $(filter-out -D_POSIX_C_SOURCE%,$(filter -D%,$(CFLAGS)))
+ifeq ($(HT8XXV2),1)
+LIBV90M_ARM_CC ?= $(ARM_CC)
+LIBV90M_OUT ?= $(HT_ROOT)/build/ht8xxv2/libv90modem$(if $(LIBV90M_TAG),-$(LIBV90M_TAG))
+endif
 include ../libv90m.mk
 
 # the daemon sees the library's public header only; the tests see its internals
@@ -160,7 +168,7 @@ $(BUILD)/v90d-nstest: $(DAEMON_SRC) $(HDRS) test/bbskeys_test.h ../fw/VERSION $(
 # carry one section per function), for room in the HT802's base partition.
 $(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) $(CAPUP_DEPS) $(MB_ARM)/.built $(PAGE_GZ)
 	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(if $(HT8XXV2),-DV90D_HT8XXV2) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(if $(filter 1,$(HT8XXV2)),-DV90D_HT8XXV2) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
 	$(dir $(ARM_CC))arm-linux-strip $@
 # the daemon for the Obihai OBi200 (fw/obi): the same, with the shims for its
 # Linux 2.6.30 (fw/obi/compat26.c)
@@ -496,7 +504,7 @@ clean:
 .PHONY: check-diag-token
 $(BUILD)/diagtoken.h: check-diag-token mkdiagtoken.py
 	@mkdir -p $(BUILD)
-	@python3 mkdiagtoken.py
+	@python3 mkdiagtoken.py "$@"
 $(BUILD)/v90d $(BUILD)/v90d-arm $(BUILD)/v90d-obi $(BUILD)/v90d-nstest: $(BUILD)/diagtoken.h
 
 L2TP_TEST := test/test_l2tp.c ../ppp/ppp_hdlc.c ../ppp/ppp_md5.c ../cfg/wake.c

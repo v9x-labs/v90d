@@ -2,6 +2,7 @@ build/
 build-asan/
 __pycache__/
 /toolchain
+/toolchain-ht8xxv2/
 /libv90modem/
 /tinyalsa/
 /peers/

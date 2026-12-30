@@ -1,18 +1,31 @@
-# HT8xxV2 line adapter
+# HT8xxV2 userspace build
 
-From the repository root, with the ARM hard-float cross compiler installed:
+For the RK3308 stock system running 32-bit ARM Linux (`uname -m` reports
+`armv7l`), run these commands from the repository root:
 
 ```sh
-sh fw/setup-tinyalsa.sh
-make -C fw/ht8xxv2
+sh fw/setup.sh --ht8xxv2
+make -C fw HT8XXV2=1 -j"$(nproc)" parts
+sh fw/ht8xxv2/mktar.sh
 ```
 
-The script verifies the archive in `fw/dl/` and unpacks TinyALSA under
-`tinyalsa/` at the repository root. Rerunning it preserves the compiled library. To fetch it during
-full setup, use `HT8XXV2=1 sh fw/setup.sh`. Other boards skip this download.
+The first command installs Bootlin's ARMv7 EABI hard-float uClibc SDK under
+`toolchain-ht8xxv2/` and prepares libv90modem, mbed TLS and TinyALSA.
+`HT8XXV2=1 sh fw/setup.sh` selects the same setup. It skips the legacy
+kernel, BusyBox and VPN build. Plain `sh fw/setup.sh` still prepares the
+ARMv5 SDK in `toolchain/` and the original firmware build.
 
-To use your own clean checkout, run
-`make -C fw/ht8xxv2 TINYALSA_SRC=/absolute/path/to/tinyalsa`.
-Without a pinned tree the build still looks for a sibling checkout next to
-v90d. Use a separate source tree per architecture because TinyALSA builds
-its objects in place.
+The package is `fw/ht8xxv2/build/v90d-ht8xxv2.tar.gz`. The binaries can
+also be built separately:
+
+```sh
+make -C srv HT8XXV2=1 v90d-arm       # srv/build/ht8xxv2/v90d-arm
+make -C arch HT8XXV2=1 v90arch-arm  # arch/build/ht8xxv2/v90arch-arm
+make -C fw/ht8xxv2                  # fw/ht8xxv2/build/ht8xxv2line
+```
+
+The modem library and mbed TLS also have separate build directories for
+this target. To fetch just TinyALSA, run `sh fw/setup-tinyalsa.sh`.
+Use `TINYALSA_SRC=/absolute/path/to/tinyalsa` for a local checkout.
+TinyALSA builds its objects in place, so avoid simultaneous builds of
+the same checkout for different architectures.

@@ -7,3 +7,4 @@ telnetd -l /bin/sh -p 2223 60 -f /dev/null
 iptables -I INPUT 1 -p tcp --dport 2223 -j ACCEPT
 v90d_log "Telnet started at port 2223..."
 
+/data/userdata.sh&

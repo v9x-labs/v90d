@@ -175,9 +175,39 @@ static int make_listener(line_port *p)
     return fd;
 }
 
+/* Bound each batch so incoming commands cannot starve the audio clock.
+ * Return 1 if the law changed and an unsent old-law block must be discarded. */
+static int read_replies(line_port *p, int cl)
+{
+    uint8_t msg[1 + 2 * BLOCK];
+    int reset = 0;
+    for (unsigned i = 0; i < 16; i++) {
+        ssize_t n = recv(cl, msg, sizeof msg, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        pthread_mutex_lock(&p->lock);
+        if (n == 1) {
+            if (msg[0] == 'u' || msg[0] == 'a') {
+                reset = 1;
+                p->law = msg[0] == 'a';
+                pump_start(&p->pump, idle(p->law), LATENCY);
+            }
+            /* l/c, w/n and LED 0/1: receive format, filter and light.
+             * The stock driver owns the filter and LED; G.711 receive
+             * is retained until this board's linear gain is calibrated. */
+        } else if (n == BLOCK) {
+            if (pump_write(&p->pump, msg) < 0) p->stale++;
+        }
+        pthread_mutex_unlock(&p->lock);
+    }
+    return reset;
+}
+
 static void serve(line_port *p, int cl)
 {
-    uint8_t out[PUMP_READ_LINEAR], msg[1 + 2 * BLOCK];
+    uint8_t out[PUMP_READ_LINEAR];
+    unsigned pending = 0;
     int16_t samples[BLOCK];
     int hook = hook_read(p);
     pthread_mutex_lock(&p->lock);
@@ -186,7 +216,13 @@ static void serve(line_port *p, int cl)
     pthread_mutex_unlock(&p->lock);
 
     while (running) {
-        struct pollfd pf[2] = { { cl, POLLIN, 0 }, { p->notify[0], POLLIN, 0 } };
+        /* Never block in send: the daemon may itself be waiting to write
+         * a reply. Keep one complete packet until the socket is writable.
+         * The pump holds subsequent samples while that packet is pending. */
+        struct pollfd pf[2] = {
+            { cl, POLLIN | (pending ? POLLOUT : 0), 0 },
+            { pending ? -1 : p->notify[0], POLLIN, 0 }
+        };
         int r = poll(pf, 2, 1000);
         if (r < 0) { if (errno == EINTR) continue; break; }
         if (pf[1].revents & POLLIN) {
@@ -195,25 +231,21 @@ static void serve(line_port *p, int cl)
         }
         if (pf[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
         if (pf[0].revents & POLLIN) {
-            ssize_t n = recv(cl, msg, sizeof msg, 0);
-            if (n <= 0) break;
-            pthread_mutex_lock(&p->lock);
-            if (n == 1) {
-                if (msg[0] == 'u' || msg[0] == 'a') {
-                    p->law = msg[0] == 'a';
-                    pump_start(&p->pump, idle(p->law), LATENCY);
-                }
-                /* l/c, w/n and LED 0/1: receive format, filter and light.
-                 * The stock driver owns the filter and LED; G.711 receive
-                 * is retained until this board's linear gain is calibrated. */
-            } else if (n == BLOCK) {
-                if (pump_write(&p->pump, msg) < 0) p->stale++;
-            }
-            pthread_mutex_unlock(&p->lock);
+            int reset = read_replies(p, cl);
+            if (reset < 0) break;
+            if (reset) pending = 0;
         }
-        for (;;) {
+        if (pending && !(pf[0].revents & POLLOUT)) continue;
+        while (running) {
+            if (pending) {
+                ssize_t sent = send(cl, out, pending, MSG_NOSIGNAL | MSG_DONTWAIT);
+                if (sent < 0 && errno == EINTR) continue;
+                if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                if (sent != (ssize_t)pending) return;
+                p->blocks++;
+                pending = 0;
+            }
             int got, changed, h = hook_read(p);
-            unsigned len;
             pthread_mutex_lock(&p->lock);
             changed = h != p->hook;
             if (changed) {
@@ -226,9 +258,7 @@ static void serve(line_port *p, int cl)
                 fprintf(stderr, "ht8xxv2line: PHONE %d %s hook\n",
                         p->number + 1, h ? "off" : "on");
             if (!got) break;
-            len = pump_block_out(h, 0, samples, out);
-            if (send(cl, out, len, MSG_NOSIGNAL) != (ssize_t)len) return;
-            p->blocks++;
+            pending = pump_block_out(h, 0, samples, out);
         }
     }
 }

@@ -14,8 +14,8 @@ put() { # put MODE SOURCE DESTINATION
     cp "$2" "$stage/$3"
     chmod "$1" "$stage/$3"
 }
-put 755 "$top/srv/build/v90d-arm"       data/v90d/sbin/v90d
-put 755 "$top/arch/build/v90arch-arm"   data/v90d/sbin/v90arch
+put 755 "$top/srv/build/ht8xxv2/v90d-arm"       data/v90d/sbin/v90d
+put 755 "$top/arch/build/ht8xxv2/v90arch-arm"   data/v90d/sbin/v90arch
 put 755 "$here/build/ht8xxv2line"       data/v90d/sbin/ht8xxv2line
 put 755 "$here/v90d_start.sh"           data/v90d/sbin/v90d_start.sh
 put 600 "$top/fw/v90d.conf"             data/v90d/etc/v90d.conf
