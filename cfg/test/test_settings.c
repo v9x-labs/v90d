@@ -6,6 +6,7 @@
 #include "test.h"
 #include "page.h"
 #include "settings.h"
+#include "cfg_util.h"
 #include "status.h"
 
 static char html[SETTINGS_HTML_MAX];
@@ -254,7 +255,7 @@ static void test_escaping(void)
 {
     cfg_t c;
     const char *p;
-    int i, zone;
+    int i, k, zone;
 
     /* markup in a user name and in a number that came from a bad post */
     base(&c);
@@ -320,17 +321,18 @@ static void test_escaping(void)
     /* fields outside their range do not index anything */
     base(&c);
     c.dc.server = c.dc.prefixes = 9;
-    c.line_tones = 7; c.auth = -3; c.lan_dhcp = 5; c.service = 9; c.dc_now = c.dc_lan = c.dc_upnp = c.dc_iwango = c.sat_match = 9; c.v92 = 9; c.x2 = 9; c.k56 = 9; c.v42 = 9; c.v42bis = 9; c.bell103 = 9; c.bell212a = 9; c.v23 = 9; c.mnp = 9; c.hst = 9; c.v8 = 9; c.mppe = 9; c.logins = c.mppe_bits = -1; c.deflate = c.mppc = c.give_dns = c.vj = c.field_compression = 9; c.mschap1_lm_ok = 9; c.multilink = 9; c.update_check = 9; c.dns_relay = 9; c.ipv6 = 9; c.ntp = c.ntp_serve = 9; c.n_users = 1000; c.modulations = 0xffffffffu;
+    c.line_tones = 7; c.auth = -3; c.lan_dhcp = 5; c.service = 9; c.dc_now = c.dc_lan = c.dc_upnp = c.dc_iwango = c.sat_match = 9; c.v92 = 9; c.x2 = 9; c.k56 = 9; c.v42 = 9; c.v42bis = 9; c.bell103 = 9; c.bell212a = 9; c.v23 = 9; c.mnp = 9; c.hst = 9; c.v8 = 9; c.mppe = 9; c.logins = c.mppe_bits = -1; c.deflate = c.mppc = c.give_dns = c.vj = c.field_compression = 9; c.mschap1_lm_ok = 9; c.callback = c.callback_number = 9; c.multilink = 9; c.update_check = 9; c.dns_relay = 9; c.ipv6 = 9; c.ntp = c.ntp_serve = 9; c.n_users = 1000; c.modulations = 0xffffffffu;
     c.rings = -2147483647 - 1; c.max_down = 2147483647;
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"rings\" size=\"6\" maxlength=\"5\" value=\"-2147483648\">"));
-    /* the time zone, which is one of the list; each user's links has one of
-     * two values; nothing else has any */
-    for (p = html, i = 0, zone = 0; (p = strstr(p, " selected>")) != NULL; p++) {
+    /* the time zone, which is one of the list; each user's callback is off and
+     * links has one of two values; nothing else has any */
+    for (p = html, i = k = 0, zone = 0; (p = strstr(p, " selected>")) != NULL; p++) {
         if (!strncmp(p, " selected>UTC<", 14)) zone++;
+        else if (!strncmp(p, " selected>Off<", 14)) k++;
         else { i++; CHECK(p[-2] == '1' && p[10] == '1'); }
     }
-    CHECK_EQ_I(i, CFG_MAX_USERS + 1); CHECK_EQ_I(zone, 1);
+    CHECK_EQ_I(i, CFG_MAX_USERS + 1); CHECK_EQ_I(k, CFG_MAX_USERS + 1); CHECK_EQ_I(zone, 1);
     c.n_users = -5;
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "name=\"user0\" size=\"24\" maxlength=\"63\" value=\"\">"));
@@ -345,6 +347,7 @@ static void worst(cfg_t *c)
         memset(c->users[i].name, '"', CFG_NAME_MAX);        /* 6 characters each */
         c->users[i].name[0] = (char)('a' + i);
         memset(c->users[i].secret, 's', CFG_SECRET_MAX);
+        c->users[i].back = CFG_BACK_REQUIRED;
     }
     memset(c->line_number, '"', CFG_NUMBER_MAX);
     c->rings = c->busy_chance = c->drop_mean_min = c->session_limit_min = -2147483647 - 1;
@@ -601,6 +604,39 @@ static void test_one_port(void)
     settings_set_two_ports(1);                                  /* back for the other tests */
 }
 
+/* a box that cannot ring: no choice for it, and what the file has is kept */
+static void test_no_ringing(void)
+{
+    static const char *const none[] = { "/calling", "Calling", "Ringing", "cadence", "ring_frequency", "caller_id", "Caller ID", "send_date" };
+    cfg_t c, out; int k, standby; unsigned i;
+
+    base(&c); c.cid_date = 0; c.ring_cadence = CFG_CADENCE_EU;
+    for (standby = 0; standby < 2; standby++) {
+        settings_set_ringing(0, standby, 1);
+        CHECK_EQ_I(settings_page_of("/calling", 8), -1);
+        for (k = 0; k < 3; k++) {
+            CHECK(settings_render_page(&c, k == 0 ? SETTINGS_LINE : k == 1 ? SETTINGS_LINE2 : SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+            for (i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(!has(html, none[i]));
+            CHECK(!has(html, "Ring line 1"));
+            CHECK_EQ_I(!!has(html, "Standby voltage"), k < 2 && standby);
+            CHECK_EQ_I(!!has(html, "<h2>Voltage</h2>"), k < 2 && standby);
+        }
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        CHECK(submit(html, body, sizeof body) > 0);
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    /* a box that rings at 20 Hz alone has no choice of it, and keeps what the file has */
+    c.ring_25hz = 1; settings_set_ringing(1, 1, 0);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "name=\"cadence\"")); CHECK(!has(html, "ring_frequency")); CHECK(!has(html, "Ring frequency"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    settings_set_ringing(1, 1, 1);
+    CHECK_EQ_I(settings_page_of("/calling", 8), SETTINGS_CALLING);
+    CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+    for (i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(has(html, none[i]));
+}
+
 /* The Dialplan page, the longest, as the daemon shows it: with the left
  * side of both lines, the model and a look of its own, 16 rows and an error.
  * A post it refuses comes back as it was typed, quotes and all. */
@@ -659,10 +695,13 @@ static void test_numbers_page_fits(void)
         memset(e->host, 'h', sizeof e->host - 1);
     }
     strcpy(c.fax_number, "555555555555555");
+    c.call_on = 1; c.service = c.port2.service = CFG_SERVICE_INTERNET;
+    strcpy(c.call_number[0], "444444444444444"); strcpy(c.call_number[1], "333333333333333");
     settings_set_numbers(many_numbers); settings_set_marks(long_marks, count_begin); begun = 0;
     n = settings_render_page(&c, SETTINGS_SERVICES, 1, NULL, html, sizeof html);
     printf("  longest Dialplan page with marks %d of %d bytes\n", n, SETTINGS_HTML_MAX);
     CHECK(n > 0 && n < SETTINGS_HTML_MAX && begun == 1);
+    CHECK(has(html, "<tr id=call1>") && has(html, "<tr id=call2>"));
     CHECK(has(html, "Line 2: only without 1 in front: <a href=/line2>*#*#*#*#*#*#*#*#*#*#</a> (serial port, Line 2) and 15 more connect first</small>"));
     settings_set_numbers(NULL); settings_set_marks(NULL, NULL);
     page_side = NULL; page_model = NULL; page_theme = 0;
@@ -1170,6 +1209,71 @@ static void test_time_page(void)
     CHECK_EQ_I(apply(&c, "ntp_server2=-w", &out), SETTINGS_INVALID); CHECK(has(err, "[system] ntp_server2: invalid server name"));
 }
 
+/* the Calling page */
+static size_t calling_lines(char *buf, size_t cap) { static const char t[] = "<p>two lines</p>"; if (cap < sizeof t) return 0; memcpy(buf, t, sizeof t - 1); return sizeof t - 1; }
+static void test_calling_page(void)
+{
+    cfg_t c, out;
+    const char *list, *form;
+    int i;
+    base(&c);
+    strcpy(c.admin_password, "own");
+    CHECK_EQ_I(settings_page_of("/calling", 8), SETTINGS_CALLING);
+    settings_set_calling(calling_lines);
+    CHECK(settings_render_page(&c, SETTINGS_CALLING, 0, NULL, html, sizeof html) > 0);
+    list = strstr(html, "two lines"); form = strstr(html, "<form method=\"post\" action=\"/calling\">");
+    CHECK(list && form && list < form && has(html, "<h1>Calling</h1>"));
+    CHECK(!c.call_on && has(html, "</html>"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    CHECK_EQ_I(apply(&c, "calling=on&call_port1_number=5550101&call_rings=4&call_name=%3Cb%3E+DESK&call_number=%2B1+800+555+0199", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "calling=on&call_port1_number=5550101&call_rings=4&call_name=%3Cb%3E+DESK", &out), SETTINGS_OK);
+    CHECK(out.call_on && !strcmp(out.call_number[0], "5550101") && out.call_rings == 4 && !strcmp(out.call_name, "<b> DESK"));
+    c = out;
+    CHECK(settings_render_page(&c, SETTINGS_CALLING, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "&lt;b&gt; DESK") && has(html, "<a href=/line>Line Settings</a>"));
+    CHECK(submit(html, body, sizeof body) > 0);
+    CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    /* a line's own: every caller ID format is in the list once, and the one set is selected */
+    for (i = 0; i <= CFG_CID_FORMATS; i++) {
+        char want[60]; const char *at;
+        c.cid_format = i;
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        snprintf(want, sizeof want, "<option value=\"%s\" selected>", cfg_n_cid[i]);
+        at = strstr(html, "name=\"caller_id\""); CHECK(at && strstr(at, want) && strstr(at, want) < strstr(at, "</select>"));
+        snprintf(want, sizeof want, "<option value=\"%s\">", cfg_n_cid[i]); CHECK(i == 0 || i == CFG_CID_FORMATS || !has(html, want));
+        /* the digits are in view with the formats that send them */
+        CHECK_EQ_I(has(html, "<details open><summary>Start"), i == 7 || (i >= 10 && i < CFG_CID_FORMATS)); CHECK(has(html, "name=\"dtmf_start\""));
+        CHECK(submit(html, body, sizeof body) > 0);
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    for (list = html, i = 0; (list = strstr(list, "<optgroup")) != NULL; list++) i++;
+    for (list = html; (list = strstr(list, "</optgroup>")) != NULL; list++) i--;
+    CHECK_EQ_I(i, 0);
+    CHECK_EQ_I(apply(&c, "dtmf_start=B&dtmf_stop=hash&send_date=off&send_called=on&send_type=on&cadence=eu&standby_voltage=30", &out), SETTINGS_OK);
+    CHECK(out.cid_start == 2 && out.cid_stop == 5 && !out.cid_date && out.cid_called && out.cid_type);
+    CHECK(out.ring_cadence == CFG_CADENCE_EU && out.standby_voltage == 30 && out.port2.standby_voltage == c.port2.standby_voltage);
+    CHECK_EQ_I(apply(&c, "port=2&standby_voltage=38&caller_id=off", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.port2.ring_25hz, 0);
+    for (i = 0; i < 2; i++) {
+        c.ring_25hz = i;
+        CHECK(settings_render_page(&c, SETTINGS_LINE, 0, NULL, html, sizeof html) > 0);
+        CHECK(has(html, i ? "<option value=\"25\" selected>25 Hz" : "<option value=\"20\" selected>20 Hz"));
+        CHECK(submit(html, body, sizeof body) > 0); CHECK(has(body, i ? "ring_frequency=25" : "ring_frequency=20"));
+        CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
+    }
+    c.ring_25hz = 0;
+    CHECK_EQ_I(apply(&c, "port=2&ring_frequency=25", &out), SETTINGS_OK); CHECK(out.port2.ring_25hz && !out.ring_25hz);
+    CHECK_EQ_I(apply(&c, "ring_frequency=50", &out), SETTINGS_INVALID); CHECK(has(err, "[line] ring_frequency: "));
+    CHECK_EQ_I(apply(&c, "port=2&standby_voltage=38&caller_id=off", &out), SETTINGS_OK);
+    CHECK(out.port2.standby_voltage == 38 && !out.port2.cid_format && out.standby_voltage == c.standby_voltage);
+    CHECK_EQ_I(apply(&c, "standby_voltage=52", &out), SETTINGS_INVALID); CHECK(has(err, "[line] standby_voltage: "));
+    CHECK_EQ_I(apply(&c, "dtmf_stop=9", &out), SETTINGS_INVALID); CHECK(has(err, "[line] dtmf_stop: "));
+    CHECK_EQ_I(apply(&c, "call_rings=11", &out), SETTINGS_INVALID);
+    CHECK_EQ_I(apply(&c, "call_port1_number=5", &out), SETTINGS_INVALID);
+    settings_set_calling(NULL);
+}
+
 static void test_diag_settings(void)
 {
     static char ref[SETTINGS_HTML_MAX];
@@ -1473,7 +1577,7 @@ static void test_port2(void)
     /* untouched forms of port 2 post back to the config they came from */
     CHECK(settings_render_page(&c, SETTINGS_LINE2, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 12);                      /* the three switches of the Dreamcast tab are not among them */
+    CHECK_EQ_I(n, 21);                      /* the three switches of the Dreamcast tab are not among them */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&out, &c, sizeof c) == 0);
     CHECK(settings_render_page(&c, SETTINGS_MODEM2, 0, NULL, html, sizeof html) > 0);
@@ -1637,6 +1741,43 @@ static void test_apply(void)
     CHECK(strcmp(out.admin_password, "old") == 0);
 }
 
+static void test_callback(void)
+{
+    cfg_t cur, out;
+    base(&cur);
+    cur.users[1].back = CFG_BACK_REQUIRED;
+    CHECK_EQ_I(apply(&cur, "callback=on&user0=alice&pass0=&back0=1&user1=bob&pass1=&back1=2", &out), SETTINGS_OK);
+    CHECK(out.callback == 1 && out.users[0].back == CFG_BACK_OPTIONAL && out.users[1].back == CFG_BACK_REQUIRED);
+    /* a form without the field keeps it, Off clears it */
+    CHECK_EQ_I(apply(&cur, "user0=alice&pass0=&user1=bob&pass1=", &out), SETTINGS_OK); CHECK_EQ_I(out.users[1].back, CFG_BACK_REQUIRED);
+    CHECK_EQ_I(apply(&cur, "user0=alice&pass0=&user1=bob&pass1=&back1=0", &out), SETTINGS_OK); CHECK_EQ_I(out.users[1].back, CFG_BACK_OFF);
+    {
+        static const char *const bad[] = { "3", "", "12", "-", "required" };
+        char t[80]; size_t i;
+        for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+            snprintf(t, sizeof t, "user0=alice&pass0=&back0=%s", bad[i]);
+            CHECK_EQ_I(apply(&cur, t, &out), SETTINGS_INVALID); CHECK(strstr(err, "callback: 0 off, 1 optional or 2 required") != NULL);
+        }
+    }
+    CHECK_EQ_I(apply(&cur, "back0=1&back0=2", &out), SETTINGS_BAD);
+    CHECK_EQ_I(apply(&cur, "back16=1", &out), SETTINGS_BAD);
+    /* neither Calling nor a line's number stands in the way of saving; the page says what is missing */
+    cur.callback = 1; cur.call_on = 1; strcpy(cur.call_number[0], "5550101"); cur.call_number[1][0] = 0;
+    CHECK_EQ_I(apply(&cur, "calling=off", &out), SETTINGS_OK); CHECK_EQ_I(apply(&cur, "call_port1_number=5550103", &out), SETTINGS_OK);
+    CHECK_EQ_I(apply(&cur, "callback_number=match", &out), SETTINGS_OK); CHECK_EQ_I(out.callback_number, CFG_BACKNUM_MATCH);
+    CHECK_EQ_I(apply(&cur, "callback_number=1", &out), SETTINGS_INVALID);
+    settings_set_two_ports(1);
+    CHECK(settings_render_page(&cur, SETTINGS_PPP, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<option value=\"show\" selected>Show only</option><option value=\"match\">Must match the line</option>") && !has(html, "has no number"));
+    cur.callback_number = CFG_BACKNUM_MATCH;
+    CHECK(settings_render_page(&cur, SETTINGS_PPP, 0, NULL, html, sizeof html) > 0); CHECK(has(html, "Line 2 has no number, so no number matches"));
+    strcpy(cur.call_number[1], "5550102");
+    CHECK(settings_render_page(&cur, SETTINGS_PPP, 0, NULL, html, sizeof html) > 0); CHECK(!has(html, "has no number"));
+    CHECK(settings_render_page(&cur, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<select name=\"back0\"><option value=\"0\" selected>Off</option><option value=\"1\">Optional</option><option value=\"2\">Required</option></select>"));
+    CHECK(has(html, "<select name=\"back1\"><option value=\"0\">Off</option><option value=\"1\">Optional</option><option value=\"2\" selected>Required</option></select>"));
+}
+
 static void test_users(void)
 {
     cfg_t cur, out;
@@ -1785,6 +1926,8 @@ static void test_invalid(void)
         { "auth=none&mppe=required", "[ppp] mppe: required needs auth = login" },
         { "mschap1_lm_ok=1&mppe=required", "[ppp] mppe: required cannot go with mschap1_lm_ok, which makes no keys" },
         { "mppe_128=0&mppe_56=0&mppe_40=0", "[ppp] mppe_bits: encryption needs at least one key length" },
+        { "auth=none&callback=on", "[ppp] callback: a user is called back after a login, so auth = login is needed" },
+        { "callback_wait=2", "[ppp] callback_wait: 2 is out of range 3..255" },
         { "mru=67", "[ppp] mru: 67 is out of range 68..1500" },
         { "echo_interval=3601", "[ppp] echo_interval: 3601 is out of range 0..3600" },
         { "mppe=on", "[ppp] mppe: 'on' is not one of: request, off, required" },
@@ -1989,7 +2132,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 6 + 2 + 3 * 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* + the System page's six of the time */    /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6, the Internet / PPP page's */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 6 + 2 + 3 + 4 * 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* + the System page's six of the time */    /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -2011,7 +2154,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 1 + 2 + 3 * 3 - 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6, the Internet / PPP page's */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 1 + 2 + 3 + 4 * 3 - 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -2201,6 +2344,18 @@ static void test_built_in_numbers(void)
     CHECK(has(html, "<tr class=muted id=time><td><a href=/network>303 494 4774</a></td>"));
     CHECK(has(html, "<tr id=bbs><td><a href=/bbs>800 227 3425</a></td><td><a href=/bbs>BBS directory</a></td><td>2</td></tr>"));
     CHECK(has(html, "<tr class=muted id=netstalgia>"));
+    CHECK(has(html, "<tr class=muted id=call1><td><a href=/calling>none</a></td><td><a href=/calling>Ring line 1</a></td><td>off under Calling</td></tr>"));
+    c.call_on = 1; strcpy(c.call_number[0], "201"); strcpy(c.call_number[1], "202");
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr class=muted id=call1><td><a href=/calling>201</a></td><td><a href=/calling>Ring line 1</a></td><td>off: the other line's service cannot dial it</td></tr>"));
+    CHECK(has(html, "<tr id=call2><td><a href=/calling>202</a></td><td><a href=/calling>Ring line 2</a></td><td>1</td></tr>"));
+    c.port2.service = CFG_SERVICE_INTERNET;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "<tr id=call1><td><a href=/calling>201</a></td><td><a href=/calling>Ring line 1</a></td><td>2</td></tr>"));
+    c.port2.service = CFG_SERVICE_SATURN;
+    CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
+    CHECK(has(html, "Ring line 2</a></td><td>off: a Saturn line is not called</td></tr>"));
+    c.port2.service = CFG_SERVICE_WEBTV;
     strcpy(c.fax_number, "5559999"); c.svc_netstalgia = 1;
     CHECK(settings_render_page(&c, SETTINGS_SERVICES, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<tr id=fax><td><a href=/fax>5559999</a></td><td><a href=/fax>Fax</a></td><td>1</td></tr>"));
@@ -2232,6 +2387,7 @@ static void test_marks(void)
         { { SETTINGS_MARK_WITH1, 0, SETTINGS_BY_FAX, 0, 1, 0, 0, "800" }, "<small class=mark>Only with 1 in front: <a href=#fax>800</a> (fax) connects first</small>" },
         { { SETTINGS_MARK_PREFIX, 0, SETTINGS_BY_OWN, 0, 1, 0, 0, "555" }, "<small class=mark>Only with *68 or *69: <a href=#n1>555</a> connects first</small>" },
         { { SETTINGS_MARK_CUT, 2, SETTINGS_BY_OWN, 0, 1, 1, 1, "555" }, "<small class=mark>Line 2: cut short at <a href=#n1>555</a> and 1 more</small>" },
+        { { SETTINGS_MARK_CUT, 1, SETTINGS_BY_FAR, 1, 1, 0, 0, "611" }, "<small class=mark>Line 1: cut short at <a href=#call2>611</a> (Ring line 2)</small>" },
         { { SETTINGS_MARK_SATURN, 2, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Line 2: not on a Saturn line</small>" },
         { { SETTINGS_MARK_UNKNOWN, 0, 0, 0, 0, 0, 1, NULL }, "<small class=mark>Not checked</small>" },
         { { SETTINGS_MARK_SUM, 0, 0, 3, 0, 2, 0, NULL }, "<small class=\"mark never\">2 of 3 never reached</small>" },
@@ -2593,7 +2749,7 @@ static void test_ppp_page(void)
     CHECK(has(html, "name=\"login_mschapv2\" value=\"1\" checked> MS-CHAP v2") && has(html, "name=\"login_pap\" value=\"1\"> PAP"));
     CHECK(has(html, "<option value=\"request\" selected>On request</option><option value=\"off\">Off</option><option value=\"required\">Required"));
     CHECK(has(html, "name=\"deflate\" value=\"1\" checked>") && has(html, "name=\"mschap1_lm_ok\" value=\"1\"> Accept"));
-    CHECK(has(html, "id=login") && has(html, "id=encryption") && has(html, "id=advanced"));
+    CHECK(has(html, "id=callback") && has(html, "id=login") && has(html, "id=encryption") && has(html, "id=advanced"));
     CHECK(has(html, "until the client takes one") && has(html, "id=advanced><summary>"));
     CHECK(settings_render_page(&c, SETTINGS_PPP, 0, "[ppp] mru: x", html, sizeof html) > 0);
     CHECK(has(html, "id=advanced open><summary>"));
@@ -2607,16 +2763,19 @@ static void test_ppp_page(void)
     submit(html, body, sizeof body);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK); CHECK(memcmp(&c, &out, sizeof c) == 0);
     /* the page posted: a box that is not in the post is off */
-    CHECK_EQ_I(apply(&c, "ppp_form=1&auth=login&login_mschapv1=1&login_pap=1&mppe=required&mppe_56=1&mppc=1&echo_interval=0&mru=1400", &out), SETTINGS_OK);
+    CHECK_EQ_I(apply(&c, "ppp_form=1&auth=login&login_mschapv1=1&login_pap=1&mppe=required&mppe_56=1&mppc=1&echo_interval=0&mru=1400"
+                         "&callback=off&callback_wait=20", &out), SETTINGS_OK);
     want = c; want.logins = CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_PAP; want.mppe = CFG_MPPE_REQUIRED; want.mppe_bits = CFG_MPPE_56;
-    want.deflate = want.give_dns = want.vj = want.field_compression = 0; want.echo_interval = 0; want.mru = 1400;
+    want.deflate = want.give_dns = want.vj = want.field_compression = 0; want.echo_interval = 0; want.mru = 1400; want.callback_wait = 20;
     CHECK(memcmp(&out, &want, sizeof out) == 0);
     /* one box of its own */
     CHECK_EQ_I(apply(&c, "vj=0", &out), SETTINGS_OK); want = c; want.vj = 0; CHECK(memcmp(&out, &want, sizeof out) == 0);
-    c.auth = CFG_AUTH_NONE;
+    /* an older file's callback without a login does not keep other pages from being saved */
+    c.auth = CFG_AUTH_NONE; c.callback = 1;
+    CHECK_EQ_I(apply(&c, "rings=3", &out), SETTINGS_OK);
     /* the two pages they were on lead here */
     CHECK(settings_render_page(&c, SETTINGS_USERS, 0, NULL, html, sizeof html) > 0);
-    CHECK(has(html, "Login not needed, multilink off &middot; <a href=/ppp>") && !has(html, "name=\"auth\""));
+    CHECK(has(html, "Login not needed, callback on, multilink off &middot; <a href=/ppp>") && !has(html, "name=\"auth\""));
     CHECK(settings_render_page(&c, SETTINGS_MODEM, 0, NULL, html, sizeof html) > 0);
     CHECK(has(html, "<a href=/ppp#encryption>") && !has(html, "name=\"compression\""));
 }
@@ -2635,6 +2794,8 @@ int main(void)
     test_numbers_page_fits();
     test_radius_page();
     test_fax_page();
+    test_calling_page();
+    test_no_ringing();
     test_time_page();
     test_diag_settings();
     test_consoles_page();
@@ -2646,7 +2807,7 @@ int main(void)
     test_marks();
     test_services_page();
     test_apply();
-    test_users(); test_links();
+    test_users(); test_callback(); test_links();
     test_invalid();
     test_malformed();
     test_round_trip();

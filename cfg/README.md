@@ -28,7 +28,7 @@ Plain ASCII, line oriented:
 - `key = value` sets a key of the open section. Blanks around names and
   values are ignored.
 - Every key may appear once, except `user` (up to 16 times).
-- Lines are at most 640 characters, the file at most 17408 bytes, line ends
+- Lines are at most 640 characters, the file at most 18432 bytes, line ends
   are LF or CR LF.
 
 The loader is strict: an unknown section or key, a repeated key, a malformed
@@ -68,9 +68,12 @@ daemon's decision.
 | ppp | `vj` | `on`, `off`: TCP/IP header compression (RFC 1144) | `on` |
 | ppp | `field_compression` | `on`, `off`: the shorter protocol, address and control fields (PFC and ACFC, RFC 1661) | `on` |
 | ppp | `mschap1_lm_ok` | `on`, `off`: accept the MS-CHAP v1 login of Windows 95, which has the LM response only. Weak, and makes no encryption keys | `off` |
+| ppp | `callback` | `on`, `off`: users may be called back after their login | `off` |
+| ppp | `callback_wait` | seconds from the end of the first call to the callback, 3..255; the client may ask for longer | `3` |
+| ppp | `callback_number` | `show`: a number from the client or from RADIUS is only shown and logged; `match`: it has to be the one of the line, `port1_number` or `port2_number` in `[calling]` | `show` |
 | ppp | `multilink` | `on`, `off`: a user may join both lines into one connection (RFC 1990). Needs `auth = login`, and `links=2` for the user or a RADIUS server's Port-Limit | `off` |
 | ppp | `encryption`, `encryption2`, `compression` | keys of older files. `compression = off` turns `deflate` and `mppc` off, unless the file has these keys; the other two are read and set aside | |
-| ppp | `user` | `NAME SECRET`, then `links=2` if wanted; up to 16 lines | none |
+| ppp | `user` | `NAME SECRET`, then `callback=optional` or `callback=required` and `links=2` if wanted; up to 16 lines | none |
 | modem | `exact_mode` | `auto`, `v90`, `v92`, `x2`, `k56`, `v34`, `vfc`, `terbo`, `v32bis`, `v32`, `v22bis`, `v22`, `bell212a`, `v23`, `v21`, `bell103` or `hst`. See Answer mode below. | `auto` |
 | modem | `v34_precoding` | `on`, `off`, `28800`: what V.34 does, answering, for a caller whose modem asks us to precode what we send. `on` is what V.34 asks. `off` ignores the request, which V.34 does not allow; for a caller that fails with precoding. `28800` precodes, but sends such a caller at 3429 baud at most 28800 bit/s; for the Trust Communicator 28K8, which decodes nothing at a faster start. Needs a libv90modem with `v90m_set_v34_precoding` | `on` |
 | modem | `modulations` | comma list out of `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21` | all six |
@@ -120,7 +123,15 @@ daemon's decision.
 | modem | `rings` | rings of ringback before we answer, 1..10 | `1` |
 | modem | `law` | `ulaw`, `alaw` | `ulaw` |
 | line | `number` | the number callers must dial: 1..20 characters from `0-9 * #`, or `any` | `any` |
-| line | `tones` | `us`, `eu`: dial tone, ringback and busy cadences | `us` |
+| line | `tones` | `us`, `eu`: the region, North America or Europe: dial tone, ringback and busy tone, and the defaults of `cadence` and `caller_id` | `us` |
+| line | `standby_voltage` | 30..48 V between the wires on hook. European lines have at least 38 V (ES 202 971 6.2.2). This key to `send_type`: written only when it is not the default | `48` |
+| line | `cadence` | `region`, `us`: 2 s of ringing, 4 s of pause, `eu`: 1 s and 4 s. This key to `send_type`: only on a box that can ring its lines | `region` |
+| line | `ring_frequency` | `20`, `25`: Hz, the frequency of the ringing. The voltage is the same at both. It does not follow the region | `20` |
+| line | `caller_id` | `region`: `mdmf` in North America, `etsi` in Europe; `off`; or a format: `sdmf`, `mdmf`, `etsi`, `etsi_pulse`, `etsi_tone`, `etsi_reversal`, `bt`, `ntt`, `dtmf`, `dtmf_ring`, `dtmf_pulse`, `dtmf_tone`, `dtmf_reversal_tone`, `denmark`, `denmark_reversal`, `sweden`, `brazil` (tel/cid.h) | `region` |
+| line | `dtmf_start`, `dtmf_stop` | `default`, `A`, `B`, `C`, `D`, `hash`: the digit before the number and the one after it, in the formats that send digits; `default`: the format's own | `default` |
+| line | `send_date` | `on`, `off`: the date and time, where the format has a field for them, once the clock is set. `sdmf` always has a date: 1 January, 00:00 until the clock is set | `on` |
+| line | `send_called` | `on`, `off`: the number called, in the ETSI and BT formats | `off` |
+| line | `send_type` | `on`, `off`: calls of the server itself are marked as data calls, in the ETSI formats and Brazil's | `off` |
 | line | `busy_chance` | 0..100, percent of calls that get a busy signal instead of an answer | `0` |
 | line | `drop_mean` | 0..10080, mean minutes of connect time before the line drops at random, 0 = never | `0` |
 | line | `session_limit` | 0..10080 minutes, hard limit of one call, 0 = none | `0` |
@@ -162,6 +173,11 @@ daemon's decision.
 | fax | `post_delete` | `on`, `off`: a fax is deleted once that server has taken it | `off` |
 | fax | `keep_hours` | 0..8760: hours after its call a fax is deleted, downloaded or not; 0 = never for its age | `0` |
 | fax | `max_pages` | 1..100: the most pages of one fax; the page after them is not confirmed and ends the call | `100` |
+| calling | `enabled` | `on`, `off`: the server can ring its own lines, where the line driver can (srv/callsvc.h). The section is written only when one of its keys is not the default | `off` |
+| calling | `port1_number`, `port2_number` | 2..15 digits, what the other line dials to reach this one, and the caller ID of its calls; empty: it cannot be dialed. Not a number the box answers, nor the beginning of one | empty |
+| calling | `rings` | 1..10 rings, then the call is not answered | `6` |
+| calling | `identity` | `shown`, `private`, `unavailable`: whether the number and name go out, or the reason why not | `shown` |
+| calling | `number`, `name` | up to 20 digits and up to 50 printable ASCII characters: the caller ID of the server's own calls | empty |
 | diag | `full_call` | Record continuous audio from answer through disconnect on lines with `startup_recording` enabled. Requires a non-default administrator password and `automatic` off. | `off` |
 | diag | `automatic` | Send future recorded failures to Netstalgia when all lines are idle. Applies to all ports. | `off` |
 | diag | `upload_url` | Manual report destination: `https://HOST[:PORT][/PATH]` (a DNS name; https only, the certificate checked against ISRG Root X1 and X2), at most 160 octets of printable ASCII without blanks, quotes, backslashes or `#`, or `""` for the built-in Netstalgia destination | empty |
@@ -238,8 +254,9 @@ and v2) is put to the RADIUS server first, as an Access-Request over UDP
 (`srv/radius.h`). When the server accepts, the caller is in, with MS-CHAP's
 answer and MPPE keys from the server. When it rejects, or does not answer
 within `timeout` x `tries` seconds, the `user` list decides, so a user listed
-there can always log in. An accept with a Service-Type other than Framed (2)
-counts as a reject (RFC 2865 5.6); one without a Service-Type is taken.
+there can always log in. An accept with a Service-Type other than Framed (2),
+or Callback Framed (4) while `[ppp] callback` is on, counts as a reject
+(RFC 2865 5.6); one without a Service-Type is taken.
 An accept with MS-MPPE-Encryption-Policy 2 (RFC 2548 2.4.4) requires
 encryption for that user: the call gets MPPE, at the key lengths of
 MS-MPPE-Encryption-Types, or it ends.
@@ -506,7 +523,7 @@ V.32bis (4), V.22bis (8), V.22 (16) and V.21 (32). Profiles can specify
   Telnet destinations.
 - `raw` and `telnet` use a host and port. For `ppp`, `archive`, `webtv`,
   `l2tp` and `radius`, use a dash in the target column. **Internet / PPP**
-  controls the login methods, encryption and compression. **Users** manages PPP
+  controls the login methods, encryption, compression and callback. **Users** manages PPP
   accounts. **WebTV** selects the shared server.
 
 #### L2TP and RADIUS
@@ -612,7 +629,7 @@ law = ulaw
 # the number callers must dial: 1 to 20 characters out of 0-9 * #, or `any`
 # (default): every number connects.
 number = 6387825442
-# us (default) or eu: dial tone, ringback and busy cadences
+# the region, us (default) or eu: dial tone, ringback and busy tone, ringing and caller ID
 tones = us
 # percent of calls that get a busy signal instead of an answer
 busy_chance = 0
@@ -1184,6 +1201,21 @@ event.
 - `GET /` shows telephone lines, recent calls, system status and the
   selected line's connection, PPP and counters. The page refreshes every
   five seconds unless a call popup is open.
+- A call to a line's own number is named by its number and its source, on both
+  lines' State, in the Call column of the tables and in the system log: "202
+  from line 1" (a telephone or modem on line 1 dialed it), "202 from serial
+  port, line 1" (`ATD` of a computer), "202 from server" (the Calling page) and
+  "202 from server, callback". The number of the source is the caller ID. In
+  `status.json` such a call has `source` (`line`, `serial`, `server`,
+  `callback`) and `source_line` (1, 2, or 0 for the server's own number).
+- A callback is named the same way on the Lines page, the PPP page, in the Call
+  Log, the system log and `status.json` (`status_back_words`): "Waiting to call
+  back alice at 5551234 on line 2, try 2 of 3 in 30 s". While it waits, the line
+  has a **Cancel** button, a `POST /hangup` with the number of the call to come.
+  In `status.json` `callback` is `null` or has `state` (`agreed`, `waiting`,
+  `calling`, `login`, `connected`), `text`, `source` of the number (`line`,
+  `radius`, `client`), `required`, `tries` and `in_s`, the seconds to the next
+  try. A call that ended because of a callback has `callback_end`, the text.
 - A line in a call has a **Hang up** button in its State cell, from dial
   tone and ringing through training, the terminal menu, PPP, a board, a
   raw or telnet service, a game or an L2TP call, until the call is
@@ -1200,7 +1232,9 @@ event.
   history with `end` `operator_hangup` ("hung up from the web page"), and
   `tel_result` `operator` when it was never answered. Settings saved
   during the call are written once every line is on hook, as always. The
-  dial-out modem's line (Services, FXO) has no button.
+  dial-out modem's line (Services, FXO) has no button. While a computer on a
+  line's serial port calls the other line, both lines have the button, for that
+  one call.
 - The left menu groups modem controls under Basic, Line repair and Advanced.
   V.FC remains a modulation. Services → WebTV (`/webtv`) selects the shared
   server, and each line chooses its own service. Administration → Firmware controls
@@ -1268,7 +1302,7 @@ caller dialed (up to 20, empty if not known), and `tel_result`:
 | `ST_TEL_ANSWERED` (0) | `answered` | answered | we answered; `end` tells the rest |
 | `ST_TEL_BUSY` | `busy` | busy | got the busy signal (`busy_chance`) |
 | `ST_TEL_WRONG_NUMBER` | `wrong_number` | wrong number | dialed something else than `number` |
-| `ST_TEL_ABANDONED` | `abandoned` | abandoned | caller hung up before we answered |
+| `ST_TEL_ABANDONED` | `abandoned` | hung up, aborted | caller hung up before we answered, or before dialling a number |
 | `ST_TEL_DROPPED` | `dropped` | line dropped | simulated line drop (`drop_mean`) |
 | `ST_TEL_SESSION_LIMIT` | `session_limit` | session limit | `session_limit` reached |
 | `ST_TEL_IDLE` | `idle` | idle timeout | `idle_timeout` reached |
@@ -1279,9 +1313,10 @@ A call ended with the Hang up button has `end` `operator_hangup` ("hung up
 from the web page"), whatever happened on the line after it; the other
 values of `end` are `none`, `caller_hangup`, `carrier_lost`,
 `train_failed`, `auth_failed`, `ppp_closed`, `echo_timeout`, `local`,
-`error`, `retrain_failed` and `encryption_required` ("encryption required,
+`error`, `retrain_failed`, `encryption_required` ("encryption required,
 not agreed": the RADIUS server required it for this user, or the caller asked
-for it, and it did not come up) (`far_end_hangup` for a dial-out call the
+for it, and it did not come up) and `line_fault` (the line's driver reported
+a fault during the call) (`far_end_hangup` for a dial-out call the
 other end hung up), and new ones are only ever added.
 
 The daemon fills both in and also adds calls that were never answered; the
@@ -1310,7 +1345,7 @@ of the dial-up era as well as in a current one. It covers
   and the V.92 switch (off, or on: PCM upstream for callers whose modem
   asks for it, for example `AT+PIG=0` on Conexant modems; a max upstream
   above 33600 lets it go faster);
-- PPP: login methods, encryption, compression, name servers and
+- PPP: login methods, encryption, compression, name servers, callback and
   the user table, 16 rows of name and password;
 - the admin password of the page itself, and a checkbox to remove it.
 
@@ -1343,9 +1378,9 @@ current value, so `curl -H 'Origin: http://box' -d busy_chance=50 http://box/set
 works (a post must say where it comes from, see below). The
 field names are the config keys (`number`, `tones`, `rings`, `busy_chance`,
 `drop_mean`, `session_limit`, `idle_timeout`, `auth`, `max_downstream`,
-`max_upstream`, `v92`, `mppe`, `echo_interval`, `mru`, `admin_password`), plus the
+`max_upstream`, `v92`, `mppe`, `callback`, `callback_wait`, `callback_number`, `echo_interval`, `mru`, `admin_password`), plus the
 checkboxes `login_mschapv2`, `login_mschapv1`, `login_chap`, `login_pap`, `mppe_128`, `mppe_56`, `mppe_40`, `deflate`,
-`mppc`, `give_dns`, `vj`, `field_compression` and `mschap1_lm_ok` (1 or 0; with `ppp_form` = 1 those absent are off), `multilink`, `user0`..`user15`, `pass0`..`pass15`, `link0`..`link15` (1 or 2),
+`mppc`, `give_dns`, `vj`, `field_compression` and `mschap1_lm_ok` (1 or 0; with `ppp_form` = 1 those absent are off), `multilink`, `user0`..`user15`, `pass0`..`pass15`, `link0`..`link15` (1 or 2), `back0`..`back15` (callback: 0 off, 1 optional, 2 required),
 `mod_v90`, `mod_v34`, `mod_v32bis`, `mod_v22bis`, `mod_v22`, `mod_v21` (1 or 0), `mods` (1: the
 `mod_` fields present are the whole set, as with the browser's checkboxes)
 and `admin_clear` (1: remove the admin password). The server decodes the
@@ -1384,6 +1419,8 @@ included.
 | `POST /restart` (authorised, same origin) | 200, and `restart_asked` is set for the owner of the server |
 | `POST /hangup`, a form `port=N&call=M` (authorised, same origin): a line's Hang up button | 303 to the line's status page, and `hangup_call[N-1]` is set to `M` for the owner of the server, who ends the call if it is still call `M` of port `N`; 409 when the line has no call that can be ended or `M` is not its call now, 400 for a port the box lacks |
 | any method but `POST` on `/hangup` | 405 with `Allow: POST`; the question is a dialog of the page's script, never a page |
+| `POST /calling/dial`, a form `number=DIGITS&from=N` (authorised, same origin): the Dial form of the Calling page; `from` is the line whose number is shown, 0 the server's own | 303 to `/calling`, 400 when the number or the line is none, 409 with the reason when the line is not rung |
+| any method but `POST` on `/calling/dial` | 405 with `Allow: POST` |
 | `GET` or `HEAD` on `/cgi-bin/login` | 302 to `/` (the stock firmware of the HT802 sent browsers there for good, and browsers remember) |
 | `GET` or `HEAD` on any other path | 404 |
 | any other method, and `POST` anywhere else | 405 with `Allow: GET, HEAD` (`GET, HEAD, POST` on `/settings`) |
@@ -1461,7 +1498,7 @@ Refusals of a `POST /settings`, in the order they are checked:
   browser, a proxy that strips it) a `Referer` whose host is the one in
   `Host` stands in for it; with neither header the post is refused (403),
   since it cannot be told from a forged one. This holds for every post that
-  changes something: the settings pages, `/login`, `/restart`, `/hangup`,
+  changes something: the settings pages, `/login`, `/restart`, `/hangup`, `/calling/dial`,
   `/dreamcast/vpn`, `/dreamcast/now`, the firmware posts and sending a recording. A script
   sends `Origin: http://<box>` itself.
 

@@ -205,11 +205,11 @@
     "@media(max-width:700px){.menu .nested{padding:8px}" \
     ".menu .nested:before{display:none}" \
     ".menu{display:flex}" \
-    ".history th:nth-child(3),.history td:nth-child(3),.history th:nth-child(4),.history td:nth-child(4){display:none}" \
+    ".history th:nth-child(4),.history td:nth-child(4),.history th:nth-child(5),.history td:nth-child(5){display:none}" \
     ".history td,.history th{padding:6px 4px;font-size:11px}" \
     ".history .fail{white-space:normal}" \
     ".thumb canvas{width:72px;height:35px}" \
-    ".history td:nth-child(5){white-space:normal}" \
+    ".history td:nth-child(3){overflow-wrap:anywhere}.history td:nth-child(3),.history td:nth-child(6){white-space:normal}" \
     ".history .fail:before{display:none}" \
     ".name small{max-width:105px}" \
     ".c .rail>section{margin-top:10px}" \
@@ -265,7 +265,7 @@
     "button:disabled{opacity:.65;cursor:default}" \
     "input[type=file]{width:200px}" \
     "@media(max-width:700px){.statusgrid .kv td{overflow-wrap:anywhere}" \
-    ".rates td,.rates th{padding:6px}" \
+    ".rates td,.rates th{padding:6px 4px;white-space:normal}.rates th:nth-child(2){white-space:nowrap}.rates th:nth-child(5),.rates td:nth-child(5){display:none}" \
     ".statusgrid .kv td:first-child{width:43%}" \
     "#updateMessage{display:block;max-width:245px}" \
     "}" \
@@ -290,12 +290,12 @@
     ".statusgrid section>table tr>th:only-of-type{width:47%;padding:6px 9px}" \
     "input[type=submit],input[type=button],input[type=reset]{cursor:pointer;font-size:12px;padding:8px 16px;font-weight:bold;letter-spacing:.25px;border-radius:2px}" \
     "input[type=submit]:not(.secondary),input[type=button]:not(.no){background:#075c84;color:white;border-color:#064466}" \
-    "form.hup{float:right;margin:-2px 0 -2px 10px}.hup input[type]{padding:3px 10px;font-size:11px;line-height:12px;background:none;color:var(--warning);border:1px solid}" \
+    "form.hup{float:right;margin:-2px 0 -2px 10px}.hup input[type]{padding:3px 10px;font-size:11px;line-height:12px;background:none;color:var(--warning);border:1px solid}.tl td:nth-child(2){white-space:normal}" \
     ".hup input:hover,.hup input:focus,.pop input.hup{background:var(--warning);color:var(--paper);border-color:var(--warning)}.pop>.muted,.pop .actions{margin:12px 15px}.pop section{border-width:0 0 1px;margin:0}" \
     ".pop h2 button{color:white}.pop .bottom{flex-wrap:wrap}.pop .bottom .sendnote{padding:0;flex:1}.pop .tabs .copy{margin-left:auto}" \
     ".pop .bottom span:empty{display:none}.pop .bottom .sendnote:empty{display:block}" \
     "tr>th+td{border-left:1px solid var(--border)}.actions+section{margin-top:14px}.meter .sl span:last-child{color:white}" \
-    "@media(max-width:700px){.pop .bottom .sendnote{flex-basis:100%}.history{table-layout:fixed}.history th{white-space:normal}.history th:nth-child(2){width:36px}.history th:last-child{width:48px}.history th:nth-child(6){width:83px}}" \
+    "@media(max-width:700px){.pop .bottom .sendnote{flex-basis:100%}.history{table-layout:fixed}.history th{white-space:normal}.history th:nth-child(2){width:36px}.history th:last-child{width:48px}.history th:nth-child(7){width:83px}}" \
     "input.def,.off{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}" \
     "main .rail form section>table{table-layout:fixed}main .rail form section>table.list{table-layout:auto}main .rail form section>table th{overflow-wrap:anywhere}" \
     ".lg{max-width:440px;margin:45px auto}" \
@@ -312,7 +312,7 @@
     ".pop .pic{overflow:auto}" \
     ".log{max-height:70vh;overflow:auto}" \
     "summary{cursor:pointer;color:var(--link)}" \
-    "details{margin-top:14px}" \
+    "details{margin-top:14px}td>details{margin-top:0}.nw{white-space:nowrap}" \
     ".mm{color:var(--mut);margin-left:10px;white-space:nowrap}.mm:empty{display:none}" \
     ".lgd{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0;padding:7px 9px;font-size:11.5px}.lgd i{display:inline-block;width:14px;height:4px;margin-right:6px;vertical-align:middle}" \
     "#spectrum canvas{display:block;width:100%;height:auto;cursor:pointer}.snr{margin-top:9px}.snr td,.snr th{padding:5px 7px;text-align:right;overflow-wrap:normal}.snr th,#v-level,#v-snr{white-space:nowrap}" \
@@ -416,10 +416,14 @@
 #define PAGE_TAB_L2TP 18
 #define PAGE_TAB_FAX 19
 #define PAGE_TAB_PPPSTATUS 20
+#define PAGE_TAB_CALLING 21
 /* The box has an FXO line (the HT813): its dial-out modem gets a page, Modem
  * (FXO), and the page of the phone ports' modem is called Modem (FXS).
  * Set once at start (settings_set_fxo); defined in status.c. */
 extern int page_fxo_tab;
+/* The box can ring its phone ports: the Calling page is listed. Set by
+ * settings_set_ringing; defined in status.c. */
+extern int page_calling_tab;
 /* The top of the left column on every page: the box's lamps and its lines
  * at a glance. Drawn by whoever knows the lines (status.c, status_side)
  * before a page is made; NULL draws nothing (the flash tools, the tests). */
@@ -704,8 +708,8 @@ void page_rail(sbuf_t *b, const char *help);
     " e.preventDefault();close();from=b;\n" \
     " pop=make('div','ov','',d.body);\n" \
     " var w=make('div','pop','',pop),p,y,n;w.style.cssText='width:auto;overflow:visible';w.setAttribute('role','alertdialog');w.setAttribute('aria-modal','true');\n" \
-    " w.setAttribute('aria-label',make('h2','','Are you sure you want to hang up?',w).textContent);\n" \
-    " var r=b.closest&&b.closest('tr');make('p','muted',b.title.slice(8)+(r?', '+r.cells[2].textContent:''),w);\n" \
+    " w.setAttribute('aria-label',make('h2','',b.value==='Cancel'?'Cancel the callback?':'Are you sure you want to hang up?',w).textContent);\n" \
+    " var r=b.closest&&b.closest('tr');make('p','muted',b.title.slice(-6)+(r?', '+r.cells[2].textContent:''),w);\n" \
     " p=make('p','bottom','',w);p.style.justifyContent='flex-end';y=button('Yes',p);y.className='hup';n=button('No',p);n.className='no secondary';\n" \
     " y.onclick=function(){y.disabled=true;b.form.submit();};n.onclick=close;\n" \
     " pop.onclick=function(e){if((e||window.event).target===pop)close();};\n" \

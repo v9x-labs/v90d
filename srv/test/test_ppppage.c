@@ -1,5 +1,5 @@
 /* The PPP pages (ppppage.h): the table of options, the counters,
- * the last call and the log, from a session whose state is set here.
+ * callback and the log, from a session whose state is set here.
  *   test_ppppage           the checks
  *   test_ppppage DIR       and the pages as files in DIR */
 #include <stdio.h>
@@ -11,6 +11,8 @@
 #include "../ppppage.c"
 
 static srv_t line[2];
+static st_back_t cb[2];
+const st_back_t *callback_view(int port) { return &cb[port]; }
 
 static char h[HTTPD_BODY_MAX];
 static const char *dir;
@@ -87,12 +89,33 @@ static ppp_t *begin(ppp_config_t *c)
 
 static void test_words(void)
 {
-    ppp_config_t c; const char *m;
-    begin(&c); PAGE(0);
-    m = strstr(h, "<main>"); CHECK(m != NULL); if (!m) return;
-    CHECK(!strstr(m, "aller") && !strstr(m, "PPP server") && !strstr(m, "PPP client"));
-    CHECK(!strstr(m, " box") && !strstr(m, "Box") && !strstr(m, "Why"));
-    CHECK(strstr(m, "Connected since 14:21:18 UTC, for 04:10") != NULL);
+    ppp_config_t c; const char *m; int k;
+    static const struct { int why, required, source, is_id; const char *number, *has[3]; } T[ST_BACK_COUNT] = {
+        [ST_BACK_NONE] = { 0, 0, 0, 0, "", { "" } },
+        [ST_BACK_AGREED] = { 0, 0, ST_BACKSRC_CLIENT, 0, "5551234", { "Callback agreed, guest3 at 5551234 on line 1</td>", "Source</th><td>Client<", "call 12, under way" } },
+        [ST_BACK_WAITING] = { ST_WHY_NO_ANSWER, 1, ST_BACKSRC_RADIUS, 0, "5551234", { "Waiting to call back guest3 at 5551234 on line 1, try 2 of 3 in 30 s (no answer)</td>", ">Required<", ">Users<" } },
+        [ST_BACK_CALLING] = { 0, 2, ST_BACKSRC_RADIUS, 1, "<sales>", { "Calling back guest3 at ID &lt;sales&gt; on line 1, for 00:04", ">ID &lt;sales&gt;<", ">RADIUS<" } },
+        [ST_BACK_LOGIN] = { 0, 0, 0, 0, "", { "Called back guest3 at 202 on line 1, logging in &middot; 14:20:31", ">Line<", "Line 1, call 13" } },
+        [ST_BACK_UP] = { 0, 0, 0, 0, "", { "<i class=led></i>Connected, called back guest3 at 202 on line 1", ">Optional<", "1 of 3" } },
+        [ST_BACK_DONE] = { 0, 0, 0, 0, "", { ">Called back guest3 at 202 on line 1", "" } },
+        [ST_BACK_UNUSED] = { ST_WHY_DECLINED, 0, 0, 0, "", { "No callback: the client declined &middot; 14:20:31", "" } },
+        [ST_BACK_REFUSED] = { ST_WHY_NUMBER, 0, ST_BACKSRC_CLIENT, 0, "5551234", { "<span class=fail>Callback refused: 5551234 is not the number of line 1 (202)</span>", "" } },
+        [ST_BACK_GIVEN_UP] = { ST_WHY_BUSY, 0, 0, 0, "", { "<span class=fail>Callback given up: line in use, 1 tries</span>", "" } },
+        [ST_BACK_FAILED] = { ST_WHY_OTHER_USER, 0, 0, 0, "", { "<span class=fail>Callback failed: another user logged in</span>", "" } } };
+    size_t i;
+    for (k = ST_BACK_NONE; k < ST_BACK_COUNT; k++) {
+        begin(&c); memset(&cb[0], 0, sizeof cb[0]);
+        cb[0].state = k; cb[0].why = T[k].why; cb[0].line = 1; cb[0].source = T[k].source; cb[0].is_id = T[k].is_id; cb[0].required = T[k].required; cb[0].asked = 7;
+        strcpy(cb[0].user, "guest3"); strcpy(cb[0].number, T[k].number); strcpy(cb[0].line_number, "202");
+        cb[0].first = 12; cb[0].second = 13; cb[0].tries = 1; cb[0].in_s = 30; cb[0].for_s = 4; cb[0].at_utc = 1798554031u;
+        PAGE(0);
+        m = strstr(h, "<main>"); CHECK(m != NULL); if (!m) return;
+        CHECK(!strstr(m, "aller") && !strstr(m, "PPP server") && !strstr(m, "PPP client"));
+        CHECK(!strstr(m, " box") && !strstr(m, "Box") && !strstr(m, "Why"));
+        if (!k) CHECK(strstr(m, "Connected since 14:21:18 UTC, for 04:10") != NULL);
+        CHECK_EQ_I(strstr(m, "<section id=callback>") != NULL, k != ST_BACK_NONE);
+        for (i = 0; i < 3 && T[k].has[i]; i++) { CHECK(strstr(m, T[k].has[i]) != NULL); if (!strstr(m, T[k].has[i])) printf("    \"%s\" in state %d\n", T[k].has[i], k); }
+    }
     /* no call, and a call without PPP */
     begin(&c); line[0].in_call = 0; PAGE(0);
     CHECK(strstr(h, "No call") && !strstr(h, "<h2>Counters") && !strstr(h, "Last call"));
@@ -160,6 +183,7 @@ static void test_counters(void)
     IS("Echo", "48 sent, 48 answered, last after 182 ms|0|");
     /* figures as large as they get, and the page still fits */
     memset(k, 0xff, sizeof *k); memset(b, 0xff, sizeof *b); b->comp_tx = b->comp_rx = PPP_COMP_DEFLATE; k->auth_result = 1; memset(p->peer_name, '<', PPP_NAME_MAX);
+    memset(&cb[0], 0, sizeof cb[0]); cb[0].state = ST_BACK_WAITING; cb[0].line = 1; cb[0].why = ST_WHY_BUSY; cb[0].tries = 2; memset(cb[0].user, '&', CFG_NAME_MAX); memset(cb[0].number, 0xff, sizeof cb[0].number - 1);
     PAGE(0); printf("  largest status page %d of %d octets\n", (int)strlen(h), HTTPD_BODY_MAX);
 }
 
@@ -225,7 +249,7 @@ static void test_result(void)
     /* options of the link: turned down for their reasons, one way only, and one that is not known */
     add(14, 0, 10, 0xc021, 1, 5, "0206000a0000 0408c02500000064 0702 0802 0304c023 0d0306 1104064e 1202 0903ff");
     add(14, 1, 10, 0xc021, 4, 5, "0408c02500000064 0702 0304c023 0d0306 1104064e 1202 0903ff");
-    CHECK(row(14, "Link quality (LQR)", "yes", "-", "Refused, by server: not supported")); CHECK(row(14, "Callback (CBCP)", "CBCP", "-", "Refused, by server: not supported"));
+    CHECK(row(14, "Link quality (LQR)", "yes", "-", "Refused, by server: not supported")); CHECK(row(14, "Callback (CBCP)", "CBCP", "-", "Refused, by server: callback is off"));
     CHECK(row(14, "Multilink (MRRU)", "1614", "-", "Refused, by server: multilink is off")); CHECK(row(14, "Option 9", "1 octets", "-", "Refused, by server: not supported"));
     CHECK(row(14, "PFC", "yes", "-", "Refused, by server: turned off")); CHECK(row(14, "ACFC", "yes", "-", "No answer")); CHECK(row(14, "Login of the server", "PAP", "-", "Refused, by server: not supported"));
     add(14, 0, 10, 0xc021, 1, 6, "0206000a0000 0802"); add(14, 1, 10, 0xc021, 2, 6, "0206000a0000 0802"); CHECK(row(14, "ACFC", "yes", "-", "Granted, to client only"));
@@ -284,7 +308,7 @@ static void test_version(void)
 {
     ppp_config_t c; begin(&c); line[0].status.calls_total = 19; version_client(20);
     CHECK(row(20, "MTU (MRU)", "-", "-", "Not asked, 1500 by default")); CHECK(row(20, "ACCM", "0", "0", "Granted, none escaped")); CHECK(row(20, "Magic", "yes", "yes", "Granted"));
-    CHECK(row(20, "PFC, ACFC", "yes", "yes", "Granted, both ways")); CHECK(row(20, "Callback (CBCP)", "CBCP", "-", "Refused, by server: not supported"));
+    CHECK(row(20, "PFC, ACFC", "yes", "yes", "Granted, both ways")); CHECK(row(20, "Callback (CBCP)", "CBCP", "-", "Refused, by server: callback is off"));
     CHECK(row(20, "Client software", "MSRASV5.10", "-", "Info")); CHECK(row(20, "Method", "-", "MS-CHAP v2", "Granted, user guest accepted"));
     CHECK(row(20, "Client IP", "0.0.0.0", "-", "Changed, 192.0.2.2")); CHECK(row(20, "Server IP", "-", "192.0.2.1", "Granted")); CHECK(row(20, "DNS 1", "0.0.0.0", "-", "Changed, 192.0.2.1"));
     CHECK(row(20, "DNS 2", "0.0.0.0", "-", "Refused, by server: none set")); CHECK(row(20, "VJ header compression", "16", "-", "Refused, by server: turned off"));

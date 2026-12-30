@@ -26,6 +26,7 @@ typedef struct {
     int      tunnel;            /* 1 = all accepts, 2 = mismatched tags, 3 = logins only */
     int      no_ma;             /* answer without a Message-Authenticator */
     int      no_keys;           /* accept MS-CHAP without the MPPE keys */
+    const char *back, *back_id; /* Callback-Number and Callback-Id of an accept, NULL or "" = none */
     int      no_success;        /* accept MS-CHAPv2 without MS-CHAP2-Success */
     int      service;           /* above 0: the Service-Type of an accept */
     int      login_service;     /* the same, for a login only (not a Call Check) */
@@ -160,6 +161,8 @@ static size_t radsrv_answer(radsrv_t *f, const uint8_t *req, size_t n, uint8_t *
         radius_hide(v1keys, 24, sk, sl, req + 4, s);
         radsrv_put_ms(o, &on, 12, s, 32);
     }
+    if (ok && f->back && f->back[0]) radsrv_put(o, &on, 19, (const uint8_t *)f->back, strlen(f->back));
+    if (ok && f->back_id && f->back_id[0]) radsrv_put(o, &on, 20, (const uint8_t *)f->back_id, strlen(f->back_id));
     v = radsrv_attr(req, n, 6, 0, &vl);
     i = f->login_service && v && vl == 4 && v[3] == 2 ? f->login_service : f->service;
     if (ok && i > 0) {

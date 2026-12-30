@@ -61,7 +61,7 @@ static uint8_t xfer(void *ctx, uint8_t out)
         if (out > 127) c->bad++;
         c->addr = out & 127; c->phase = 2; break;
     default:
-        if (c->ctl & 0x40) in = reg_read(c, c->addr); else reg_write(c, c->addr, out);
+        if (c->ctl & 0x40) { in = reg_read(c, c->addr); if (c->on_read) c->on_read(c, c->addr); } else reg_write(c, c->addr, out);
         c->phase = 0; break;
     }
     return in;

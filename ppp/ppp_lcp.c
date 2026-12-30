@@ -200,6 +200,8 @@ static int lcp_judge(ppp_fsm_t *f, uint8_t type, const uint8_t *val, size_t vlen
             return PPP_CONF_REJ;
         p->pend_acfc = 1;
         return PPP_CONF_ACK;
+    case LCP_OPT_CALLBACK:
+        return cb_judge(p, val, vlen, sugg, slen);
     case LCP_OPT_SHORT:
         if (vlen != 0)
             return PPP_CONF_REJ;
@@ -232,6 +234,7 @@ static int lcp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
     p->pend_accm = 0xffffffffu;
     p->pend_magic = 0;
     p->pend_pfc = p->pend_acfc = 0;
+    p->pend_cb = 0;
     p->pend_mrru = 0;
     p->pend_short = p->pend_disc_n = 0;
 
@@ -417,6 +420,7 @@ static void lcp_up(ppp_fsm_t *f)
 
     p->echo_timer = 0;
     p->echo_pending = 0;
+    p->cb_state = CB_OFF;
     p->auth_proto = p->w_auth;
     p->auth_done = p->auth_ok = 0;
     p->login_wait = 0;          /* (a login handed to check_cb belongs to the last LCP) */

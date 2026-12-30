@@ -794,13 +794,14 @@ static void worst(cfg_t *c)
     c->ppp_peer = IP(192, 168, 100, 102);
     c->dns[0] = IP(208, 167, 222, 222);
     c->dns[1] = IP(208, 167, 220, 220);
-    c->auth = CFG_AUTH_LOGIN; c->logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP; c->multilink = 1;
+    c->auth = CFG_AUTH_LOGIN; c->logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP; c->callback = 1; c->multilink = 1; c->callback_wait = 255; c->callback_number = CFG_BACKNUM_MATCH;
     c->status_port = 65535;
     c->log_level = CFG_LOG_DEBUG;
     c->n_users = CFG_MAX_USERS;
     for (i = 0; i < CFG_MAX_USERS; i++) {
         memset(c->users[i].name, 0x80 + i, CFG_NAME_MAX);
         memset(c->users[i].secret, 0x01 + i, CFG_SECRET_MAX);
+        c->users[i].back = CFG_BACK_OPTIONAL;
         c->users[i].two_links = 1;
     }
     memset(c->line_number, '8', CFG_NUMBER_MAX);
@@ -812,6 +813,10 @@ static void worst(cfg_t *c)
     { int k; for (k = 0; k < CFG_NETS_MAX; k++) { c->serial_allow[k].addr = 0xC0A86480u + ((uint32_t)k << 8); c->serial_allow[k].mask = 0xFFFFFF80u; } }
     memcpy(c->port2.serial_allow, c->serial_allow, sizeof c->serial_allow);
     c->serial_port = 65533; c->port2.serial_port = 65534;
+    c->standby_voltage = c->port2.standby_voltage = 47;
+    c->ring_cadence = c->port2.ring_cadence = CFG_CADENCE_EU; c->ring_25hz = c->port2.ring_25hz = 1; c->cid_format = c->port2.cid_format = 12;
+    c->cid_start = c->port2.cid_start = c->cid_stop = c->port2.cid_stop = 5;
+    c->cid_date = c->port2.cid_date = 0; c->cid_called = c->port2.cid_called = c->cid_type = c->port2.cid_type = 1;
     { int k; for (k = 0; k < CFG_NUMS_MAX; k++) snprintf(c->serial_numbers[k], sizeof c->serial_numbers[k], "_444444%c%c[0-9].", '0' + k / 10, '0' + k % 10); }
     memcpy(c->port2.serial_numbers, c->serial_numbers, sizeof c->serial_numbers);
     memset(c->radius_secret, 0xfe, CFG_SECRET_MAX);
@@ -825,6 +830,9 @@ static void worst(cfg_t *c)
     memset(c->fax_post_url, 'u', CFG_DIAG_URL_MAX); memcpy(c->fax_post_url, "ftp://", 6); c->fax_post_url[30] = '/';
     memset(c->fax_post_user, '"', CFG_SECRET_MAX); memset(c->fax_post_secret, '"', CFG_SECRET_MAX);
     c->fax_post_delete = 1; c->fax_keep = 8760; c->fax_pages = 99;
+    c->call_on = 1; memset(c->call_number[0], '4', CFG_SVC_NUMBER_MAX); memset(c->call_number[1], '3', CFG_SVC_NUMBER_MAX);
+    c->call_rings = 10; c->call_identity = 2;
+    memset(c->call_from, '9', CFG_CALL_FROM_MAX); memset(c->call_name, '"', CFG_CALL_NAME_MAX);
     strcpy(c->time_zone, "<+0530>-05:30:00<+0630>-06:30:00,M10.5.0,M3.5.0");
     c->ntp = CFG_NTP_SERVERS; c->ntp_serve = 1; memset(c->ntp_server[0], 'n', CFG_SVC_HOST_MAX); memset(c->ntp_server[1], 'm', CFG_SVC_HOST_MAX);
     for (i = 0; i < CFG_PROFILES; i++) {
@@ -1010,7 +1018,7 @@ static void test_load(void)
     CHECK_EQ_I(c.mru, 1400);
     CHECK_EQ_I(put_file(tmp, big, CFG_FILE_MAX + 1), 0);
     CHECK_EQ_I(cfg_load(&c, tmp, err, sizeof err), CFG_ERR);
-    CHECK(strstr(err, "build/test_config.tmp: file is larger than 17408 bytes") != NULL);
+    CHECK(strstr(err, "build/test_config.tmp: file is larger than 18432 bytes") != NULL);
     CHECK(memcmp(&c, &d, sizeof c) == 0);
 
     /* something that exists but cannot be read as a file */
@@ -2012,6 +2020,88 @@ static void test_ppp_keys(void)
     }
 }
 
+/* [calling]: off, written only when something is set, and a port's number
+ * is no other's */
+static void test_calling(void)
+{
+    static char text[CFG_TEXT_MAX];
+    static const char whole[] = "\n[calling]\nenabled = on\nport1_number = \"5550101\"\nport2_number = \"5550102\"\nrings = 4\n"
+        "identity = private\nnumber = \"5550100\"\nname = \"FRONT \\\"DESK\\\"\"\n";
+    static const struct { const char *text; const char *what; } wrong[] = {
+        { "[calling]\nport1_number = 1\n", "t.conf:2: [calling] port1_number: 2 to 15 digits, or empty" },
+        { "[calling]\nport2_number = 12a\n", "t.conf:2: [calling] port2_number: 2 to 15 digits, or empty" },
+        { "[calling]\nport1_number = 1234567890123456\n", "t.conf:2: [calling] port1_number: number is longer than 15 octets" },
+        { "[calling]\nport1_number = 8002273425\n", "t.conf:2: [calling] port1_number: 8002273425 is a number the box answers itself" },
+        { "[line2]\nnumber = 5550100\n[calling]\nport1_number = 555\n", "t.conf:4: [calling] port1_number: 555 is the number port 2 answers, or begins it" },
+        { "[services]\nservice = 5550100 a.example:23 raw A\n[calling]\nport2_number = 5550100\n", "t.conf:4: [calling] port2_number: 5550100 is listed under [services]" },
+        { "[status]\nadmin_password = test\n[fax]\nnumber = 5550100\n[calling]\nport1_number = 5550\n", "t.conf:6: [calling] port1_number: 5550 is the fax number, or begins it" },
+        { "[calling]\nport1_number = 11\nport2_number = 11\n", "t.conf:3: [calling] port2_number: 11 is port1_number too" },
+        { "[calling]\nrings = 11\n", "t.conf:2: [calling] rings: 11 is out of range 1..10" },
+        { "[calling]\ncaller_id = mdmf\n", "t.conf:2: unknown key 'caller_id' in [calling]" },
+        { "[calling]\nidentity = hidden\n", "t.conf:2: [calling] identity: 'hidden' is not one of: shown, private, unavailable" },
+        { "[calling]\nnumber = +15550100\n", "t.conf:2: [calling] number: digits only" },
+        { "[calling]\nname = \"a\\x07\"\n", "t.conf:2: [calling] name: printable ASCII only" },
+    };
+    cfg_t c, d; size_t i;
+    cfg_default(&c);
+    CHECK(!c.call_on && !c.call_number[0][0] && c.call_rings == 6);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0); CHECK(strstr(text, "[calling]") == NULL);
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        CHECK_EQ_I(parse(&c, wrong[i].text), CFG_ERR);
+        if (strncmp(err, wrong[i].what, strlen(wrong[i].what))) printf("    case %u: got \"%s\"\n", (unsigned)i, err);
+        CHECK(strncmp(err, wrong[i].what, strlen(wrong[i].what)) == 0);
+    }
+    CHECK_EQ_I(parse(&c, whole + 1), CFG_OK);
+    CHECK_EQ_S(c.call_name, "FRONT \"DESK\"");
+    CHECK(cfg_write(&c, 0, text, sizeof text) > 0); CHECK(strstr(text, whole) != NULL);
+    CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+}
+
+/* [line], [line2]: what a line rings with; written only when it is not the
+ * default, and the region decides what is left open */
+static void test_ringing(void)
+{
+    static char text[CFG_TEXT_MAX];
+    static const char keys[] = "standby_voltage = 30\ncadence = us\nring_frequency = 25\ncaller_id = etsi_reversal\ndtmf_start = A\n"
+        "dtmf_stop = hash\nsend_date = off\nsend_called = on\nsend_type = on\n";
+    static const struct { const char *text, *what; } wrong[] = {
+        { "[line]\nstandby_voltage = 29\n", "t.conf:2: [line] standby_voltage: 29 is out of range 30..48" },
+        { "[line2]\nstandby_voltage = 49\n", "t.conf:2: [line2] standby_voltage: 49 is out of range 30..48" },
+        { "[line]\ncadence = uk\n", "t.conf:2: [line] cadence: 'uk' is not one of: region, us, eu" },
+        { "[line2]\nring_frequency = 50\n", "t.conf:2: [line2] ring_frequency: '50' is not one of: 20, 25" },
+        { "[line]\ncaller_id = fsk\n", "t.conf:2: [line] caller_id: 'fsk' is not one of: region, off or a format that Line Settings has" },
+        { "[line]\ndtmf_stop = *\n", "t.conf:2: [line] dtmf_stop: '*' is not one of: default, A, B, C, D, hash" },
+        { "[line2]\nsend_called = yes\n", "t.conf:2: [line2] send_called: 'yes' is not one of: on, off" },
+    };
+    cfg_t c, d, v; size_t i; int p;
+    char t[600];
+    cfg_default(&c);
+    CHECK(cfg_write(&c, 0, text, sizeof text) > 0);
+    CHECK(!strstr(text, "voltage") && !strstr(text, "cadence") && !strstr(text, "ring_frequency") && !strstr(text, "caller_id") && !strstr(text, "send_"));
+    for (i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        CHECK_EQ_I(parse(&c, wrong[i].text), CFG_ERR);
+        if (strncmp(err, wrong[i].what, strlen(wrong[i].what))) printf("    case %u: got \"%s\"\n", (unsigned)i, err);
+        CHECK(strncmp(err, wrong[i].what, strlen(wrong[i].what)) == 0);
+    }
+    /* the region of each line */
+    CHECK_EQ_I(parse(&c, "[line2]\ntones = eu\n"), CFG_OK);
+    for (p = 0; p < 2; p++) {
+        cfg_for_port(&c, p, &v);
+        CHECK_EQ_I(cfg_ring_eu(&v), p); CHECK_EQ_I(cfg_cid(&v), p ? CFG_CID_ETSI : CFG_CID_MDMF);
+        CHECK_EQ_I(v.standby_voltage, 48);
+    }
+    /* the second line's own values beside the first one's defaults */
+    snprintf(t, sizeof t, "[line2]\ntones = eu\n%s", keys);
+    CHECK_EQ_I(parse(&c, t), CFG_OK);
+    cfg_for_port(&c, 1, &v);
+    CHECK(v.standby_voltage == 30 && !cfg_ring_eu(&v) && cfg_cid(&v) == 6 && v.cid_start == 1 && v.cid_stop == 5);
+    CHECK(!v.cid_date && v.cid_called && v.cid_type && v.ring_25hz);
+    cfg_for_port(&c, 0, &v);
+    CHECK(v.standby_voltage == 48 && v.cid_format == CFG_CID_REGION && v.cid_date && !v.ring_25hz);
+    CHECK(cfg_write(&c, 0, text, sizeof text) > 0); CHECK(strstr(text, keys) != NULL && strstr(text, keys) > strstr(text, "[line2]"));
+    CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+}
+
 /* [system] time_zone */
 static void test_time_zone(void)
 {
@@ -2056,12 +2146,39 @@ static void test_ntp(void)
     CHECK_EQ_I(parse(&d, text), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
 }
 
+static void test_callback(void)
+{
+    static const char *const bad[] = { "callback=", "callback=5550101", "callback=caller", "callback=option", "callback=requiredx", "callback=required x", "back=required", "callback=none" };
+    static char t[CFG_TEXT_MAX]; cfg_t c, d; char err[200], line[200]; size_t i; int n;
+    static const char ok[] = "[ppp]\nauth = chap\ncallback = on\nuser = alice wonderland callback=required\nuser = bob \"\" callback=optional\nuser = carol sample\nuser = dave sample callback=off\n";
+    CHECK_EQ_I(cfg_parse(&c, "t", ok, strlen(ok), err, sizeof err), CFG_OK);
+    CHECK(c.callback == 1 && c.users[0].back == CFG_BACK_REQUIRED && c.users[1].back == CFG_BACK_OPTIONAL && !c.users[2].back && !c.users[3].back); CHECK_EQ_I(c.callback_number, CFG_BACKNUM_SHOW);
+    n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0);
+    CHECK_EQ_I(cfg_parse(&d, "t", t, (size_t)n, err, sizeof err), CFG_OK); CHECK(memcmp(&c, &d, sizeof c) == 0);
+    CHECK(strstr(t, " callback=required\n") && strstr(t, " callback=optional\n") && !strstr(t, "callback=off") && !strstr(t, "callback_number"));
+    CHECK_EQ_I(cfg_parse(&c, "t", "[ppp]\ncallback_number = match\n", 30, err, sizeof err), CFG_OK); CHECK_EQ_I(c.callback_number, CFG_BACKNUM_MATCH);
+    CHECK(cfg_write(&c, 1, t, sizeof t) > 0 && strstr(t, "\ncallback_number = match\n"));
+    CHECK(cfg_parse(&c, "t", "[ppp]\ncallback_number = line\n", 29, err, sizeof err) != CFG_OK);
+    for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+        snprintf(line, sizeof line, "[ppp]\nuser = alice wonderland %s\n", bad[i]);
+        CHECK(cfg_parse(&c, "t", line, strlen(line), err, sizeof err) != CFG_OK);
+    }
+    /* the wait: 3 unless set, and then not in the file */
+    CHECK_EQ_I(cfg_parse(&c, "t", "[ppp]\ncallback_wait = 255\n", 26, err, sizeof err), CFG_OK); CHECK_EQ_I(c.callback_wait, 255);
+    CHECK(cfg_write(&c, 1, t, sizeof t) > 0 && strstr(t, "\ncallback_wait = 255\n"));
+    CHECK(cfg_parse(&c, "t", "[ppp]\ncallback_wait = 2\n", 24, err, sizeof err) != CFG_OK && strstr(err, "callback_wait: 2 is out of range 3..255"));
+    CHECK(cfg_parse(&c, "t", "[ppp]\ncallback_wait = 256\n", 26, err, sizeof err) != CFG_OK);
+    cfg_default(&c); CHECK(c.callback == 0 && c.callback_wait == 3); CHECK(cfg_write(&c, 1, t, sizeof t) > 0 && !strstr(t, "callback"));
+}
+
 int main(void)
 {
-    test_ppp_keys(); test_links();
+    test_ppp_keys();
+    test_callback(); test_links();
     test_defaults();
     test_diag();
     test_fax();
+    test_calling(); test_ringing();
     test_time_zone();
     test_ntp();
     test_radius();

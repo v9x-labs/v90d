@@ -123,9 +123,41 @@ typedef enum {
     PPP_END_ENCRYPT_REQUIRED,  /* encryption is required but MPPE was not agreed */
     PPP_END_MPPE_LOST,         /* the peer's MPPE count does not move
                                   (ppp_mppe_rx_late) */
+    PPP_END_CALLBACK,          /* callback agreed: we ended the link to call back */
+    PPP_END_CALLBACK_REFUSED,  /* the user is to be called back and that was not agreed,
+                                  or callback_cb turned the login away */
     PPP_END_LINKS,             /* the client has as many links as its user may have */
     PPP_END_MEMORY             /* no memory for the fragments of a second link */
 } ppp_end_t;
+
+/* Callback (RFC 1570 2.3; CBCP). With ppp_config_t.callback the peer's LCP
+ * option 13 is taken with operation 0, 3 or 6. After each accepted login
+ * callback_cb says what this user may have. Once callback is agreed the link
+ * is ended, by the peer after CBCP, else by us (PPP_END_CALLBACK), and the
+ * owner reads ppp_callback() and places the call. */
+#define PPP_CB_NUMBER_MAX 40    /* octets of a number kept, as it was given */
+#define PPP_CB_BY_LOGIN 0      /* operation: the login says where */
+#define PPP_CB_E164     3      /* the message is the number */
+#define PPP_CB_CBCP     6      /* negotiated by CBCP after the login */
+/* allow, what CBCP offers. With ANY or SET a client may answer with either. */
+#define PPP_CB_NO   1u         /* to go on without callback */
+#define PPP_CB_ANY  2u         /* callback, and the user may give a number */
+#define PPP_CB_SET  4u         /* callback, the server knows where */
+typedef struct {
+    uint8_t allow;             /* PPP_CB_NO and so on; 0: no callback */
+    uint8_t agreed;
+    uint8_t delay_s;           /* before the call, as the peer asked */
+    char    number[PPP_CB_NUMBER_MAX + 1];     /* ppp_callback_text() of the number the peer gave, "" none */
+} ppp_callback_t;
+/* The n octets at a, up to a NUL: a telephone number as somebody gave it, any
+ * octets. One that is too long is cut and ends in ~. */
+static inline void ppp_callback_text(char out[PPP_CB_NUMBER_MAX + 1], const uint8_t *a, size_t n)
+{
+    size_t k = 0;
+    for (; n > 0 && *a && k < PPP_CB_NUMBER_MAX; a++, n--) out[k++] = (char)*a;
+    if (n > 0 && *a) out[k - 1] = '~';
+    out[k] = 0;
+}
 
 /* Multilink (RFC 1990). With ppp_config_t.multilink each link offers it, and
  * a second link that logs in as the same user with the same endpoint
@@ -343,6 +375,13 @@ typedef struct {
      * RFC 1144), neither asked for nor taken. Default (0): asked for (16
      * slots) and given to a peer that asks for it, each way on its own */
     uint8_t  no_vj;
+    /* callback (ppp_callback_t) */
+    uint8_t  callback;         /* nonzero: the peer may ask for it */
+    /* after each accepted login: fill allow (cb is all 0 before). Returns -1
+     * to end the link. NULL: no callback for anybody */
+    int (*callback_cb)(void *ctx, const char *user, ppp_callback_t *cb);
+    /* nonzero: number, as the peer gave it, is taken. NULL: any is */
+    int (*callback_to)(void *ctx, const char *number);
     /* multilink */
     uint8_t  multilink;        /* nonzero: offered and taken. Needs a login */
     uint8_t  disc_n;           /* our endpoint discriminator: its class, then the */
@@ -665,6 +704,13 @@ struct ppp {
     uint8_t  login_user[PPP_NAME_MAX];     /* as it came, and kept: peer_name is for the log */
     uint8_t  login_val[PPP_LOGIN_VAL_MAX];
 
+    /* callback */
+    ppp_callback_t cb;
+    uint8_t  pend_cb;          /* the operation the peer asked for plus 1, 0 = none */
+    char     cb_asked[PPP_CB_NUMBER_MAX + 1];
+    uint8_t  cb_state, cb_id, cb_tries;
+    uint32_t cb_timer;
+
     uint32_t vj_lost_seen;     /* frames lost on the way in, as last told to VJ */
     size_t   comp_queue;       /* ppp_set_comp_queue() */
 
@@ -773,6 +819,10 @@ void ppp_tick(ppp_t *p, uint32_t ms);
 void ppp_auth_done(ppp_t *p, uint32_t serial, int verdict, const ppp_login_keys_t *k);
 /* the serial of the login waiting for ppp_auth_done, 0 = none */
 uint32_t ppp_auth_pending(const ppp_t *p);
+
+/* 1, the number and the delay in seconds when callback was agreed in this
+ * session (also after it has ended), else 0 */
+int ppp_callback(const ppp_t *p, char number[PPP_CB_NUMBER_MAX + 1], unsigned *delay_s);
 
 /* Mix caller-provided randomness into the nonce generator. */
 void ppp_add_entropy(ppp_t *p, const uint8_t *data, size_t n);

@@ -254,6 +254,61 @@ With Links at 1 a second line of the same computer is hung up, and also when
 there is no memory left for it; the first one goes on. Another computer that
 logs in with the same name gets a connection of its own.
 
+## Calling
+
+Under Phone Lines > Calling the box can call the modem or telephone on one of
+its ports: Dial takes the number and whose number is shown as the caller ID.
+When a modem answers, the box is the calling modem (V.34 at most) and serves
+it like a caller. A port with a **number** can also be dialed from
+the other port: the two are joined inside the box, and the caller hears
+ringback, busy tone, or congestion tone when nobody answers. Calling is
+off by default. The HT801, HT802, HT812 and the PHONE port of the HT813 ring,
+each with the voltage of its original firmware. It has been tried on an HT802
+with one two-channel line chip, and not yet on the HT801, the HT813 and the
+HT802 with two line chips. The OBi200 does not ring yet, and has no page and no
+settings for it.
+
+What a line rings with is its own, under Phone Lines > Line Settings: the
+standby voltage, the rhythm, the ring frequency and the caller ID. The line's
+region, North America or Europe, gives the defaults: 2 s of ringing in 6 s and
+caller ID as Bell 202 with number and name, or 1 s in 5 s and ETSI data, both
+after the first ring. The ring frequency is 20 Hz in both, and can be set to
+25 Hz.
+
+**Caller ID** is sent as Bell 202 (single or multiple data message, ANSI
+practice), as V.23 to ETSI EN 300 659-1 and -3 after the first ring or before
+it (ring pulse, tone, or polarity reversal), as DTMF digits at the same times,
+or as the United Kingdom, Japan (NTT), Denmark, Sweden and Finland, or Brazil
+have it. Besides the number and name it can carry the date and time, the number
+called, and the mark of a data call, where the format has a field for them;
+DTMF and Japan have none. For DTMF the first and the last digit can be set.
+AT+VCID on a serial port does not depend on the format. The status page
+and the call log show the calls placed, with both numbers and the result.
+
+## Callback
+
+A user can be called back after logging in: the first call ends, the server
+calls the same line, and the same user has to log in again. It is off by default
+and needs Calling. Turn it on on Internet / PPP. On Users each user has a
+**Callback** field: with **Optional** the client is called back when it asks for
+it, with **Required** always, and the user cannot get in without it. When a
+callback is not possible (Calling is off, one is under way already), an optional
+one is not offered and the call goes on, and a required one ends the call. While
+the switch is off, all users log in without callback.
+
+The client asks with the LCP callback option (RFC 1570) or with CBCP, which also
+says how many seconds to wait before the call (0 to 255; the server waits at
+least the time set, 3 by default). A RADIUS server orders callback with
+Service-Type Callback-Framed, which is always required. A number from the client
+or from RADIUS (Callback-Number, Callback-Id) is not dialled: the call goes to
+the line of the first call, and the number is shown and logged. With **Callback
+number** set to **Must match the line** it has to be the number that the line
+has under Calling, else the callback is refused. A line in use or not answered
+is tried three times, 30 seconds apart, and a user is called back at most five
+times in ten minutes. The call log names the other call of the two. With RADIUS
+accounting on each of the two is a session of its own, and the first ends with
+Acct-Terminate-Cause 16 (Callback).
+
 ## Fax
 
 Set a **fax number** on Status > Fax and a fax machine that dials it, on
@@ -396,7 +451,8 @@ list may be empty. The line never waits for the server: other calls and
 the pages go on while it thinks.
 
 An accept may name the service it is for (Service-Type). Only PPP is given:
-Framed-User and no Service-Type at all are taken; an accept for anything
+Framed-User and no Service-Type at all are taken, and Callback-Framed-User
+while callback is on; an accept for anything
 else (Login-User, Administrative-User and so on) counts as a reject, as RFC
 2865 asks, and the log says so. A `radius` number's check before the answer
 may also be accepted with Call-Check.
@@ -434,7 +490,8 @@ has one line to a connection.
 
 **Accounting** (RFC 2866) is a switch of its own on the same page, off until
 you turn it on, with its own port (1813). Each client's call is then reported
-when its IP comes up and when it ends, with the user, the address, the length,
+when its IP comes up or callback is agreed, and when it ends, with the user,
+the address, the length,
 the octets and packets each way and the reason for the end; and in between as
 often as the RADIUS server asks for the user (Acct-Interim-Interval) or as the
 page says. Each line of a multilink connection has a report of its own, with
@@ -541,9 +598,15 @@ While a computer is connected, a call to the port's number rings there: `RING`
 and RI. The box does not answer it; the computer does, with `ATA`, or by itself
 after `ATS0=1`. Then come `CONNECT`, DCD and the call's data. `+++` and `ATH`
 or DTR off hang up, and so does closing the connection. The commands are those
-of the dial-out modem but for `ATD`, which is an error: the box cannot ring its
-phone ports. The port's settings are the most a call may have, and the
-commands can only take from them.
+of the dial-out modem. After `AT+VCID=1` the first `RING` is followed by the
+date, the time and the number of the calling port (`NMBR = 5550101`, from
+Calling); `AT+VCID=2` gives the same as one message in hexadecimal.
+`ATD` with the number of a phone port rings that port, its own or the other
+one, and the modem there that answers is connected to the computer; `BUSY` and
+`NO ANSWER` say why not. It is an error for any other number, and while Calling
+is off or the box cannot ring its ports. S7, 50 seconds, counts the ringing too.
+The port's settings are the most a call may have, and the commands can only take
+from them.
 **A computer that is connected and does not answer leaves the caller ringing.**
 
 To keep the port's number for the box and give the computer numbers of its

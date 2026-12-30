@@ -1,6 +1,7 @@
 /* The PPP pages: see ppppage.h. */
 #include <string.h>
 #include "ppppage.h"
+#include "callback.h"
 #include "httpd.h"
 #include "page.h"
 #include "ppp_mppe.h"
@@ -63,6 +64,13 @@ static void counters(sbuf_t *b, const ppp_counters_t *k)
 
 /* the beginning of a link to a log, with room for more in its address */
 static void log_ref(sbuf_t *b, const char *file, int p, uint32_t call) { put(b, "<a href=\"/ppp/%s?port=%u&amp;call=%u", file, p + 1, call); }
+/* "Line 1, call 12", a link while its log is kept */
+static void call_name(sbuf_t *b, int p, uint32_t call)
+{
+    const int link = ppplog_count(p, call) != NULL;
+    if (link) { log_ref(b, "log", p, call); sb_puts(b, "\">"); }
+    put(b, link ? "Line %u, call %u</a>" : "Line %u, call %u", p + 1, call);
+}
 static int under_way(int p, uint32_t call) { return S[p]->in_call && call == S[p]->status.calls_total + 1u; }
 static const st_call_t *call_of(int p, uint32_t number)
 {
@@ -249,6 +257,37 @@ static void session(sbuf_t *b, int p, const ppp_status_t *st)
     put(b, "~</table></section>\n");
 }
 
+/* the last callback of a client on this line */
+static void callback_section(sbuf_t *b, int p)
+{
+    static const char *const src[] = { "Line", "RADIUS", "Client" }, *const by[] = { "", "Users", "RADIUS" };
+    static const char *const cells[] = { "</th><td>" };
+    const st_back_t *v = callback_view(p);
+    const st_call_t *c;
+    const char *number = v->number[0] ? v->number : v->line_number;
+    int st = v->state;
+
+    if (st == ST_BACK_NONE) return;
+    ppp_cells = cells;
+    sb_puts(b, "<section id=callback><h2>Callback<a href=\"/ppp#callback\">Settings</a></h2><table>\n");
+    put(b, st == ST_BACK_UP ? "^State|<i class=led></i>" : st >= ST_BACK_REFUSED ? "^State|<span class=fail>" : "^State|");
+    status_back_words(b, v, ST_WORDS_PAGE);
+    if (st >= ST_BACK_REFUSED) sb_puts(b, "</span>");
+    if (st == ST_BACK_CALLING) put(b, ", for %d", v->for_s);
+    else if (v->at_utc && st != ST_BACK_WAITING && st != ST_BACK_AGREED) put(b, " &middot; %t", v->at_utc);
+    put(b, "~^User|%h~^Client asked for|%s~", v->user, !v->asked ? "No callback" : v->asked == PPP_CB_CBCP + 1 ? "Callback (CBCP)" : "Callback");
+    if (number[0]) put(b, v->is_id && v->number[0] ? "^Number|ID %h~^Source|%s~" : "^Number|%h~^Source|%s~", number, src[v->source]);
+    put(b, v->required ? "^Callback|Required~^Required by|%s~" : "^Callback|Optional~", by[v->required]);
+    put(b, "^First call|");
+    call_name(b, p, v->first);
+    c = call_of(p, v->first);
+    if (under_way(p, v->first)) sb_puts(b, ", under way");
+    else if (c && c->start_time) put(b, ", ended %t", c->start_time + c->duration_s);
+    if (v->second) { put(b, "~^Called back|"); call_name(b, p, v->second); }
+    if (v->tries) put(b, "~^Try|%u of %u", v->tries, ST_BACK_TRIES);
+    put(b, "~</table></section>\n");
+}
+
 /* the newest call of the call log that had PPP, 0 without */
 static uint32_t last_call(int p)
 {
@@ -304,6 +343,9 @@ static int status_page(int p, char *buf, size_t cap)
     if (with && s->with_call) put(&b, "-%u-%u", s->with_call, st.links);
     sb_puts(&b, "\"><div class=head><h1>PPP</h1><span class=muted>Every 5 seconds &nbsp; | &nbsp; <a href=\"\">Refresh</a></span></div>");
     page_help(&b, HELP_STATUS);
+    if (callback_view(p)->state != ST_BACK_NONE)
+        put(&b, "<p><b>Callback</b><br>The client logs in and hangs up, then the server calls. That call is a call of its own and needs the same login again. "
+                "The server tries %u times, 30 seconds apart.</p>", ST_BACK_TRIES);
     if (with && s->with_call)
         sb_puts(&b, "<p><b>One connection, two lines</b><br>Both modems carry parts of the same packets. Login, address, compression and encryption are shared.</p>"
                     "<p><b>When a line ends</b><br>The connection goes on with the other one.</p>");
@@ -312,6 +354,7 @@ static int status_page(int p, char *buf, size_t cap)
         sb_puts(&b, p ? "<div class=tabs><a href=/ppp/status>Line 1</a><a class=sel>Line 2</a></div><br>"
                       : "<div class=tabs><a class=sel>Line 1</a><a href=/ppp/status2>Line 2</a></div><br>");
     session(&b, p, with ? &st : NULL);
+    callback_section(&b, p);
     sb_puts(&b, PAGE_RAIL_END);
     if (with) {
         if (s->with_call) links(&b, p);
@@ -366,7 +409,7 @@ enum { COL_CLIENT = 10, COL_SERVER = 46 };      /* where the file's columns begi
 /* the heading over the lines of a protocol */
 static void heading(sbuf_t *b, uint16_t proto, int text)
 {
-    static const char *const what[PPPLOG_GROUPS] = { "", ", link", ", login", ", compression", ", addresses" };
+    static const char *const what[PPPLOG_GROUPS] = { "", ", link", ", login", ", compression", ", addresses", ", callback" };
     char pr[8];
     put(b, text ? "\n%s%s\n" : "<tr class=g><td colspan=3>%s%s~", ppp_proto_name(proto, pr), what[ppplog_group(proto)]);
 }
@@ -387,7 +430,7 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
 
 #define HELP_LOG \
     "<details class=adv><summary>What the words mean</summary><section><div class=\"help cols\">" \
-    "<p><b>LCP</b> sets up the link<br><b>PAP, CHAP, MS-CHAP</b> login<br><b>IPCP</b> addresses, DNS, WINS<br><b>CCP</b> compression and encryption</p>" \
+    "<p><b>LCP</b> sets up the link<br><b>PAP, CHAP, MS-CHAP</b> login<br><b>CBCP</b> callback<br><b>IPCP</b> addresses, DNS, WINS<br><b>CCP</b> compression and encryption</p>" \
     "<p><b>Request</b> wants these settings<br><b>Ack</b> agrees to all<br><b>Nak</b> knows the option, wants this value instead<br><b>Reject</b> leave the option out</p>" \
     "<p><b>MTU</b> (MRU) largest packet its sender takes, 1500 unless asked otherwise<br><b>ACCM</b> control characters that are escaped, 0 = none<br>" \
     "<b>Auth</b> login method<br><b>Magic</b> random number that shows a looped line<br><b>PFC</b> protocol field 1 octet instead of 2<br>" \
@@ -400,7 +443,7 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
 /* the log as a page, or with text set as the file */
 static int log_page(int p, uint32_t call, int group, int text, char *buf, size_t cap)
 {
-    static const char *const tab[PPPLOG_GROUPS] = { "All", "LCP", "Login", "CCP", "IPCP" };
+    static const char *const tab[PPPLOG_GROUPS] = { "All", "LCP", "Login", "CCP", "IPCP", "CBCP" };
     static const char *const kind[] = { "", " class=ack", " class=nak", " class=rej" };     /* by PPPLOG_PLAIN and the others */
     /* room for the longest line with its tags, a heading, and the page's end */
     const size_t room = text ? PPPLOG_TEXT + 400u : 2u * PPPLOG_TEXT + 1000u + sizeof HELP_LOG + sizeof PAGE_END;

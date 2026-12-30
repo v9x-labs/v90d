@@ -89,6 +89,9 @@ static void test_text(void)
     T(1, IPCP, 3, "Nak~: Client IP=10.64.64.2;DNS 1=192.0.2.1;DNS 2=192.0.2.2", 3, 6, 10, 64, 64, 2, 129, 6, 192, 0, 2, 1, 131, 6, 192, 0, 2, 2);
     T(0, IPCP, 1, "Request: Client IP=10.64.64.2", 3, 6, 10, 64, 64, 2);
     T(1, IPCP, 4, "Reject!: WINS 1=0.0.0.0;WINS 2=0.0.0.0", 130, 6, 0, 0, 0, 0, 132, 6, 0, 0, 0, 0);
+    T(1, CBCP, 1, "Request: No callback;Client's number;User's number", 1, 2, 2, 5, 0, 1, 0, 3, 3, 0);
+    T(0, CBCP, 2, "Response: Client's number=555-0102;Delay=4 s", 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0);
+    T(0, CBCP, 2, "Response: Client's number=?scr", 2, 9, 0, 1, '<', 's', 'c', 'r', 0);
 #undef T
     add(1, 1, CCP, 14, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Request"));
     add(1, 1, CCP, 15, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Ack"));

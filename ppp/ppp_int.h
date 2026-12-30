@@ -13,6 +13,7 @@
 #define LCP_OPT_MAGIC    5
 #define LCP_OPT_PFC      7
 #define LCP_OPT_ACFC     8
+#define LCP_OPT_CALLBACK 13  /* RFC 1570 2.3 */
 #define LCP_OPT_MRRU     17  /* Multilink's MRU (RFC 1990 5.1.1) */
 #define LCP_OPT_SHORT    18  /* 12-bit sequence numbers (RFC 1990 5.1.2) */
 #define LCP_OPT_DISC     19  /* Endpoint Discriminator (RFC 1990 5.1.3) */
@@ -161,6 +162,13 @@ void auth_start(ppp_t *p);
 void auth_tick(ppp_t *p, uint32_t ms);
 void pap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 void chap_input(ppp_t *p, const uint8_t *pkt, size_t n);
+
+/* ppp_cbcp.c */
+enum { CB_OFF = 0, CB_ASKED, CB_ACKED };
+int cb_judge(ppp_t *p, const uint8_t *val, size_t vlen, uint8_t *sugg, size_t *slen);
+void login_accepted(ppp_t *p);
+void cbcp_input(ppp_t *p, const uint8_t *pkt, size_t n);
+void cbcp_tick(ppp_t *p, uint32_t ms);
 
 /* ppp_ipcp.c */
 extern const ppp_fsm_ops_t ipcp_ops;

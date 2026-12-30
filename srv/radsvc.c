@@ -83,17 +83,19 @@ static void name_of(const srv_t *s, char out[PPP_NAME_MAX + 4])
 
 /* The verdict, by the service the server gives with an accept. RFC 2865 5.6:
  * a service we do not have is treated as a reject. A login has PPP, Framed
- * (2), or no Service-Type at all; the check of a number before the answer
- * may repeat our Call Check (10). */
+ * (2), or no Service-Type at all, and with [ppp] callback on also Callback
+ * Framed (4); the check of a number before the answer may repeat our Call
+ * Check (10). */
 static int verdict_of(const radius_result_t *r, int port, int check)
 {
+    int back = !check && P[port].s->cfg.callback;
     char w[12], t[32];
-    if (r->verdict != RADIUS_ACCEPT || r->service == 0 || r->service == 2 || (check && r->service == 10))
+    if (r->verdict != RADIUS_ACCEPT || r->service == 0 || r->service == 2 || r->service == (check ? 10 : back ? 4 : 2))
         return r->verdict;
     if (r->service < 0) snprintf(t, sizeof t, "an unknown Service-Type");
     else snprintf(t, sizeof t, "Service-Type %d", r->service);
-    logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with %s: this server gives Framed (2) only,"
-          " so it is taken as a reject", who(port, w), t);
+    logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept with %s: this server gives Framed (2)%s only,"
+          " so it is taken as a reject", who(port, w), t, back ? " and Callback Framed (4)" : "");
     return RADIUS_REJECT;
 }
 
@@ -196,7 +198,12 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
     if (r->no_success)
         logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept for MS-CHAPv2 without MS-CHAP2-Success:"
               " taken as a reject (the caller would refuse our answer)", who(owner, w));
-    if (verdict == RADIUS_ACCEPT) s->rad_links = r->has_ports && r->ports > 1 ? 2 : 1;
+    if (verdict == RADIUS_ACCEPT) {
+        s->rad_service = r->service;
+        memcpy(s->rad_back, r->back, sizeof s->rad_back);
+        memcpy(s->rad_back_id, r->back_id, sizeof s->rad_back_id);
+        s->rad_links = r->has_ports && r->ports > 1 ? 2 : 1;
+    }
     srv_login_done(s, serial, verdict, &r->keys);
     if (srv_login_how(s) == ST_LOGIN_RADIUS_OK) take_accept(r, owner);
     name_of(s, name);
@@ -216,11 +223,22 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
 
 /* ---- accounting ---- */
 
+/* The client of this call is to be called back: its link ends after the login,
+ * and IP never comes up. */
+static int called_back(const srv_t *s)
+{
+    char number[PPP_CB_NUMBER_MAX + 1];
+    unsigned delay_s;
+    return ppp_callback(&s->dce.ppp, number, &delay_s);
+}
+
 /* Acct-Terminate-Cause of the call that is over (RFC 2866 5.10) */
 static int cause_of(const srv_t *s)
 {
     const dce_status_t *d = &s->ds;
-    if (s->operator_ended) return RADIUS_CAUSE_ADMIN_RESET;
+    if (s->last_ended_here == ST_END_OPERATOR) return RADIUS_CAUSE_ADMIN_RESET;
+    if (s->last_ended_here == ST_END_LINE_FAULT) return RADIUS_CAUSE_PORT_ERROR;
+    if (called_back(s)) return RADIUS_CAUSE_CALLBACK;
     switch (s->tel.end) {
     case TEL_END_LIMIT: return RADIUS_CAUSE_SESSION;
     case TEL_END_IDLE:  return RADIUS_CAUSE_IDLE;
@@ -293,7 +311,7 @@ static void session_begin(int port)
 
     /* what the server core says of the IP can be a second old */
     ppp_get_status(&s->dce.ppp, &ps);
-    if (!ps.ip_up) return;
+    if (!ps.ip_up && !called_back(s)) return;
     P[port].ip_seen = 1;
     if (!acct_on || s->webtv || srv_login_how(s) == ST_LOGIN_NONE) return;
     if (!boot_id[0]) {
@@ -344,7 +362,7 @@ static void session_poll(int port)
         P[port].remote = 0; P[port].ulen = P[port].llen = P[port].clen = 0;
         return;
     }
-    if (!P[port].ip_seen && srv_ip_up(s)) session_begin(port);
+    if (!P[port].ip_seen && (srv_ip_up(s) || (acct_on && called_back(s)))) session_begin(port);
     if (!P[port].session) return;
     every = interim_every(port);
     t = s->call_s - P[port].from_s;
@@ -364,7 +382,7 @@ static void session_wait(int port, wake_t *w)
         if (P[port].session || P[port].ip_seen || P[port].remote || P[port].ulen) wake_in(w, 0);
         return;
     }
-    if (!P[port].ip_seen && srv_ip_up(s)) wake_in(w, 0);
+    if (!P[port].ip_seen && (srv_ip_up(s) || (acct_on && called_back(s)))) wake_in(w, 0);
     every = interim_every(port);
     /* an interim record waits for the answer to the record before it */
     if (!P[port].session || !every || radius_acct_waiting(&A, P[port].session)) return;

@@ -24,7 +24,7 @@ static int16_t wave[12][KEY];
 static const char keys[] = "0123456789*#";
 
 static const char *list[EACH];
-static int n_list, use_fax, use_web;
+static int n_list, use_fax, use_web, use_far;
 static uint32_t clock_now;
 static const char *list_at(int i) { return i < n_list ? list[i] : NULL; }
 static unsigned list_no;
@@ -47,6 +47,7 @@ static void server(srv_t *s, int line)
     srv_init(s, &view[line], 7, NULL, NULL);
     srv_set_svc_lookup(s, known); srv_set_protoweb(s, use_web); srv_set_clock(s, clock_now);
     if (use_fax) srv_set_fax(s, &fax);
+    srv_far_number(s, use_far ? C.call_number[!line] : "");
 }
 
 typedef struct { int by, index; } to_t;         /* by = -1: no connection */
@@ -62,6 +63,7 @@ static to_t answered(int line, const tel_t *t)
     server(&S, line);
     S.tel = *t; S.last_tel = TEL_DIALING;
     (void)srv_tick_lin(&S, 1, 0);
+    if (S.joined) { to.by = SETTINGS_BY_FAR; to.index = !line; return to; }
     if (srv_host(&S) == SRV_HOST_CALLING) {     /* it rings for the computer on the serial port */
         i = cfg_number_in(view[line].serial_numbers, cfg_serial_count(&view[line]), t->dialed, &on);
         CHECK(i >= 0);
@@ -211,7 +213,7 @@ static const char *text_of(int row, int i)
 {
     static const char *const fixed[] = { "8002273425", "_227XXXXXXX", "7768693200", "3034944774" };
     return row == SETTINGS_ROW_OWN ? C.services[i].number : row == SETTINGS_ROW_LINE ? view[i].line_number :
-           row == SETTINGS_ROW_FAX ? C.fax_number : row == SETTINGS_ROW_FIXED ? fixed[i] : list[i];
+           row == SETTINGS_ROW_FAR ? C.call_number[i] : row == SETTINGS_ROW_FAX ? C.fax_number : row == SETTINGS_ROW_FIXED ? fixed[i] : list[i];
 }
 
 /* a board's number with and without the 1 */
@@ -245,7 +247,7 @@ static void boards(int line, to_t self)
 /* 1 = the row has a mark on the line, *w */
 static int expect(int line, int row, int i, want_t *w)
 {
-    static const int by[] = { SETTINGS_BY_OWN, SETTINGS_BY_LINE, SETTINGS_BY_FAX, 0, SETTINGS_BY_LIST };
+    static const int by[] = { SETTINGS_BY_OWN, SETTINGS_BY_LINE, SETTINGS_BY_FAX, 0, SETTINGS_BY_LIST, 0, SETTINGS_BY_FAR };
     const char *t = text_of(row, i);
     char d[32], other[40];
     const int len = (int)strlen(t), pattern = t[0] == '_';
@@ -277,8 +279,8 @@ static int expect(int line, int row, int i, want_t *w)
     if (pattern) { boards(line, self); has_other = 1; }
     else {
         one(&form[0], t, self);
-        if (len == 11 && t[0] == '1' && row != SETTINGS_ROW_LINE) { strcpy(other, t + 1); has_other = with1 = 1; }
-        if (len == 10 && (row != SETTINGS_ROW_LINE || t[0] != '1')) { sprintf(other, "1%s", t); has_other = 1; }
+        if (len == 11 && t[0] == '1' && row != SETTINGS_ROW_LINE && row != SETTINGS_ROW_FAR) { strcpy(other, t + 1); has_other = with1 = 1; }
+        if (len == 10 && row != SETTINGS_ROW_FAR && (row != SETTINGS_ROW_LINE || t[0] != '1')) { sprintf(other, "1%s", t); has_other = 1; }
         if (has_other) one(&form[1], other, self);
     }
     a = form[0].reached; b = has_other && form[1].reached;
@@ -309,6 +311,7 @@ static int has_row(int line, int row, int i)
     if (s == CFG_SERVICE_WEBTV) return 0;
     if (row == SETTINGS_ROW_LINE) return line == i && view[line].line_number[0] && s != CFG_SERVICE_SATURN;
     if (row == SETTINGS_ROW_FAX) return use_fax && s != CFG_SERVICE_SATURN;
+    if (row == SETTINGS_ROW_FAR) return line != i && use_far && C.call_number[i][0] && s != CFG_SERVICE_SATURN;
     if (row == SETTINGS_ROW_LIST) return C.svc_netstalgia;
     if (row == SETTINGS_ROW_FIXED) return i == 2 ? use_web && web : i == 3 ? clock_now != 0 : 1;
     return 1;
@@ -393,6 +396,12 @@ static int make(void)
         }
         n += sprintf(table + n, "\n");
     }
+    use_far = !rnd(3);
+    if (use_far) {
+        char y[32];
+        number(x); number(y);
+        n += sprintf(table + n, "[calling]\nenabled = on\nport1_number = %s\nport2_number = %s\n", x, y);
+    }
     n_list = rnd(4);
     for (i = 0; i < n_list; i++) list[i] = some_numbers[rnd(N(some_numbers))];
     clock_now = rnd(5) ? 1800000000u : 0; use_web = rnd(5) != 0;
@@ -423,6 +432,7 @@ static void all(all_t *a)
     for (i = 0; i < 2; i++) ROW(SETTINGS_ROW_LINE, i);
     ROW(SETTINGS_ROW_FAX, 0);
     for (i = 0; i < 4; i++) ROW(SETTINGS_ROW_FIXED, i);
+    for (i = 0; i < 2; i++) ROW(SETTINGS_ROW_FAR, i);
     for (i = 0; i < n_list; i++) ROW(SETTINGS_ROW_LIST, i);
     ROW(SETTINGS_ROW_LISTS, 0);
 #undef ROW
@@ -446,9 +456,10 @@ static void anew(all_t *a) { dialmark_init(ports, 2, &from); (void)work(); all(a
  * they are worked out again, and then the same as from nothing. */
 static const char base[] = "[status]\nadmin_password = secret12\n[services]\nnetstalgia = on\nlns = 192.0.2.7\nservice = 5550 a.example:23 raw x\nservice = _555XXXX - ppp x\n"
     "service = _6XX - ppp x\nservice = 303 a.example:23 raw x\nservice = 776 a.example:23 raw x\n[fax]\nnumber = 7770123\n"
-    "[line]\nnumber = 5550199\n[line2]\nservice = dreamcast\ndreamcast_prefixes = on\nnumber = 5550155\n";
+    "[line]\nnumber = 5550199\n[line2]\nservice = dreamcast\ndreamcast_prefixes = on\nnumber = 5550155\n"
+    "[calling]\nenabled = on\nport1_number = 888\nport2_number = 80022\n";
 enum { IN_NUMBER, IN_MODE, IN_ENTRIES, IN_LINE1, IN_LINE2, IN_SERVICE1, IN_SERVICE2, IN_PREFIXES, IN_FAX, IN_MACHINE, IN_PROTOWEB, IN_CLOCK,
-       IN_NETSTALGIA, IN_LIST, IN_SERIAL, IN_COUNT };
+       IN_NETSTALGIA, IN_LIST, IN_SERIAL, IN_RING1, IN_RING2, IN_CAN_RING1, IN_CAN_RING2, IN_COUNT };
 static void change(int which)
 {
     switch (which) {
@@ -466,6 +477,10 @@ static void change(int which)
     case IN_CLOCK: clock_now = 1800000000u; break;
     case IN_NETSTALGIA: C.svc_netstalgia = 0; break;
     case IN_SERIAL: C.port2.serial_port = 2300; strcpy(C.port2.serial_numbers[0], "3035550100"); break;
+    case IN_RING1: strcpy(C.call_number[0], "444"); srv_far_number(&ports[1], C.call_number[0]); break;
+    case IN_RING2: strcpy(C.call_number[1], "3034"); srv_far_number(&ports[0], C.call_number[1]); break;
+    case IN_CAN_RING1: srv_far_number(&ports[1], ""); break;
+    case IN_CAN_RING2: srv_far_number(&ports[0], ""); break;
     default: list[0] = "6045550100"; list_no++; break;
     }
 }
@@ -477,7 +492,7 @@ static void start_from_base(int which)
     if (which == IN_MODE) C.service = CFG_SERVICE_SATURN;       /* there it matters whether an entry is for PPP */
     if (which == IN_MACHINE) strcpy(C.fax_number, "5550123");
     n_list = 2; list[0] = "3035550100"; list[1] = "8885550100"; list_no++;
-    use_fax = 1; use_web = which != IN_SERVICE2;               /* without the gateway only the prefixes tell the two services apart */
+    use_far = use_fax = 1; use_web = which != IN_SERVICE2;               /* without the gateway only the prefixes tell the two services apart */
     clock_now = which == IN_CLOCK ? 0 : 1800000000u;
     both_lines();
 }
@@ -508,7 +523,7 @@ static void dependence(void)
 #define IS(f) (k >= (size_t)((char *)&C.f - (char *)&C) && k < (size_t)((char *)&C.f - (char *)&C) + sizeof C.f)
     for (k = 0, changed = 0; k < sizeof C; k++) {
         int known_one = IS(n_services) || IS(line_number) || IS(port2.line_number) || IS(service) || IS(port2.service) || IS(dc.prefixes) ||
-                        IS(port2.dc.prefixes) || IS(fax_number) || IS(svc_netstalgia);
+                        IS(port2.dc.prefixes) || IS(fax_number) || IS(svc_netstalgia) || IS(call_number);
         for (i = 0; i < CFG_MAX_SERVICES; i++) known_one |= IS(services[i].number) || IS(services[i].mode);
         if (known_one) continue;
         octet = (unsigned char *)&C + k; *octet ^= 1; changed++;
@@ -528,7 +543,7 @@ static void dependence(void)
         octet = (unsigned char *)&ports[0] + k; *octet ^= 0x55;
         srv_dial_of(&ports[0], &C, 0, &b);
         if (a.fax != b.fax || a.protoweb != b.protoweb || a.acts != b.acts || !a.listed != !b.listed || a.service != b.service ||
-            a.prefixes != b.prefixes || a.cfg != b.cfg || strcmp(a.number, b.number)) { changed++; CHECK(dialmark_wanted(&C) || a.acts != b.acts); }
+            a.prefixes != b.prefixes || a.cfg != b.cfg || strcmp(a.number, b.number) || strcmp(a.far, b.far)) { changed++; CHECK(dialmark_wanted(&C) || a.acts != b.acts); }
         *octet ^= 0x55;
     }
     printf(" %d of %d octets of a port change the rules\n", changed, (int)sizeof was);
@@ -546,7 +561,7 @@ static void longest(void)
     n += sprintf(table, "[services]\nnetstalgia = on\n");
     for (i = 0; i < N(hard); i++) n += sprintf(table + n, "service = %s - ppp x\n", hard[i]);
     CHECK_EQ_I(cfg_parse(&C, "table", table, strlen(table), err, sizeof err), CFG_OK);
-    n_list = SVC_LIST_MAX; list_no++; use_fax = 0;
+    n_list = SVC_LIST_MAX; list_no++; use_fax = use_far = 0;
     for (i = 0; i < n_list; i++) { sprintf(numbers[i], "1%03d555%04d", 200 + i, i); list[i] = numbers[i]; }
     both_lines();
     printf("  the longest list and %d patterns: %d steps\n", N(hard), work());
@@ -582,6 +597,7 @@ int main(int argc, char **argv)
         (void)work();
         for (i = 0; i < C.n_services; i++) check_row(SETTINGS_ROW_OWN, i);
         for (i = 0; i < 2; i++) check_row(SETTINGS_ROW_LINE, i);
+        for (i = 0; i < 2 && use_far; i++) check_row(SETTINGS_ROW_FAR, i);
         if (C.fax_number[0]) check_row(SETTINGS_ROW_FAX, 0);
         for (i = 0; i < 4; i++) check_row(SETTINGS_ROW_FIXED, i);
         for (i = 0; i < n_list; i++) check_row(SETTINGS_ROW_LIST, i);

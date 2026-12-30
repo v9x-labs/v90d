@@ -37,6 +37,8 @@
  *                     button that posts to the same path
  *   POST /logout      ends the session (the checks of every post)
  *   POST /restart     sets restart_asked (the Restart button)
+ *   POST /calling/dial  body number=DIGITS&from=N, the Calling page's Dial form:
+ *                     asks the owner (httpd_on_dial); the same checks
  *   POST /hangup      body port=N&call=M, a line's Hang up button: sets
  *                     hangup_call (the checks of /restart and of a form;
  *                     409 when that call is not the line's or cannot be ended)
@@ -176,7 +178,7 @@ typedef struct {
     int      post_firmware;      /* return to Firmware after saving the daily check */
     int      post_page;          /* ... or the settings page (settings.h) it came from */
     int      post_login;         /* the body being collected is a login form (1), a VPN profile (2), a Hang up (3)
-                                    or the Dreamcast Now profile (4), a fax downloaded (5), deleted (6) or sent on again (7) */
+                                    or the Dreamcast Now profile (4), a fax downloaded (5), deleted (6) or sent on again (7), or the Dial form (20) */
     int      dcnow;              /* held for the Dreamcast Now profile: its page (1), that after a save (2), a save (3) */
     int      turn_what;          /* waiting for its turn (httpd_in_call): what is to be answered, */
     size_t   turn_head;          /* the length of the request's head, */
@@ -312,6 +314,7 @@ typedef struct httpd {
     int             restart_asked;  /* POST /restart was accepted: the owner
                                     restarts the box when the answer is out
                                     (httpd_active() == 0) */
+    const char   *(*dial)(void *ctx, const char *number, int from); void *dial_ctx;     /* httpd_on_dial */
     uint32_t        hangup_call[2]; /* POST /hangup was accepted: the number of the
                                     call to end on port 1 or 2 (calls_total + 1
                                     of its status), 0 for none; the owner ends
@@ -473,5 +476,10 @@ int httpd_active(const httpd_t *h);
 void httpd_close(httpd_t *h);
 /* Stop streaming call audio and faxes and release open picture files before flashing. */
 void httpd_close_recordings(httpd_t *h);
+
+/* The Dial form of the Calling page: fn calls number, showing the number of
+ * line from (1, 2) or the server's own (0), and returns NULL, or why it did
+ * not. NULL (the default): POST /calling/dial is 409. */
+void httpd_on_dial(httpd_t *h, const char *(*fn)(void *ctx, const char *number, int from), void *ctx);
 
 #endif

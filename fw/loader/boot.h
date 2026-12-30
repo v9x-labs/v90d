@@ -94,7 +94,9 @@
 /* boards this has run on: the part number as the factory wrote it into
  * "factory" (also what the running system's flash tool goes by), each with
  * its model, so the flash tool can check a file is for this box's model.
- * The loader uses only the part number; the model names are in NV_MODELS. */
+ * The loader uses only the part number; the model names are in NV_MODELS.
+ * Before a part number is added, check which SLIC the board has: a Si3228x
+ * gives the same ID as a Si3226x, and the line driver would start it as one. */
 struct ld_board { const char *part, *model; };
 /* the HT812 boards: only in the HT812's own file (make release-ht812) */
 #ifdef V90D_HT812

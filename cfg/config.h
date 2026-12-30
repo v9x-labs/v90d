@@ -64,13 +64,20 @@
  *   (An older file's compression = off turns deflate and mppc off, unless
  *   the file has these keys; its encryption and encryption2 lines are read
  *   and set aside.)
+ *   callback = off            on | off: users may be called back (srv/callback.h)
+ *   callback_wait = 3         seconds from the end of the first call to the
+ *                             callback, 3..255; the client may ask for longer
+ *   callback_number = show    show | match: a number from the client or from
+ *                             RADIUS is only shown and logged, or has to be
+ *                             the one of the line called on ([calling])
  *   multilink = off           on | off: a user may join both lines into one
  *                             connection (RFC 1990)
- *   user = NAME SECRET [links=N]
+ *   user = NAME SECRET [callback=HOW] [links=N]
  *                             one line per user. NAME is 1..63 octets,
- *                             SECRET 0..64 octets. N: how many lines the
- *                             user may join with multilink, 1 (as without
- *                             it) or 2
+ *                             SECRET 0..64 octets. HOW: optional, called back
+ *                             when the client asks for it; required, always.
+ *                             Without it: never. N: how many lines the user may join
+ *                             with multilink, 1 (as without it) or 2
  *
  *   NAME and SECRET are either bare words (printable ASCII without blanks,
  *   double quote or backslash) or double-quoted strings. Inside quotes the
@@ -202,7 +209,9 @@
  *   [line]
  *   number = any              the number callers must dial: 1..20 characters
  *                             from 0-9 * #, or `any` (every number connects)
- *   tones = us                us | eu: dial tone, ringback and busy cadences
+ *   tones = us                us | eu: the region, North America or Europe:
+ *                             dial tone, ringback and busy tone, and the
+ *                             defaults (`region`) of cadence and caller_id
  *   busy_chance = 0           0..100, percent of calls that get a busy signal
  *                             instead of an answer
  *   drop_mean = 0             0..10080, mean minutes of connect time before
@@ -211,6 +220,28 @@
  *                             0 = none
  *   idle_timeout = 0          0..10080 minutes without IP traffic before we
  *                             hang up, 0 = none
+ *   standby_voltage = 48      30..48 V between the wires on hook
+ *   cadence = region          region | us | eu: 2 s of ringing in 6 s, or 1 s
+ *                             in 5 s
+ *   ring_frequency = 20       20 | 25, Hz; not by the region
+ *   caller_id = region        region | off | sdmf | mdmf | etsi | etsi_pulse |
+ *                             etsi_tone | etsi_reversal | bt | ntt | dtmf |
+ *                             dtmf_ring | dtmf_pulse | dtmf_tone |
+ *                             dtmf_reversal_tone | denmark |
+ *                             denmark_reversal | sweden | brazil: the signal
+ *                             (tel/cid.h); region: mdmf or etsi
+ *   dtmf_start = default      default | A | B | C | D | hash: the digit
+ *                             before the number, in the formats that send
+ *                             digits; default: the format's own
+ *   dtmf_stop = default       the same for the digit that ends them
+ *   send_date = on            on | off: the date and time, in the formats that
+ *                             have a field for them
+ *   send_called = off         on | off: the number called, in the ETSI and BT
+ *                             formats
+ *   send_type = off           on | off: calls of the server itself are marked as
+ *                             data calls, in the ETSI formats and Brazil's.
+ *                             These nine are written only when they are not
+ *                             the default
  *   serial_port = 0           0..65535, a TCP port on the LAN where a computer
  *                             finds this phone port as a modem (telnet with
  *                             RFC 2217); while it is connected, calls to the
@@ -386,9 +417,26 @@
  *                             These three are written only when they are not
  *                             the default
  *
+ *   [calling]
+ *   Calls the box places to its own ports (srv/callsvc.h): it rings the
+ *   modem or telephone there. The section is written only when one of its
+ *   keys is not the default.
+ *   enabled = off             on: ports can be rung, where the box's line
+ *                             driver can do that
+ *   port1_number = ""         2..15 digits: what the other port dials to
+ *   port2_number = ""         reach this one; empty: it cannot. Also the
+ *                             number shown as the caller's. Not the number
+ *                             a port answers, nor the beginning of one
+ *   rings = 6                 1..10: rings before nobody answered
+ *   identity = shown          shown | private | unavailable
+ *   number = ""               the number shown for calls of the box itself:
+ *                             up to 20 digits
+ *   name = ""                 the name shown: up to 50 printable ASCII
+ *                             characters
+ *
  *   [system]
- *   time_zone = ""            the zone of the times on the pages, as a POSIX
- *                             TZ rule (zone.h): "CET-1CEST,M3.5.0,M10.5.0/3";
+ *   time_zone = ""            the zone of the times on the pages and in the
+ *                             caller ID, as a POSIX TZ rule (zone.h): "CET-1CEST,M3.5.0,M10.5.0/3";
  *                             "" = UTC
  *   ntp = dhcp                dhcp | servers | off: where the time comes from:
  *                             the time servers that DHCP names, else the two
@@ -427,6 +475,18 @@ enum { CFG_NTP_DHCP, CFG_NTP_SERVERS, CFG_NTP_OFF };    /* cfg_t.ntp */
 #define CFG_RADIUS_ACCT_PORT 1813   /* and accounting_port's */
 #define CFG_FAX_ID_MAX 20      /* [fax] id: T.30's field has 20 characters */
 #define CFG_FAX_ID_DEF "+1 800 555 0199"  /* a number kept for fiction: nobody has it */
+#define CFG_CALL_FROM_MAX 20   /* [calling] number: CID_NUMBER_MAX of tel/cid.h */
+#define CFG_CALL_NAME_MAX 50   /* [calling] name: CID_NAME_MAX */
+#define CFG_CALL_NUMBER_MIN 2  /* the shortest port1_number and port2_number */
+/* what a line has of its own is the region's (CFG_TONES_*) unless it is set */
+enum { CFG_CADENCE_REGION = 0, CFG_CADENCE_US, CFG_CADENCE_EU, CFG_CADENCES };
+#define CFG_STANDBY_V_MIN 30    /* V between the wires on hook: the least the line chip is set to, */
+#define CFG_STANDBY_V_MAX 48    /* and the most, its value after the start */
+#define CFG_CID_FORMATS 18     /* CID_FORMATS */
+#define CFG_CID_REGION  CFG_CID_FORMATS     /* CFG_CID_ETSI in Europe, CFG_CID_MDMF in North America */
+#define CFG_CID_MDMF    2      /* CID_MDMF, CID_ETSI */
+#define CFG_CID_ETSI    3
+#define CFG_CID_DIGITS  6      /* [line] dtmf_start, dtmf_stop: the format's own, A, B, C, D, # */
 #define CFG_FAX_PAGES_MAX 100  /* [fax] max_pages: FAX_CALL_PAGES of srv/faxstore.h */
 #define CFG_DIAG_URL_MAX 160   /* [diag] upload_url's longest */
 #define CFG_DIAG_HEADER_MAX 40 /* [diag] token_header's longest */
@@ -439,12 +499,12 @@ enum { CFG_NTP_DHCP, CFG_NTP_SERVERS, CFG_NTP_OFF };    /* cfg_t.ntp */
 #define CFG_NUMS_TEXT   320    /* the longest text of one, with the NUL */
 #define CFG_NUMS_WHY    96     /* why one is refused, with the NUL */
 #define CFG_LINE_MAX    640    /* longest line, without the line end */
-#define CFG_FILE_MAX    17408  /* largest file cfg_load reads */
+#define CFG_FILE_MAX    18432  /* largest file cfg_load reads */
 #define CFG_ERR_MAX     200    /* an error buffer of this size never truncates
                                   for file names up to 60 characters */
 /* cfg_write output never exceeds these (including the NUL) */
-#define CFG_TEXT_MAX          17408  /* with secrets */
-#define CFG_TEXT_REDACTED_MAX 12800  /* secrets redacted */
+#define CFG_TEXT_MAX          18432  /* with secrets */
+#define CFG_TEXT_REDACTED_MAX 13312  /* secrets redacted */
 
 /* return values */
 #define CFG_OK        0
@@ -521,6 +581,8 @@ enum { CFG_LOGIN_MSCHAPV2 = 1, CFG_LOGIN_MSCHAPV1 = 2, CFG_LOGIN_CHAP = 4, CFG_L
 #define CFG_LOGINS_DEFAULT (CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP)
 enum { CFG_MPPE_REQUEST = 0, CFG_MPPE_OFF, CFG_MPPE_REQUIRED };     /* [ppp] mppe */
 enum { CFG_MPPE_128 = 1, CFG_MPPE_56 = 2, CFG_MPPE_40 = 4 };        /* [ppp] mppe_bits, bits */
+#define CFG_CALLBACK_WAIT_MIN 3     /* seconds */
+#define CFG_CALLBACK_WAIT_MAX 255
 enum { CFG_LAW_ULAW = 0, CFG_LAW_ALAW = 1 };
 enum { CFG_TONES_US = 0, CFG_TONES_EU = 1 };
 /* service: what a caller on the port gets.
@@ -568,8 +630,16 @@ typedef struct {
 typedef struct {
     char name[CFG_NAME_MAX + 1];      /* NUL terminated, never empty */
     char secret[CFG_SECRET_MAX + 1];  /* NUL terminated, may be empty */
+    uint8_t back;                     /* callback: CFG_BACK_* */
     uint8_t two_links;                /* 1 = may join both lines with multilink */
 } cfg_user_t;
+/* a user is not called back, is when the client asks for it, or has no login
+ * without it */
+enum { CFG_BACK_OFF = 0, CFG_BACK_OPTIONAL, CFG_BACK_REQUIRED, CFG_BACK_COUNT };
+extern const char *const cfg_n_back[CFG_BACK_COUNT];
+/* callback_number */
+enum { CFG_BACKNUM_SHOW = 0, CFG_BACKNUM_MATCH };
+extern const char *const cfg_n_backnum[2];
 
 enum { CFG_DC_LIVE, CFG_DC_NET, CFG_DC_OTHER, CFG_DC_COUNT };
 extern const char *const cfg_dc_servers[CFG_DC_COUNT];
@@ -621,6 +691,12 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        standby_voltage; /* V on hook, CFG_STANDBY_V_MIN..MAX */
+    int        ring_cadence;    /* CFG_CADENCE_*; cfg_ring_eu tells which */
+    int        ring_25hz;       /* 1 = the line rings at 25 Hz, 0 at 20 */
+    int        cid_format;      /* CID_* (tel/cid.h) or CFG_CID_REGION; cfg_cid tells which */
+    int        cid_start, cid_stop;             /* DTMF: 0 the format's own, else A, B, C, D, # */
+    int        cid_date, cid_called, cid_type;  /* what else is sent: 0 or 1 */
     int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
     cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
     char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
@@ -656,6 +732,9 @@ typedef struct {
     int        give_dns;        /* 1 = the client gets the DNS and WINS servers */
     int        vj;              /* 1 = Van Jacobson's TCP/IP header compression is offered */
     int        field_compression;   /* 1 = shorter protocol, address and control fields are offered */
+    int        callback;        /* 1 = [ppp] callback */
+    int        callback_wait;   /* seconds from the end of the first call, at least */
+    int        callback_number; /* CFG_BACKNUM_* */
     int        multilink;       /* 1 = [ppp] multilink */
     int        mschap1_lm_ok;   /* 1 = accept an MS-CHAP v1 LM-only response (Windows 95
                                    Dial-Up Networking); off by default, no MPPE keys from it */
@@ -696,6 +775,12 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        standby_voltage; /* V on hook, CFG_STANDBY_V_MIN..MAX */
+    int        ring_cadence;    /* CFG_CADENCE_*; cfg_ring_eu tells which */
+    int        ring_25hz;       /* 1 = the line rings at 25 Hz, 0 at 20 */
+    int        cid_format;      /* CID_* (tel/cid.h) or CFG_CID_REGION; cfg_cid tells which */
+    int        cid_start, cid_stop;             /* DTMF: 0 the format's own, else A, B, C, D, # */
+    int        cid_date, cid_called, cid_type;  /* what else is sent: 0 or 1 */
     int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
     cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
     char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
@@ -755,6 +840,13 @@ typedef struct {
     int        fax_post_delete; /* 1 = a fax goes once it was sent */
     int        fax_keep;        /* hours a fax is kept, 0 = no limit */
     int        fax_pages;       /* the most pages of one fax */
+    /* [calling] */
+    int        call_on;
+    char       call_number[2][CFG_SVC_NUMBER_MAX + 1];  /* what reaches port 1, 2; "" = nothing */
+    int        call_rings;
+    int        call_identity;   /* CID_SHOWN, CID_PRIVATE, CID_UNAVAILABLE */
+    char       call_from[CFG_CALL_FROM_MAX + 1];
+    char       call_name[CFG_CALL_NAME_MAX + 1];
     /* port 2; the [modem] and [line] fields above and ppp_peer are port 1 */
     cfg_port_t port2;
 } cfg_t;
@@ -814,6 +906,12 @@ int cfg_save(const cfg_t *c, const char *path, char *err, size_t errsz);
  * port 1 (the second port; port 0 is the first), the [modem2], [line2],
  * ppp_peer2 values in the fields of [modem], [line] and ppp_peer. */
 void cfg_for_port(const cfg_t *c, int port, cfg_t *out);
+
+/* What a line rings with, of its [line] fields (cfg_for_port): 1 the
+ * European rhythm, 0 the North American one; and the caller ID format, CID_*
+ * (tel/cid.h). The region (line_tones) decides where nothing is set. */
+int  cfg_ring_eu(const cfg_t *c);
+int  cfg_cid(const cfg_t *c);
 
 /* One service, as the value of a service line ("NUMBER HOST:PORT MODE
  * NAME", blanks between the words, the name the rest), into *e. 0, or -1

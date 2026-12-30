@@ -15,14 +15,16 @@
 
 #define MSG_MAX 128     /* message without the "file:line: " prefix */
 
-enum { S_NETWORK, S_PPP, S_MODEM, S_LINE, S_STATUS, S_LOG, S_MODEM2, S_LINE2, S_SYSTEM, S_SERVICES, S_DIALOUT, S_RADIUS, S_DIAG, S_FAX, S_COUNT };
-static const char *const sec_names[S_COUNT] = { "network", "ppp", "modem", "line", "status", "log", "modem2", "line2", "system", "services", "dialout", "radius", "diag", "fax" };
+enum { S_NETWORK, S_PPP, S_MODEM, S_LINE, S_STATUS, S_LOG, S_MODEM2, S_LINE2, S_SYSTEM, S_SERVICES, S_DIALOUT, S_RADIUS, S_DIAG, S_FAX, S_CALLING, S_COUNT };
+static const char *const sec_names[S_COUNT] = { "network", "ppp", "modem", "line", "status", "log", "modem2", "line2", "system", "services", "dialout", "radius", "diag", "fax", "calling" };
 
 /* value names; the index is the stored value */
 const char *const cfg_n_lan[2]   = { "static", "dhcp" };
 const char *const cfg_n_onoff[2] = { "off", "on" };
 const char *const cfg_n_auth[2]  = { "none", "login" };
 const char *const cfg_n_mppe[3]  = { "request", "off", "required" };
+const char *const cfg_n_back[CFG_BACK_COUNT] = { "off", "optional", "required" };
+const char *const cfg_n_backnum[2] = { "show", "match" };
 static const char *const n_logins[] = { "mschapv2", "mschapv1", "chap", "pap" };    /* bit i: CFG_LOGIN_* */
 static const char *const n_mppe_bits[] = { "128", "56", "40" };                     /* bit i: CFG_MPPE_* */
 const int cfg_fax_speeds[CFG_FAX_SPEEDS] = { 2400, 4800, 9600, 14400 };
@@ -30,6 +32,14 @@ static const char *const n_law[]    = { "ulaw", "alaw" };
 const char *const cfg_n_tones[2] = { "us", "eu" };
 const char *const cfg_dc_servers[CFG_DC_COUNT] = { "live", "dcnet", "other" };
 const char *const cfg_n_service[CFG_SERVICE_COUNT] = { "internet", "archive", "dreamcast", "saturn", "webtv" };
+const char *const cfg_n_cadence[CFG_CADENCES] = { "region", "us", "eu" };
+const char *const cfg_n_ring_hz[2] = { "20", "25" };
+const char *const cfg_n_cid[CFG_CID_FORMATS + 1] = {
+    "off", "sdmf", "mdmf", "etsi", "etsi_pulse", "etsi_tone", "etsi_reversal", "dtmf", "bt", "ntt", "dtmf_ring", "dtmf_tone",
+    "dtmf_reversal_tone", "dtmf_pulse", "denmark", "denmark_reversal", "sweden", "brazil", "region"
+};
+const char *const cfg_n_digit[CFG_CID_DIGITS] = { "default", "A", "B", "C", "D", "hash" };
+const char *const cfg_n_identity[3] = { "shown", "private", "unavailable" };
 const char *const cfg_n_ntp[3] = { "dhcp", "servers", "off" };
 static const char *const n_listen[] = { "off", "lan" };
 const char *const cfg_exact_names[CFG_EXACT_COUNT] = {
@@ -42,7 +52,7 @@ static const char *const n_mods[]   = { "v90", "v34", "v32bis", "v22bis", "v22",
 static const char l_onoff[]  = "on, off";
 static const char l_mods[]   = "v90, v34, v32bis, v22bis, v22, v21";
 /* the value names of the T_ENUM and T_LIST keys (cfg_key.h) */
-enum { E_ONOFF, E_LAN, E_AUTH, E_LAW, E_TONES, E_SERVICE, E_DC, E_LISTEN, E_LEVEL, E_EXACT, E_V34PRE, E_MPPE, E_LOGINS, E_MPPE_BITS, E_NTP };
+enum { E_ONOFF, E_LAN, E_AUTH, E_LAW, E_TONES, E_SERVICE, E_DC, E_LISTEN, E_LEVEL, E_EXACT, E_V34PRE, E_MPPE, E_LOGINS, E_MPPE_BITS, E_CADENCE, E_RINGHZ, E_CID, E_IDENTITY, E_DIGIT, E_NTP, E_BACKNUM };
 const cfg_names_t cfg_enums[] = {
     { cfg_n_onoff, 2, l_onoff }, { cfg_n_lan, 2, "dhcp, static" }, { cfg_n_auth, 2, "none, login" },
     { n_law, 2, "ulaw, alaw" }, { cfg_n_tones, 2, "us, eu" },
@@ -52,7 +62,11 @@ const cfg_names_t cfg_enums[] = {
     { cfg_exact_names, CFG_EXACT_COUNT, "auto or a supported answer mode" },
     { cfg_v34pre_names, CFG_V34PRE_COUNT, "on, off, 28800" },
     { cfg_n_mppe, 3, "request, off, required" }, { n_logins, 4, "mschapv2, mschapv1, chap, pap" }, { n_mppe_bits, 3, "128, 56, 40" },
-    { cfg_n_ntp, 3, "dhcp, servers, off" },
+    { cfg_n_cadence, CFG_CADENCES, "region, us, eu" }, { cfg_n_ring_hz, 2, "20, 25" },
+    { cfg_n_cid, CFG_CID_FORMATS + 1, "region, off or a format that Line Settings has" },
+    { cfg_n_identity, 3, "shown, private, unavailable" },
+    { cfg_n_digit, CFG_CID_DIGITS, "default, A, B, C, D, hash" },
+    { cfg_n_ntp, 3, "dhcp, servers, off" }, { cfg_n_backnum, 2, "show, match" },
 };
 
 /* the rows of cfg_keys[]: KEY(section, name, type, field, lo, hi), or
@@ -95,6 +109,9 @@ const cfg_key_t cfg_keys[] = {
     ONOFF(S_PPP, "deflate", deflate), ONOFF(S_PPP, "mppc", mppc),
     ONOFF(S_PPP, "give_dns", give_dns), ONOFF(S_PPP, "vj", vj), ONOFF(S_PPP, "field_compression", field_compression),
     ONOFF(S_PPP, "mschap1_lm_ok", mschap1_lm_ok),
+    ONOFF(S_PPP, "callback", callback),
+    INT(S_PPP, "callback_wait", callback_wait, CFG_CALLBACK_WAIT_MIN, CFG_CALLBACK_WAIT_MAX),
+    ENUM(S_PPP, "callback_number", callback_number, E_BACKNUM),
     ONOFF(S_PPP, "multilink", multilink),
 
     OWN(S_MODEM, "modulations"),
@@ -125,6 +142,15 @@ const cfg_key_t cfg_keys[] = {
     ONOFF(S_LINE, "dreamcast_now", dc_now), ONOFF(S_LINE, "dreamcast_lan", dc_lan),
     ONOFF(S_LINE, "dreamcast_upnp", dc_upnp), ONOFF(S_LINE, "dreamcast_iwango", dc_iwango),
     ONOFF(S_LINE, "saturn_matchmaking", sat_match),
+    INT(S_LINE, "standby_voltage", standby_voltage, CFG_STANDBY_V_MIN, CFG_STANDBY_V_MAX),
+    ENUM(S_LINE, "cadence", ring_cadence, E_CADENCE),
+    ENUM(S_LINE, "ring_frequency", ring_25hz, E_RINGHZ),
+    ENUM(S_LINE, "caller_id", cid_format, E_CID),
+    ENUM(S_LINE, "dtmf_start", cid_start, E_DIGIT),
+    ENUM(S_LINE, "dtmf_stop", cid_stop, E_DIGIT),
+    ONOFF(S_LINE, "send_date", cid_date),
+    ONOFF(S_LINE, "send_called", cid_called),
+    ONOFF(S_LINE, "send_type", cid_type),
     INT(S_LINE, "serial_port", serial_port, 0, 65535),
     OWN(S_LINE, "serial_allow"),
     OWN(S_LINE, "serial_numbers"),
@@ -173,6 +199,14 @@ const cfg_key_t cfg_keys[] = {
     INT(S_FAX, "keep_hours", fax_keep, 0, 8760),
     INT(S_FAX, "max_pages", fax_pages, 1, CFG_FAX_PAGES_MAX),
 
+    ONOFF(S_CALLING, "enabled", call_on),
+    OWN(S_CALLING, "port1_number"),
+    OWN(S_CALLING, "port2_number"),
+    INT(S_CALLING, "rings", call_rings, 1, 10),
+    ENUM(S_CALLING, "identity", call_identity, E_IDENTITY),
+    OWN(S_CALLING, "number"),
+    OWN(S_CALLING, "name"),
+
     OWN(S_SYSTEM, "time_zone"),
     ENUM(S_SYSTEM, "ntp", ntp, E_NTP),
     OWN(S_SYSTEM, "ntp_server1"), OWN(S_SYSTEM, "ntp_server2"),
@@ -213,6 +247,9 @@ static void port_take(cfg_port_t *p, const cfg_t *c)
     p->session_limit_min = c->session_limit_min; p->idle_timeout_min = c->idle_timeout_min;
     p->dc = c->dc;
     p->service = c->service; p->dc_now = c->dc_now; p->dc_lan = c->dc_lan; p->dc_upnp = c->dc_upnp; p->dc_iwango = c->dc_iwango; p->sat_match = c->sat_match; p->serial_port = c->serial_port;
+    p->standby_voltage = c->standby_voltage; p->ring_cadence = c->ring_cadence; p->ring_25hz = c->ring_25hz;
+    p->cid_format = c->cid_format; p->cid_start = c->cid_start; p->cid_stop = c->cid_stop;
+    p->cid_date = c->cid_date; p->cid_called = c->cid_called; p->cid_type = c->cid_type;
     memcpy(p->serial_allow, c->serial_allow, sizeof p->serial_allow);
     memcpy(p->serial_numbers, c->serial_numbers, sizeof p->serial_numbers);
 }
@@ -230,6 +267,9 @@ static void port_give(const cfg_port_t *p, cfg_t *c)
     c->session_limit_min = p->session_limit_min; c->idle_timeout_min = p->idle_timeout_min;
     c->dc = p->dc;
     c->service = p->service; c->dc_now = p->dc_now; c->dc_lan = p->dc_lan; c->dc_upnp = p->dc_upnp; c->dc_iwango = p->dc_iwango; c->sat_match = p->sat_match; c->serial_port = p->serial_port;
+    c->standby_voltage = p->standby_voltage; c->ring_cadence = p->ring_cadence; c->ring_25hz = p->ring_25hz;
+    c->cid_format = p->cid_format; c->cid_start = p->cid_start; c->cid_stop = p->cid_stop;
+    c->cid_date = p->cid_date; c->cid_called = p->cid_called; c->cid_type = p->cid_type;
     memcpy(c->serial_allow, p->serial_allow, sizeof c->serial_allow);
     memcpy(c->serial_numbers, p->serial_numbers, sizeof c->serial_numbers);
 }
@@ -241,6 +281,15 @@ const char *cfg_opt_key(int i)
 /* every switch's key is in the table, and its bit fits cfg_t.opts */
 typedef char opt_keys_whole[(sizeof (cfg_key_t[]){ OPT_KEYS(0) } / sizeof (cfg_key_t) == CFG_OPT_COUNT
                              && CFG_OPT_COUNT <= 32) ? 1 : -1];
+
+int cfg_ring_eu(const cfg_t *c)
+{
+    return c->ring_cadence ? c->ring_cadence == CFG_CADENCE_EU : c->line_tones == CFG_TONES_EU;
+}
+int cfg_cid(const cfg_t *c)
+{
+    return c->cid_format != CFG_CID_REGION ? c->cid_format : c->line_tones == CFG_TONES_EU ? CFG_CID_ETSI : CFG_CID_MDMF;
+}
 
 void cfg_for_port(const cfg_t *c, int port, cfg_t *out)
 {
@@ -279,6 +328,7 @@ void cfg_default(cfg_t *c)
     c->give_dns      = 1;
     c->vj            = 1;
     c->field_compression = 1;
+    c->callback_wait = CFG_CALLBACK_WAIT_MIN;
     c->modulations   = CFG_MOD_ALL;
     c->max_down      = 56000;
     c->max_up        = 33600;
@@ -294,6 +344,9 @@ void cfg_default(cfg_t *c)
     c->rings         = 1;
     c->law           = CFG_LAW_ULAW;
     c->line_tones    = CFG_TONES_US;    /* number "" = any; no busy, no drops */
+    c->standby_voltage = CFG_STANDBY_V_MAX;
+    c->cid_format    = CFG_CID_REGION;
+    c->cid_date      = 1;
     c->status_listen = CFG_LISTEN_LAN;
     c->status_port   = 80;
     c->log_level     = CFG_LOG_INFO;
@@ -307,6 +360,7 @@ void cfg_default(cfg_t *c)
     c->fax_max       = 14400;
     strcpy(c->fax_id, CFG_FAX_ID_DEF);
     c->fax_pages     = CFG_FAX_PAGES_MAX;
+    c->call_rings    = 6;
     strcpy(c->ntp_server[0], CFG_NTP_SERVER);
     c->dc.port = CFG_DC_PORT;
     port_take(&c->port2, c);            /* the same modem and line settings */
@@ -968,6 +1022,36 @@ static int check_own(const cfg_t *c, int k, int o, char *msg)
     case K_FAX_SECRET:
         if (!printable(c->fax_post_secret, sizeof c->fax_post_secret)) return kerr(msg, k, "printable ASCII only");
         return 0;
+    case K_CALL_NUM1:
+    case K_CALL_NUM2: {
+        const char *z = c->call_number[k - K_CALL_NUM1];
+        size_t n = strnlen(z, sizeof c->call_number[0]);
+        if (!n) return 0;
+        if (n < CFG_CALL_NUMBER_MIN || n > CFG_SVC_NUMBER_MAX || !all_digits(z, n))
+            return kerr(msg, k, "2 to 15 digits, or empty");
+        if (cfg_svc_number_taken(z))
+            return kerr(msg, k, "%s is a number the box answers itself (the BBS numbers, the time service)", z);
+        for (i = 0; i < 2; i++) {
+            const char *port = i ? c->port2.line_number : c->line_number;
+            if (port[0] && cfg_svc_number_begins(port, z))
+                return kerr(msg, k, "%s is the number port %d answers, or begins it", z, i + 1);
+        }
+        for (i = 0; i < c->n_services; i++)
+            if (cfg_svc_number_match(c->services[i].number, z))
+                return kerr(msg, k, "%s is listed under [services]", z);
+        if (c->fax_number[0] && cfg_svc_number_begins(c->fax_number, z))
+            return kerr(msg, k, "%s is the fax number, or begins it", z);
+        if (k == K_CALL_NUM2 && !strcmp(z, c->call_number[0]))
+            return kerr(msg, k, "%s is port1_number too", z);
+        return 0;
+    }
+    case K_CALL_FROM:
+        if (!memchr(c->call_from, '\0', sizeof c->call_from) || !all_digits(c->call_from, strlen(c->call_from)))
+            return kerr(msg, k, "digits only");
+        return 0;
+    case K_CALL_NAME:
+        if (!printable(c->call_name, sizeof c->call_name)) return kerr(msg, k, "printable ASCII only");
+        return 0;
     case K_TIME_ZONE:
         if (!memchr(c->time_zone, '\0', sizeof c->time_zone) || !zone_ok(c->time_zone))
             return kerr(msg, k, "not a rule such as CET-1CEST,M3.5.0,M10.5.0/3");
@@ -1323,6 +1407,13 @@ static int set_user(cfg_t *c, pctx_t *px, int line, const char *v, char *msg)
     if (!quoted && strcmp(u.secret, "<redacted>") == 0)
         return kerr(msg, K_USER, "secret is <redacted>: this is a redacted dump, not a config file");
     while (cfg_is_blank(*p)) p++;
+    if (strncmp(p, "callback=", 9) == 0) {
+        size_t n = strcspn(p += 9, " \t");
+        for (i = 0; i < CFG_BACK_COUNT && (strlen(cfg_n_back[i]) != n || memcmp(p, cfg_n_back[i], n)); i++) { }
+        if (i == CFG_BACK_COUNT) return kerr(msg, K_USER, "callback: off, optional or required");
+        u.back = (uint8_t)i; p += n;
+        while (cfg_is_blank(*p)) p++;
+    }
     if (strncmp(p, "links=", 6) == 0) {
         if ((p[6] != '1' && p[6] != '2') || (p[7] && !cfg_is_blank(p[7]))) return kerr(msg, K_USER, "links: 1 or 2");
         u.two_links = p[6] == '2';
@@ -1640,6 +1731,10 @@ static int set_own(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *v,
     case K_FAX_URL:   return set_diag_word(c->fax_post_url, CFG_DIAG_URL_MAX, mk, "URL", v, msg);
     case K_FAX_USER:  return set_password(c->fax_post_user, mk, "name", v, msg);
     case K_FAX_SECRET: return set_password(c->fax_post_secret, mk, "password", v, msg);
+    case K_CALL_NUM1: return set_diag_word(c->call_number[0], CFG_SVC_NUMBER_MAX, mk, "number", v, msg);
+    case K_CALL_NUM2: return set_diag_word(c->call_number[1], CFG_SVC_NUMBER_MAX, mk, "number", v, msg);
+    case K_CALL_FROM: return set_diag_word(c->call_from, CFG_CALL_FROM_MAX, mk, "number", v, msg);
+    case K_CALL_NAME: return set_diag_word(c->call_name, CFG_CALL_NAME_MAX, mk, "name", v, msg);
     case K_TIME_ZONE: return set_diag_word(c->time_zone, ZONE_MAX, mk, "rule", v, msg);
     case K_NTP_SERVER1: case K_NTP_SERVER2:
         return set_diag_word(c->ntp_server[k - K_NTP_SERVER1], CFG_SVC_HOST_MAX, mk, "name", v, msg);
@@ -1968,6 +2063,15 @@ static void w_port(sbuf_t *s, const cfg_t *c, int o)
     if (c->dc.port != CFG_DC_PORT) w_value(s, c, K_DCPORT, o);
     if (c->dc.prefixes) w_str(s, K_DCPREFIX + o, "on");
     w_values(s, c, K_DCNOW, K_SATMATCH, o);
+    if (c->standby_voltage != CFG_STANDBY_V_MAX) w_value(s, c, K_STANDBYV, o);
+    if (c->ring_cadence) w_value(s, c, K_CADENCE, o);
+    if (c->ring_25hz) w_value(s, c, K_RINGHZ, o);
+    if (c->cid_format != CFG_CID_REGION) w_value(s, c, K_CID, o);
+    if (c->cid_start) w_value(s, c, K_DTMFSTART, o);
+    if (c->cid_stop) w_value(s, c, K_DTMFSTOP, o);
+    if (!c->cid_date) w_value(s, c, K_CIDDATE, o);
+    if (c->cid_called) w_value(s, c, K_CIDCALLED, o);
+    if (c->cid_type) w_value(s, c, K_CIDTYPE, o);
     if (c->serial_port) w_value(s, c, K_SERIAL, o);
     if (c->serial_allow[0].mask) { w_key(s, K_SERALLOW + o); cfg_put_nets(s, c->serial_allow); sb_putc(s, '\n'); }
     if (c->serial_numbers[0][0]) { w_key(s, K_SERNUMS + o); cfg_put_numbers(s, c->serial_numbers); sb_putc(s, '\n'); }
@@ -1991,6 +2095,9 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
 
     sb_puts(&s, "\n[ppp]\n");
     w_values(&s, c, K_AUTH, K_MSCHAP1LM, 0);
+    if (c->callback) w_value(&s, c, K_CALLBACK, 0);
+    if (c->callback_wait != CFG_CALLBACK_WAIT_MIN) w_value(&s, c, K_CALLBACK_WAIT, 0);
+    if (c->callback_number) w_value(&s, c, K_CALLBACK_NUMBER, 0);
     if (c->multilink) w_value(&s, c, K_MULTILINK, 0);
     n = c->n_users < 0 ? 0 : c->n_users > CFG_MAX_USERS ? CFG_MAX_USERS : c->n_users;
     for (i = 0; i < n; i++) {
@@ -1999,6 +2106,7 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
         sb_putc(&s, ' ');
         if (with_secrets) w_quoted(&s, c->users[i].secret, sizeof c->users[i].secret);
         else sb_puts(&s, "<redacted>");
+        if (c->users[i].back > 0 && c->users[i].back < CFG_BACK_COUNT) { sb_puts(&s, " callback="); sb_puts(&s, cfg_n_back[c->users[i].back]); }
         if (c->users[i].two_links) sb_puts(&s, " links=2");
         sb_putc(&s, '\n');
     }
@@ -2114,6 +2222,17 @@ int cfg_write(const cfg_t *c, int with_secrets, char *buf, size_t cap)
         if (c->fax_post_delete) w_value(&s, c, K_FAX_DELETE, 0);
         if (c->fax_keep) w_value(&s, c, K_FAX_KEEP, 0);
         if (c->fax_pages != CFG_FAX_PAGES_MAX) w_value(&s, c, K_FAX_PAGES, 0);
+    }
+
+    if (c->call_on || c->call_number[0][0] || c->call_number[1][0] || c->call_rings != 6 || c->call_identity ||
+        c->call_from[0] || c->call_name[0]) {
+        sb_puts(&s, "\n[calling]\n");
+        w_value(&s, c, K_CALL_ON, 0);
+        w_text(&s, K_CALL_NUM1, c->call_number[0], sizeof c->call_number[0]);
+        w_text(&s, K_CALL_NUM2, c->call_number[1], sizeof c->call_number[1]);
+        w_values(&s, c, K_CALL_RINGS, K_CALL_IDENT, 0);
+        w_text(&s, K_CALL_FROM, c->call_from, sizeof c->call_from);
+        w_text(&s, K_CALL_NAME, c->call_name, sizeof c->call_name);
     }
     return sb_end(&s);
 }

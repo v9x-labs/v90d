@@ -3,7 +3,7 @@
 HDLC framing (`ppp_hdlc.c`), the option negotiation automaton (`ppp_fsm.c`),
 the session (`ppp.c`: phases, the transmit path, the public calls), LCP
 (`ppp_lcp.c`), PAP, CHAP-MD5, MS-CHAP v1 and v2 (`ppp_auth.c`), IPCP
-(`ppp_ipcp.c`), CCP (`ppp_ccp.c`), multilink (`ppp_mp.c`) and the IP data path (`ppp_data.c`),
+(`ppp_ipcp.c`), CCP (`ppp_ccp.c`), callback (`ppp_cbcp.c`), multilink (`ppp_mp.c`) and the IP data path (`ppp_data.c`),
 which share `ppp_int.h`; Van Jacobson header compression (`ppp_vj.c`); the
 two compression algorithms CCP can agree on, Deflate (`ppp_deflate.c`) and
 MPPC (`ppp_mppc.c`); and encryption: MS-CHAP v1 or v2 with the MPPE cipher

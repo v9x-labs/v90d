@@ -22,13 +22,14 @@ enum {
     K_LAN, K_ADDRESS, K_NETMASK, K_GATEWAY, K_PPP_LOCAL, K_PPP_PEER, K_PPP_PEER2, K_DNS1, K_DNS2,
     K_NAT, K_DNS_RELAY, K_IPV6, K_WINS1, K_WINS2,               /* [network] */
     K_AUTH, K_LOGINS, K_MRU, K_ECHO, K_MPPE, K_MPPE_BITS, K_DEFLATE, K_MPPC, K_GIVE_DNS, K_VJ, K_FIELDS, K_MSCHAP1LM,
-    K_MULTILINK,                                                /* [ppp] */
+    K_CALLBACK, K_CALLBACK_WAIT, K_CALLBACK_NUMBER, K_MULTILINK,    /* [ppp] */
     /* [modem] and [line]: what each port has of its own */
     K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V90LEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8, K_EXACT, K_V34PRE,
     K_OPT, K_OPT_LAST = K_OPT + CFG_OPT_COUNT - 1,     /* the further switches, CFG_OPT_* */
     K_RINGS, K_LAW,
     K_NUMBER, K_TONES, K_BUSY, K_DROP, K_SESSION, K_IDLE, K_SERVICE, K_DCSERVER, K_DCPORT, K_DCPREFIX, K_DCHOST,
-    K_DCNOW, K_DCLAN, K_DCUPNP, K_DCIWANGO, K_SATMATCH, K_SERIAL, K_SERALLOW, K_SERNUMS,
+    K_DCNOW, K_DCLAN, K_DCUPNP, K_DCIWANGO, K_SATMATCH,
+    K_STANDBYV, K_CADENCE, K_RINGHZ, K_CID, K_DTMFSTART, K_DTMFSTOP, K_CIDDATE, K_CIDCALLED, K_CIDTYPE, K_SERIAL, K_SERALLOW, K_SERNUMS,
     K_LISTEN, K_PORT, K_ADMINPW,                                /* [status] */
     K_LEVEL,                                                    /* [log] */
     K_USER,                                                     /* [ppp] */
@@ -39,6 +40,7 @@ enum {
     K_DIAG_FULL, K_DIAG_AUTO, K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN,     /* [diag] */
     K_FAX_NUMBER, K_FAX_ID, K_FAX_MAX, K_FAX_URL, K_FAX_USER, K_FAX_SECRET,
     K_FAX_DELETE, K_FAX_KEEP, K_FAX_PAGES,                      /* [fax] */
+    K_CALL_ON, K_CALL_NUM1, K_CALL_NUM2, K_CALL_RINGS, K_CALL_IDENT, K_CALL_FROM, K_CALL_NAME,      /* [calling] */
     K_TIME_ZONE, K_NTP, K_NTP_SERVER1, K_NTP_SERVER2, K_NTP_SERVE,      /* [system] */
     /* never checked */
     K_UPDATE_CHECK, K_ARCHIVE, K_ENCRYPTION, K_ENCRYPTION2, K_COMPRESSION,
