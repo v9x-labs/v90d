@@ -4,8 +4,7 @@ BASE=/data/v90d
 SBIN=$BASE/sbin
 ETC=$BASE/etc
 LAN=${V90D_LAN:-eth0}
-L0=/tmp/v90d-line0
-L1=/tmp/v90d-line1
+SOCKET_PREFIX=/tmp/v90d-line
 NOTE=/tmp/v90d.restart
 LOG=/tmp/v90d.log
 PIDFILE=/tmp/v90d_start.pid
@@ -68,7 +67,21 @@ umask 077
 for f in "$SBIN/ht8xxv2line" "$SBIN/v90d" "$SBIN/v90arch"; do
     [ -x "$f" ] || { echo "Missing executable: $f" >&2; exit 1; }
 done
-[ -r "$ETC/v90d.conf" ] || { echo "Cannot read $ETC/v90d.conf" >&2; exit 1; }
+lines=
+if [ -c /dev/fxs00 ]; then lines=0; fi
+if [ -c /dev/fxs01 ]; then lines="${lines:+$lines }1"; fi
+[ -n "$lines" ] || { echo "No FXS devices found" >&2; exit 1; }
+
+lines_ready() {
+    for k in $lines; do
+        [ -S "$SOCKET_PREFIX$k" ] || return 1
+    done
+    return 0
+}
+
+remove_sockets() {
+    for k in $lines; do rm -f "$SOCKET_PREFIX$k"; done
+}
 
 # Never remove another supervisor's sockets or signal an unrelated process.
 mkdir "$LOCK" 2>/dev/null || {
@@ -76,6 +89,16 @@ mkdir "$LOCK" 2>/dev/null || {
     exit 1
 }
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+conf=$ETC/v90d.conf
+if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
+    tmp=$(mktemp "$conf.XXXXXX") || exit 1
+    if ! cp "$conf.default" "$tmp" || ! mv "$tmp" "$conf"; then
+        rm -f "$tmp"
+        echo "Cannot initialize $conf from $conf.default" >&2
+        exit 1
+    fi
+fi
+[ -f "$conf" ] && [ -r "$conf" ] || { echo "Cannot read $conf" >&2; exit 1; }
 if [ -L "$PIDFILE" ] || [ -L "$LOG" ] || { [ -e "$LOG" ] && [ ! -f "$LOG" ]; }; then
     echo "Unexpected PID or log file type" >&2
     exit 1
@@ -120,7 +143,8 @@ stop_children() {
 cleanup() {
     trap '' INT TERM HUP
     stop_children
-    rm -f "$L0" "$L1" "$PIDFILE"
+    remove_sockets
+    rm -f "$PIDFILE"
     rmdir "$LOCK"
 }
 
@@ -152,25 +176,32 @@ if [ ! -c /dev/net/tun ]; then
 fi
 
 # The web port comes from [status] in v90d.conf. Keep firmware writes off.
-set -- -c "$ETC/v90d.conf" -l "seq:$L0" -l "seq:$L1" -i "$LAN" -t ppp0 \
+set -- -c "$conf"
+for k in $lines; do set -- "$@" -l "seq:$SOCKET_PREFIX$k"; done
+set -- "$@" -i "$LAN" -t ppp0 \
     -A "$SBIN/v90arch" -B "$ETC/v90d.bbs.gz" -F "$ETC/v90d.svc" \
     -b "" -f "" -z "" -u "" -D "" -O "" -N /bin/false
 if [ "${V90D_DEBUG:-0}" = 1 ]; then set -- "$@" -v; fi
 
 while [ "$quit" = 0 ]; do
     trim_log
-    rm -f "$L0" "$L1" "$NOTE"
-    "$SBIN/ht8xxv2line" &
+    remove_sockets
+    rm -f "$NOTE"
+    if [ "$lines" = "0 1" ]; then
+        "$SBIN/ht8xxv2line" &
+    else
+        "$SBIN/ht8xxv2line" "$lines" &
+    fi
     LINEPID=$!
-    echo "v90d_start: ht8xxv2line PID $LINEPID"
+    echo "v90d_start: ht8xxv2line PID $LINEPID, FXS slots $lines"
     n=0
     while [ "$quit" = 0 ] && alive "$LINEPID" && [ "$n" -lt 10 ]; do
-        if [ -S "$L0" ] && [ -S "$L1" ]; then break; fi
+        if lines_ready; then break; fi
         sleep 1
         n=$((n + 1))
     done
     [ "$quit" = 0 ] || break
-    if alive "$LINEPID" && [ -S "$L0" ] && [ -S "$L1" ]; then
+    if alive "$LINEPID" && lines_ready; then
         "$SBIN/v90d" "$@" &
         DPID=$!
         echo "v90d_start: v90d PID $DPID"
@@ -185,7 +216,7 @@ while [ "$quit" = 0 ]; do
             if [ "$n" -ge 5 ]; then trim_log; n=0; fi
         done
     else
-        echo 'v90d_start: adapter exited or both sockets were not ready in 10 seconds'
+        echo "v90d_start: adapter exited or sockets for slots $lines were not ready in 10 seconds"
     fi
     [ "$quit" = 0 ] || break
     stop_children

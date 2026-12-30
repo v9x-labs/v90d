@@ -52,6 +52,8 @@ typedef struct {
 } line_port;
 
 static line_port port[PORTS];
+/* Physical slots, fixed before any threads start. */
+static unsigned first_slot, end_slot = PORTS;
 static int16_t decode[2][256];
 static uint8_t encode[2][65536];
 static atomic_int running = 1;
@@ -96,7 +98,7 @@ static void *kmsg_loop(void *unused)
         else if (sscanf(event, "SI: INT: Loop Closure (ON-HOOK) detected on Dev %u Ch %u", &dev, &ch) == 2)
             off = 0;
         else continue;
-        if (dev != 0 || ch >= PORTS) continue;
+        if (dev != 0 || ch < first_slot || ch >= end_slot) continue;
         atomic_store_explicit(&kmsg_hook[ch], off, memory_order_relaxed);
         fprintf(stderr, "ht8xxv2line: kernel reports PHONE %u %s-hook\n",
                 ch + 1, off ? "off" : "on");
@@ -341,9 +343,8 @@ static int audio_loop(struct pcm *capture, struct pcm *playback)
             continue;
         }
         read_errors = 0;
-        /* Unused slots stay zero from priming. Both active slots are
-         * overwritten in full on every period. */
-        for (int k = 0; k < PORTS; k++) {
+        /* Unused slots stay zero from priming. */
+        for (unsigned k = first_slot; k < end_slot; k++) {
             line_port *p = &port[k];
             int16_t rx[BLOCK];
             uint8_t tx[BLOCK];
@@ -369,15 +370,14 @@ static int audio_loop(struct pcm *capture, struct pcm *playback)
             write_errors = 0;
         }
         if (++periods == 1000) {
-            unsigned long under[PORTS], over[PORTS];
-            for (int k = 0; k < PORTS; k++) {
+            for (unsigned k = first_slot; k < end_slot; k++) {
                 pthread_mutex_lock(&port[k].lock);
-                under[k] = port[k].pump.underruns;
-                over[k] = port[k].pump.overruns;
+                unsigned long under = port[k].pump.underruns;
+                unsigned long over = port[k].pump.overruns;
                 pthread_mutex_unlock(&port[k].lock);
+                fprintf(stderr, "ht8xxv2line: 10 s: p%u underrun %lu overrun %lu\n",
+                        k + 1, under, over);
             }
-            fprintf(stderr, "ht8xxv2line: 10 s: p1 underrun %lu overrun %lu, p2 underrun %lu overrun %lu\n",
-                    under[0], over[0], under[1], over[1]);
             periods = 0;
         }
     }
@@ -392,17 +392,23 @@ int main(int argc, char **argv)
     pthread_attr_t attr;
     pthread_t kmsg_thread;
     int result;
-    if (argc != 1) { fprintf(stderr, "usage: %s\n", argv[0]); return 2; }
+    if (argc == 2 && (!strcmp(argv[1], "0") || !strcmp(argv[1], "1"))) {
+        first_slot = argv[1][0] - '0';
+        end_slot = first_slot + 1;
+    } else if (argc != 1) {
+        fprintf(stderr, "usage: %s [0|1] (default: both slots)\n", argv[0]);
+        return 2;
+    }
     signal(SIGINT, stop_now);
     signal(SIGTERM, stop_now);
     signal(SIGPIPE, SIG_IGN);
     codec_tables();
     if (mlockall(MCL_CURRENT | MCL_FUTURE) < 0)
         fprintf(stderr, "ht8xxv2line: mlockall: %s\n", strerror(errno));
-    for (int k = 0; k < PORTS; k++) atomic_init(&kmsg_hook[k], 0);
+    for (unsigned k = first_slot; k < end_slot; k++) atomic_init(&kmsg_hook[k], 0);
     if (pthread_create(&kmsg_thread, NULL, kmsg_loop, NULL) != 0)
         fprintf(stderr, "ht8xxv2line: cannot start kernel hook event reader\n");
-    for (int k = 0; k < PORTS; k++) {
+    for (unsigned k = first_slot; k < end_slot; k++) {
         line_port *p = &port[k];
         p->number = k;
         p->path = paths[k];
@@ -428,15 +434,15 @@ int main(int argc, char **argv)
     }
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 128 * 1024);
-    for (int k = 0; k < PORTS; k++)
+    for (unsigned k = first_slot; k < end_slot; k++)
         if (pthread_create(&port[k].thread, &attr, socket_loop, &port[k]) != 0) {
-            fprintf(stderr, "ht8xxv2line: cannot start PHONE %d socket thread\n", k + 1);
+            fprintf(stderr, "ht8xxv2line: cannot start PHONE %u socket thread\n", k + 1);
             return 1;
         }
     pthread_attr_destroy(&attr);
     result = audio_loop(capture, playback);
     pcm_close(capture);
     pcm_close(playback);
-    for (int k = 0; k < PORTS; k++) unlink(port[k].path);
+    for (unsigned k = first_slot; k < end_slot; k++) unlink(port[k].path);
     return result;
 }
