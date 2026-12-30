@@ -32,7 +32,7 @@ put 644 "$top/lists/services.txt"       data/v90d/etc/v90d.svc
 put 755 "$here/auto_reboot.sh"          data/auto_reboot.sh
 put 755 "$here/userdata.sh"          data/userdata.sh
 : > "$stage/data/telnetenabled"
-chmod 644 "$stage/data/v90d_enabled"
+chmod 644 "$stage/data/telnetenabled"
 gzip -9 -n -c "$top/lists/bbs.txt" >"$stage/data/v90d/etc/v90d.bbs.gz"
 chmod 644 "$stage/data/v90d/etc/v90d.bbs.gz"
 
