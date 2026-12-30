@@ -36,7 +36,7 @@
 
 #define PORTS 2
 #define CHANNELS 8
-#define BLOCK 80
+#define BLOCK PUMP_BLOCK
 #define PERIODS 5
 #define LATENCY 240
 #define HOOK_IOCTL 0x7184u
@@ -54,7 +54,7 @@ typedef struct {
 static line_port port[PORTS];
 static int16_t decode[2][256];
 static uint8_t encode[2][65536];
-static volatile sig_atomic_t running = 1;
+static atomic_int running = 1;
 static atomic_int kmsg_hook[PORTS];
 
 static void stop_now(int sig) { (void)sig; running = 0; }
@@ -114,17 +114,34 @@ static void priority(int n)
 
 static void codec_tables(void)
 {
-    int law, value, code;
-    for (law = 0; law < 2; law++) {
+    for (int law = 0; law < 2; law++) {
+        const int16_t *level = decode[law];
+        uint8_t order[256];
+        int count = 0;
         pump_lin16_table(law, decode[law]);
-        for (value = -32768; value <= 32767; value++) {
-            int best = 0, distance = 65536;
-            for (code = 0; code < 256; code++) {
-                int d = (int)decode[law][code] - value;
-                if (d < 0) d = -d;
-                if (d < distance) { best = code; distance = d; }
+
+        /* Sort by level once. Keep the first code for duplicate levels
+         * (mu-law has two zeros), as in the original nearest-code scan. */
+        for (int code = 0; code < 256; code++) {
+            int i = 0;
+            while (i < count && level[order[i]] < level[code]) i++;
+            if (i < count && level[order[i]] == level[code]) continue;
+            memmove(order + i + 1, order + i, count - i);
+            order[i] = (uint8_t)code;
+            count++;
+        }
+
+        /* The nearest level only moves forward. At an exact midpoint
+         * the smaller code wins, regardless of the ordering of levels. */
+        int i = 0;
+        for (int v = INT16_MIN; v <= INT16_MAX; v++) {
+            while (i + 1 < count) {
+                int lo = order[i], hi = order[i + 1];
+                int mid2 = level[lo] + level[hi];
+                if (2 * v < mid2 || (2 * v == mid2 && lo < hi)) break;
+                i++;
             }
-            encode[law][(uint16_t)value] = (uint8_t)best;
+            encode[law][(uint16_t)v] = order[i];
         }
     }
 }
@@ -162,8 +179,9 @@ static void serve(line_port *p, int cl)
 {
     uint8_t out[PUMP_READ_LINEAR], msg[1 + 2 * BLOCK];
     int16_t samples[BLOCK];
+    int hook = hook_read(p);
     pthread_mutex_lock(&p->lock);
-    p->hook = hook_read(p);
+    p->hook = hook;
     pump_start(&p->pump, idle(p->law), LATENCY);
     pthread_mutex_unlock(&p->lock);
 
@@ -194,19 +212,21 @@ static void serve(line_port *p, int cl)
             pthread_mutex_unlock(&p->lock);
         }
         for (;;) {
-            int got, h = hook_read(p);
+            int got, changed, h = hook_read(p);
             unsigned len;
             pthread_mutex_lock(&p->lock);
-            if (h != p->hook) {
+            changed = h != p->hook;
+            if (changed) {
                 p->hook = h;
                 pump_start(&p->pump, idle(p->law), LATENCY);
-                fprintf(stderr, "ht8xxv2line: PHONE %d %s hook\n",
-                        p->number + 1, h ? "off" : "on");
             }
             got = pump_read(&p->pump, samples);
-            len = got ? pump_block_out(p->hook, 0, samples, out) : 0;
             pthread_mutex_unlock(&p->lock);
+            if (changed)
+                fprintf(stderr, "ht8xxv2line: PHONE %d %s hook\n",
+                        p->number + 1, h ? "off" : "on");
             if (!got) break;
+            len = pump_block_out(h, 0, samples, out);
             if (send(cl, out, len, MSG_NOSIGNAL) != (ssize_t)len) return;
             p->blocks++;
         }
@@ -269,7 +289,7 @@ static void pcm_status(const char *label, const char *path)
 static int audio_loop(struct pcm *capture, struct pcm *playback)
 {
     int16_t in[BLOCK * CHANNELS], out[BLOCK * CHANNELS];
-    unsigned errors = 0, periods = 0;
+    unsigned read_errors = 0, write_errors = 0, periods = 0;
     memset(out, 0, sizeof out);
     priority(70);
     /* Prime the playback ring before the capture clock starts. */
@@ -283,15 +303,16 @@ static int audio_loop(struct pcm *capture, struct pcm *playback)
     while (running) {
         if (pcm_readi(capture, in, BLOCK) != BLOCK) {
             fprintf(stderr, "ht8xxv2line: capture: %s\n", pcm_get_error(capture));
-            if (errors == 0) {
+            if (read_errors == 0) {
                 pcm_status("playback", "/proc/asound/card0/pcm0p/sub0/status");
                 pcm_status("capture", "/proc/asound/card0/pcm0c/sub0/status");
             }
-            if (++errors >= 3 || pcm_prepare(capture) < 0) return 1;
+            if (++read_errors >= 3 || pcm_prepare(capture) < 0) return 1;
             continue;
         }
-        errors = 0;
-        memset(out, 0, sizeof out);
+        read_errors = 0;
+        /* Unused slots stay zero from priming. Both active slots are
+         * overwritten in full on every period. */
         for (int k = 0; k < PORTS; k++) {
             line_port *p = &port[k];
             int16_t rx[BLOCK];
@@ -303,9 +324,9 @@ static int audio_loop(struct pcm *capture, struct pcm *playback)
                 rx[j] = encode[law][(uint16_t)in[j * CHANNELS + k]];
             pump_tick(&p->pump, rx, tx, BLOCK);
             ready = pump_ready(&p->pump);
+            pthread_mutex_unlock(&p->lock);
             for (int j = 0; j < BLOCK; j++)
                 out[j * CHANNELS + k] = decode[law][tx[j]];
-            pthread_mutex_unlock(&p->lock);
             if (ready) {
                 char mark = 1;
                 (void)!write(p->notify[1], &mark, 1);
@@ -313,12 +334,20 @@ static int audio_loop(struct pcm *capture, struct pcm *playback)
         }
         if (pcm_writei(playback, out, BLOCK) != BLOCK) {
             fprintf(stderr, "ht8xxv2line: playback: %s\n", pcm_get_error(playback));
-            if (++errors >= 3 || pcm_prepare(playback) < 0) return 1;
+            if (++write_errors >= 3 || pcm_prepare(playback) < 0) return 1;
+        } else {
+            write_errors = 0;
         }
         if (++periods == 1000) {
+            unsigned long under[PORTS], over[PORTS];
+            for (int k = 0; k < PORTS; k++) {
+                pthread_mutex_lock(&port[k].lock);
+                under[k] = port[k].pump.underruns;
+                over[k] = port[k].pump.overruns;
+                pthread_mutex_unlock(&port[k].lock);
+            }
             fprintf(stderr, "ht8xxv2line: 10 s: p1 underrun %lu overrun %lu, p2 underrun %lu overrun %lu\n",
-                    port[0].pump.underruns, port[0].pump.overruns,
-                    port[1].pump.underruns, port[1].pump.overruns);
+                    under[0], over[0], under[1], over[1]);
             periods = 0;
         }
     }

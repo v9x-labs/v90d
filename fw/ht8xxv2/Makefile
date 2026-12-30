@@ -1,3 +1,4 @@
+HOSTCC ?= cc
 ARM_CC ?= arm-linux-gnueabihf-gcc
 TINYALSA_SRC ?= ../../../tinyalsa
 CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra -Werror
@@ -24,3 +25,12 @@ $(BUILD)/ht8xxv2line: ht8xxv2line.c $(DRV)/pump.c $(DRV)/pump.h $(TINYALSA_A) | 
 
 clean:
 	rm -rf $(BUILD)
+
+.PHONY: test check
+check: test
+test: $(BUILD)/test_adapter
+	./$<
+
+$(BUILD)/test_adapter: test/adapter.c test/tinyalsa/asoundlib.h ht8xxv2line.c $(DRV)/pump.c $(DRV)/pump.h | $(BUILD)
+	$(HOSTCC) $(CFLAGS) -UNDEBUG -Itest -I$(DRV) -ffunction-sections \
+	  -Wl,--gc-sections -o $@ $< $(DRV)/pump.c -pthread

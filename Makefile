@@ -56,7 +56,7 @@ clean:
 # ---- everything: the library's suite, then every sub-project of the box ----
 SUBS := ppp cfg tel dce srv arch
 # what has host tests only here (its ARM tests are not part of check-arm yet)
-HOST_SUBS := $(SUBS) term fw/drv fw/loader
+HOST_SUBS := $(SUBS) term fw/drv fw/loader fw/ht8xxv2
 LIB_MAKE = $(MAKE) -s -C $(LIBV90M) BUILD=$(LIBV90M_OUT)/host ARM_CC=$(ARM_CC) QEMU=$(QEMU)
 check:
 	@echo "== libv90modem =="; $(LIB_MAKE) check
