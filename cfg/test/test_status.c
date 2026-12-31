@@ -264,6 +264,12 @@ static void test_serial(void)
     s.serial.state = ST_SER_CLOSED;
     CHECK(status_render_html(&s, html, sizeof html) > 0);
     CHECK(has(html, "Cannot open TCP port 2217"));
+    s.serial.state = ST_SER_WAITING;
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK_EQ_I(rows(html), n);
+    CHECK(has(html, "TCP port 2217 starts when the lines are free") && !has(html, "Waiting on TCP port"));
+    CHECK(status_render_json(&s, json, sizeof json) > 0 && json_ok(json));
+    CHECK(has(json, "\"serial\":{\"state\":\"waiting\",\"tcp_port\":2217,"));
 }
 
 static void a_time(sbuf_t *b) { sb_puts(b, "Not set<br>x"); }
@@ -478,7 +484,7 @@ static void test_enums(void)
         snprintf(want, sizeof want, "\"modulation\":\"%s\",\"down_bps\":14400,\"up_bps\":12000,", mods[i]);
         CHECK(has(json, want));
         CHECK(calls_html(&s) > 0);
-        snprintf(want, sizeof want, "answered, %s / 12000 bit/s\">%s</td>", i == ST_MOD_FAX ? "&mdash;" : "14400", modh[i]);
+        snprintf(want, sizeof want, "answered, %s / 12000 bit/s%s\">%s</td>", i == ST_MOD_FAX ? "&mdash;" : "14400", i == ST_MOD_FAX ? ", the fax number was dialed" : "", modh[i]);
         CHECK(has(html, want));
     }
     /* a V.92 call as the page shows it */
@@ -1035,6 +1041,20 @@ static void test_fax_link(void)
     CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, " &middot; <a href=\"/ppp/log?port=1&amp;call=1\">PPP</a>"));
     CHECK(status_render_calls(two, html, sizeof html) > 0 && !has(html, "/ppp/log?port=2"));
     status_ppp_logs(NULL);
+    /* what made it a fax, on the list of calls and in status.json; other calls do not have it */
+    CHECK(status_render_html(&p1, html, sizeof html) > 0 && has(html, ">Fax</td>"));
+    CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, "\">Fax</td>") && has(html, ", the fax number was dialed\">"));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"fax_by\":\"number\""));
+    c.fax_why = ST_FAX_CNG; status_add_call(&p1, &c);
+    CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, ">Fax (its tone)</td>"));
+    CHECK(has(html, ", a fax calling tone (CNG) was heard\">"));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"fax_by\":\"cng\""));
+    c.fax_why = ST_FAX_V8; status_add_call(&p1, &c);
+    CHECK(status_render_calls(one, html, sizeof html) > 0 && has(html, ">Fax (its V.8 menu)</td>"));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && json_ok(json) && has(json, "\"fax_by\":\"v8\""));
+    memset(&p1, 0, sizeof p1); c.modulation = ST_MOD_V34; status_add_call(&p1, &c);
+    CHECK(status_render_calls(one, html, sizeof html) > 0 && !has(html, "Fax ("));
+    CHECK(status_render_json(&p1, json, sizeof json) > 0 && !has(json, "fax_by"));
 }
 
 /* a call whose log is as full as it can be */

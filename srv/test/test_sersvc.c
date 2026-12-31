@@ -62,6 +62,8 @@ static int mnp_on;
 static uint8_t s_tx = 0xFF;
 static double c_tx;
 static uint32_t now_ms;
+uint32_t loop_ms;
+int loop_changed;
 static wake_t w_ser;
 static long sub;
 static uint8_t cli[4096]; static size_t cli_n;
@@ -126,6 +128,7 @@ static void step(double tone)
     if (mnp_on && sub % 8 == 0) mnpcaller_tick(&M);
     if (++sub % 80) return;
     now_ms += 10;
+    loop_ms = now_ms;
     if (wake_step(&w_ser, sersvc_wait, now_ms)) sersvc_poll(now_ms);
     if (host >= 0 && reading) host_read(host);
 }
@@ -251,6 +254,8 @@ static void host_on(void)
 }
 static void host_off(void) { close(host); host = -1; run_ms(50); }
 static int link_kind(void) { uint32_t a; int on; return srv_link(&S[0], &a, &on); }
+
+static unsigned long no_memory(void) { return 0; }
 
 static void test_commands(void)
 {
@@ -735,7 +740,7 @@ static void test_numbers(void)
     srv_set_svc_lookup(&S[0], known);
     for (mode = 0; mode < 3; mode++) {      /* off; on; on with a computer */
         c.serial_port = mode ? tcp_port : 0;
-        srv_reconfigure(&S[0], &c); sersvc_apply(&c);
+        srv_reconfigure(&S[0], &c); sersvc_apply(&c); sersvc_reserve(no_memory);
         if (mode == 2) host_on();
         for (i = 0; i < (int)(sizeof t / sizeof *t); i++) {
             int want = mode ? t[i].on : t[i].off, is;
@@ -806,7 +811,7 @@ static void test_numbers(void)
     c.service = CFG_SERVICE_SATURN; srv_reconfigure(&S[0], &c);
     CHECK_EQ_I(call_to("5550100"), LISTED_RINGS); hang_up();
     srv_set_svc_lookup(&S[0], NULL);
-    srv_reconfigure(&S[0], &was); sersvc_apply(&was);
+    srv_reconfigure(&S[0], &was); sersvc_apply(&was); sersvc_reserve(no_memory);
 }
 
 /* how dialling ends (tel_cfg.more) */
@@ -866,6 +871,7 @@ int main(void)
     sersvc_poll(0);                         /* off: nothing listens */
     CHECK(P[0].tcp.fd < 0 && P[1].tcp.fd < 0);
     sersvc_apply(&c);
+    sersvc_reserve(no_memory);              /* the ports work without it */
     CHECK(P[0].tcp.fd >= 0 && P[1].tcp.fd >= 0);
     test_commands();
     test_allowed();
@@ -883,7 +889,7 @@ int main(void)
     test_other_numbers();
     test_numbers();
     test_dialling();
-    sersvc_apply(&c);
+    sersvc_apply(&c); sersvc_reserve(no_memory);
     /* turned off: the connection closed, the listener too */
     host_on();
     c.serial_port = 0;

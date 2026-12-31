@@ -143,6 +143,38 @@ static long wakes(void)
     return v;
 }
 
+static void post(const char *page, const char *form)
+{
+    static char resp[100000]; char q[600]; long ms;
+    snprintf(q, sizeof q, "POST /%s HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\n"
+             "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", page, (int)strlen(form), form);
+    http(q, resp, sizeof resp, &ms);
+    CHECK(strstr(resp, " 303 ") != NULL);
+}
+static int page_has(const char *path, const char *text)
+{
+    static char resp[100000]; char q[200]; long ms;
+    snprintf(q, sizeof q, "GET %s HTTP/1.0\r\nHost: 127.0.0.1:8080\r\n\r\n", path);
+    http(q, resp, sizeof resp, &ms);
+    return strstr(resp, text) != NULL;
+}
+/* a computer asks the port for the fax class: 1 OK, 0 another answer, -1 the port is not open */
+static int fax_class(int port)
+{
+    static const char at[] = "AT+FCLASS=2.0\r";
+    char got[400]; struct sockaddr_in sa; size_t n = 0; long from; int fd = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port); sa.sin_addr.s_addr = htonl(0x7F000001);
+    if (connect(fd, (struct sockaddr *)(void *)&sa, sizeof sa) < 0) { close(fd); return -1; }
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    CHECK(write(fd, at, sizeof at - 1) == (ssize_t)sizeof at - 1);
+    for (from = now, got[0] = 0; now - from < 500 && !strstr(got, "OK\r\n") && !strstr(got, "ERROR"); run_ms(1)) {
+        /* telnet's zero octets would end the string */
+        while (n < sizeof got - 1 && read(fd, got + n, 1) == 1) if (got[n]) got[++n] = 0;
+    }
+    close(fd);
+    return strstr(got, "OK\r\n") != NULL;
+}
+
 static struct result { long tone1, tone2, tone2_sleepy, again[10], web_ms; } R[2];
 
 static void start(const char *prog, const char *dir, int sleeps)
@@ -216,12 +248,31 @@ static void run(const char *prog, const char *dir, int sleeps)
     run_ms(1000);
     CHECK(L[0].blocks - b[0] >= 98);
     if (sleeps) CHECK_EQ_I(L[1].blocks - b[1], 0);
+    /* line 2's serial port, switched on while line 1 is off hook, waits */
+    CHECK(L[0].hook && !L[1].hook);
+    post("line2", "port=2&serial_port=2218");
+    run_ms(100);
+    CHECK_EQ_I(fax_class(2218), -1);
+    CHECK(page_has("/port2", "TCP port 2218 starts when the lines are free"));
+    CHECK(page_has("/status2.json", "\"serial\":{\"state\":\"waiting\",\"tcp_port\":2218"));
+    run_ms(2000);
+    if (sleeps) CHECK_EQ_I(L[1].p.asleep, 1);
     r->tone2_sleepy = pick_up(1, 3);
     /* the line that counted the time goes, the other stays */
     hang_up(0); run_ms(2000);
     CHECK_EQ_I(L[0].p.asleep, sleeps); CHECK_EQ_I(L[1].p.asleep, 0);
-    hang_up(1); run_ms(2000);
+    CHECK_EQ_I(fax_class(2218), -1);
+    hang_up(1);
+    for (t = now; now - t < 2000 && (i = fax_class(2218)) < 0; ) run_ms(1);
+    CHECK_EQ_I(i, 1);
+    run_ms(2000);
     CHECK_EQ_I(sleeping(), sleeps ? 2 : 0);
+    /* on already: another number at once, during a call too */
+    (void)pick_up(0, 3);
+    post("line2", "port=2&serial_port=2219");
+    run_ms(20);
+    CHECK_EQ_I(fax_class(2219), 1); CHECK_EQ_I(fax_class(2218), -1);
+    hang_up(0); run_ms(2000);
 
     /* picked up around the moment the line falls asleep */
     for (i = 0; i < 10; i++) {

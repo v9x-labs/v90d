@@ -967,6 +967,20 @@ static void log_connect(int port)
                 status_mod_name(srv_mod_of(S[port].ds.conn), p->down_bps), (unsigned)p->down_bps, (unsigned)p->up_bps, sym, lvl, snr, rtd);
 }
 
+/* one line when a call to the port's own number turns out to be a fax */
+static void log_fax_heard(int port)
+{
+    static int said[PORTS];
+    const srv_t *s = &S[port];
+    int now = s->fax_call && s->fax_why != ST_FAX_NUMBER && s->fax_now;
+    char who[12] = "";
+    if (now == said[port]) return;
+    said[port] = now;
+    if (!now) return;
+    if (n_ports > 1) snprintf(who, sizeof who, "port %d: ", port + 1);
+    logf_(CFG_LOG_INFO, "%sreceiving a fax: %s, %u s after the answer", who, status_fax_text(s->fax_why), (unsigned)s->call_s);
+}
+
 static void put_range(char *b, size_t n, const char *label, const st_range_t *v, const char *unit)
 {
     char lo[16], av[16], hi[16];
@@ -1007,7 +1021,9 @@ static void log_last_call(int port)
         /* no modem ran: s->dce is an earlier call's */
         char say[400];
         int i;
-        for (i = 0; i < 2; i++) {
+        logf_(CFG_LOG_INFO, "%s  taken as a fax: %s", who, status_fax_text(h->fax_why));
+        /* the computer's faxes: sersvc.c says it */
+        for (i = 0; i < 2 && h->fax_why != ST_FAX_HOST; i++) {
             faxlog_line(&S[port].fax->last, i, say, sizeof say);
             if (say[0]) logf_(CFG_LOG_INFO, "%s  %s", who, say);
         }
@@ -1146,7 +1162,7 @@ static int phone_light(const srv_t *s, int offhook, unsigned *phase)
         *phase = 0;
         return 0;
     }
-    if (s->tel.state == TEL_ANSWERED && s->fax_call && s->fax && s->fax->st.bitrate) {
+    if (s->tel.state == TEL_ANSWERED && s->fax_now && s->fax_now->st.bitrate) {
         *phase = 0;
         return 1;
     }
@@ -1212,8 +1228,9 @@ static void ra_poll(uint32_t now) { ra6_poll(now); ra6_log(); }
 static void memory_poll(uint32_t now)
 {
     (void)now;
-    if (all_onhook()) {
-        if (fw_job.pid <= 0 && !fw_restarting) { rec_fit(); faxsvc_apply(&live, mem_available); }
+    if (!all_onhook()) sersvc_waits();
+    else {
+        if (fw_job.pid <= 0 && !fw_restarting) { sersvc_reserve(mem_available); rec_fit(); faxsvc_apply(&live, mem_available); }
         rec_apply();
     }
     status_diag(rec_ports, diagsvc_result());
@@ -1221,6 +1238,7 @@ static void memory_poll(uint32_t now)
 static void memory_wait(wake_t *w)
 {
     if (!all_onhook() || fw_job.pid > 0 || fw_restarting) return;
+    sersvc_reserve_wait(w);
     faxsvc_apply_wait(w);
     if (rec_retry) wake_at(w, rec_retry_ms);
 }
@@ -1895,6 +1913,7 @@ int main(int argc, char **argv)
             log_decisions(p);
             log_b1u(p);
             log_connect(p);
+            log_fax_heard(p);
             if (p == cap_port && cap_path) {
                 /* 80 codewords heard, then the 80 sent in answer, per block; 8 MB at most */
                 if (offhook && cap_fd < 0 && cap_n == 0) {

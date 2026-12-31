@@ -812,6 +812,7 @@ static void worst(cfg_t *c)
     { int k; for (k = 0; k < CFG_NETS_MAX; k++) { c->serial_allow[k].addr = 0xC0A86480u + ((uint32_t)k << 8); c->serial_allow[k].mask = 0xFFFFFF80u; } }
     memcpy(c->port2.serial_allow, c->serial_allow, sizeof c->serial_allow);
     c->serial_port = 65533; c->port2.serial_port = 65534;
+    c->fax_detect = c->port2.fax_detect = CFG_FAXDET_OFF;
     { int k; for (k = 0; k < CFG_NUMS_MAX; k++) snprintf(c->serial_numbers[k], sizeof c->serial_numbers[k], "_444444%c%c[0-9].", '0' + k / 10, '0' + k % 10); }
     memcpy(c->port2.serial_numbers, c->serial_numbers, sizeof c->serial_numbers);
     memset(c->radius_secret, 0xfe, CFG_SECRET_MAX);
@@ -1609,6 +1610,42 @@ static void test_serial_numbers(void)
 #undef ADMIN
 }
 
+/* fax_detect of a phone port: automatic by default and then not written, each
+ * port has its own; automatic is on unless the port offers V.23 */
+static void test_fax_detect(void)
+{
+    static char text[CFG_TEXT_MAX];
+    static const char *const name[] = { "auto", "on", "off" };
+    const char *bad = "[line]\nfax_detect = maybe\n";
+    cfg_t c, d;
+    char err[CFG_ERR_MAX], src[64], line[32];
+    int k;
+    cfg_default(&c);
+    CHECK_EQ_I(c.fax_detect, CFG_FAXDET_AUTO); CHECK_EQ_I(c.port2.fax_detect, CFG_FAXDET_AUTO);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0 && !strstr(text, "fax_detect"));
+    for (k = 0; k < 3; k++) {
+        snprintf(src, sizeof src, "[line2]\nfax_detect = %s\n", name[k]);
+        CHECK_EQ_I(cfg_parse(&c, "t", src, strlen(src), err, sizeof err), CFG_OK);
+        CHECK_EQ_I(c.fax_detect, CFG_FAXDET_AUTO); CHECK_EQ_I(c.port2.fax_detect, k);
+        cfg_for_port(&c, 1, &d);
+        CHECK_EQ_I(d.fax_detect, k); CHECK_EQ_I(d.port2.fax_detect, CFG_FAXDET_AUTO);
+        CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+        snprintf(line, sizeof line, "\nfax_detect = %s\n", name[k]);
+        CHECK(k ? strstr(text, line) != NULL : !strstr(text, "fax_detect"));
+        CHECK_EQ_I(cfg_parse(&d, "t", text, strlen(text), err, sizeof err), CFG_OK);
+        CHECK(memcmp(&c, &d, sizeof c) == 0);
+        /* in force: V.23 not offered, offered, the only one, another one only */
+        cfg_for_port(&c, 1, &d);
+        d.v23 = 0; CHECK_EQ_I(cfg_fax_detect(&d), k != CFG_FAXDET_OFF);
+        d.v23 = 1; CHECK_EQ_I(cfg_fax_detect(&d), k == CFG_FAXDET_ON);
+        d.exact_mode = CFG_EXACT_V34; CHECK_EQ_I(cfg_fax_detect(&d), k != CFG_FAXDET_OFF);
+        d.v23 = 0; d.exact_mode = CFG_EXACT_V23; CHECK_EQ_I(cfg_fax_detect(&d), k == CFG_FAXDET_ON);
+    }
+    CHECK_EQ_I(cfg_parse(&d, "t", bad, strlen(bad), err, sizeof err), CFG_ERR);
+    CHECK(strstr(err, "[line] fax_detect: 'maybe' is not one of: auto, on, off") != NULL);
+    c.fax_detect = 3; CHECK_EQ_I(cfg_validate(&c, err, sizeof err), CFG_ERR);
+}
+
 /* [radius]: the defaults, a whole section and its round trip, the secret
  * redacted, and each rule with its line */
 static void test_radius(void)
@@ -2069,6 +2106,7 @@ int main(void)
     test_nets();
     test_serial_port();
     test_serial_numbers();
+    test_fax_detect();
     test_exact_modes();
     test_v34_precoding();
     test_dc_servers();

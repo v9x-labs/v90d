@@ -20,9 +20,11 @@
  * far as the base configuration allows; the FXO line's default is V34: see
  * dialout.c, defaults), +ES (error control), +DS and +DS44 (compression),
  * +MR, +ER and +DR (reports before CONNECT), +GMI, +GMM, +GMR, +GCAP, and
- * +FCLASS, +IFC and +ILRR, which have one value here, and +IPR (the rate of
- * the serial port, which changes nothing). An extended command or
- * a value that we do not have is an error. "+++" with a guard time of S12
+ * +IFC and +ILRR, which have one value here, and +IPR (the rate of the
+ * serial port, which changes nothing). The fax commands, +F and the rest,
+ * are in class2.h: a phone port can receive a fax, the FXO line has
+ * +FCLASS=0 alone. An extended command or a value that we do not have is an
+ * error. "+++" with a guard time of S12
  * fiftieths of a second either side goes from data back to commands. \V1
  * (the default) gives the single-line "CONNECT 49333/ARQ/V90/LAPM/V42BIS"
  * (no ARQ and LAPM without V.42), \V0 "CONNECT 49333" alone. With
@@ -48,6 +50,7 @@
 #include "dce.h"
 #include "status.h"
 #include "callspec.h"
+#include "class2.h"
 
 /* the line's status bits, as the FXO driver gives them (v90line.c) */
 #define DIALOUT_LINE_OFFHOOK  0x01
@@ -68,7 +71,8 @@ enum {
     DIALOUT_CONNECTING,         /* the modem is starting */
     DIALOUT_ONLINE,             /* data */
     DIALOUT_ONLINE_CMD,         /* the call is up, commands (after +++) */
-    DIALOUT_HANGUP              /* ending the call */
+    DIALOUT_HANGUP,             /* ending the call */
+    DIALOUT_FAX                 /* a fax call, to its end (class2.h) */
 };
 
 /* what the commands set: &W keeps it, Z brings it back */
@@ -92,9 +96,12 @@ typedef struct {
     int    (*answer)(void *ctx);    /* 0, or -1: nobody is calling */
     void   (*hangup)(void *ctx);    /* the call ends in an orderly way, later (dialout_block) */
     size_t (*write)(void *ctx, const uint8_t *oct, size_t n);   /* octets for the caller; returns how many it took */
+    void  *(*memory)(void *ctx, int take);  /* 1: class2_memory() octets for a fax call (a faxcall_t is first in
+                                   them), aligned as malloc's, or NULL; 0: they are not used any more */
+    size_t (*room)(void *ctx);  /* so many octets for the host can be taken now */
 } dialout_line_t;
 
-typedef struct {
+typedef struct dialout {
     dce_t      *dce;            /* the call object: the owner's memory */
     const dialout_line_t *line; /* a phone port's; NULL: the FXO line */
     dce_cfg_t   base;           /* the owner's modem settings */
@@ -111,6 +118,7 @@ typedef struct {
     size_t      cmd_n;
     int         at;             /* 0 nothing, 1 'A' seen, 2 "AT" (or "A/") */
     dialout_set_t v, kept;      /* now; &W's (after a start, the defaults) */
+    class2_t    fax;            /* a phone port's fax commands */
     int         dtr;            /* the host's DTR */
     uint32_t    key_wait;       /* samples in which an octet does not give up the command (V.250 5.6.1) */
     /* dialling */
@@ -180,6 +188,9 @@ void    dialout_rx(void *ctx, const uint8_t *oct, size_t n);
  * many as the queue has room for (dialout_room); the rest later. */
 size_t  dialout_host(dialout_t *d, const uint8_t *in, size_t n);
 size_t  dialout_room(const dialout_t *d);
+/* a line of text for the host (V.250 5.7.1), and OK or ERROR, for class2.c */
+void    dialout_line(dialout_t *d, const char *text);
+void    dialout_result(dialout_t *d, int ok);
 /* One sample: the line's status bits (DIALOUT_LINE_*) and the sample
  * received (16-bit, on the G.711 tables' scale); returns the codeword to
  * send (mu-law or A-law as base.alaw). d->hook says what the hook should be. */

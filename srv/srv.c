@@ -348,7 +348,7 @@ static int webtv_pap(void *ctx, const uint8_t *user, size_t ulen, const uint8_t 
     (void)ctx; (void)user; (void)ulen; (void)pass; (void)plen;
     return 1;
 }
-void srv_set_fax(srv_t *s, faxcall_t *f) { s->fax = f; }
+void srv_set_fax(srv_t *s, faxcall_t *f) { s->fax = f; if (!f) s->fax_listen = 0; }
 
 void srv_dial_of(const srv_t *s, const cfg_t *c, int port, srv_dial_t *d)
 {
@@ -581,7 +581,7 @@ void srv_hangup(srv_t *s)
 {
     if (s->hangup_sent) return;
     if (s->in_call) { dce_hangup(&s->dce); s->hangup_sent = 1; }
-    else if (s->fax && s->fax->running) { faxcall_stop(s->fax); s->hangup_sent = 1; }
+    else if (s->fax_now) { faxcall_stop(s->fax_now); s->hangup_sent = 1; }
 }
 
 int srv_can_hangup(const srv_t *s)
@@ -589,7 +589,7 @@ int srv_can_hangup(const srv_t *s)
     switch (s->tel.state) {
     case TEL_DIALTONE: case TEL_DIALING: case TEL_CONNECTING: return 1;
     case TEL_ANSWERED:
-        if (s->fax && s->fax->running) return !s->hangup_sent;
+        if (s->fax_now) return !s->hangup_sent;
         return s->in_call && !s->hangup_sent && dce_now(&s->dce)->state < DCE_CLOSING;   /* not already ending by itself */
     default: return 0;      /* on hook, or already busy tone, intercept, ended */
     }
@@ -1149,8 +1149,42 @@ int srv_host_answer(srv_t *s, void (*narrow)(void *ctx, dce_cfg_t *c), void *ctx
 
 void srv_host_hangup(srv_t *s)
 {
-    if (s->in_call) srv_hangup(s);
+    if (s->in_call || s->fax_now) srv_hangup(s);
     else if (s->host == SRV_HOST_UP) { s->host = SRV_HOST_NONE; (void)tel_end_unanswered(&s->tel); }
+}
+
+/* the call may turn out to be a fax ([line] fax_detect): to the port's own
+ * number, and answered by the box */
+static int fax_may_come(const srv_t *s)
+{
+    const char *d = s->tel.dialed;
+    const cfg_service_t *own;
+    srv_dial_t dl;
+    if (!cfg_fax_detect(&s->cfg) || s->originate || s->host != SRV_HOST_NONE || s->tel.will_busy) return 0;
+    srv_dial_of(s, &s->cfg, 0, &dl);
+    if (!dl.fax || fax_room(s->fax->store) < FAX_ROOM) return 0;
+    return (!dl.number[0] || own_number(dl.number, d)) && dc_override(&dl, d, NULL) == DC_DEFAULT
+        && srv_dial_where(&dl, d, &own) == SRV_TO_LINE;
+}
+
+void srv_host_fax(srv_t *s, faxcall_t *f, int detect) { s->host_fax = f; s->host_detect = detect; }
+
+/* who receives the fax if the call is one: the computer's, or the port's while
+ * its store has room; NULL: nobody */
+static faxcall_t *fax_taker(const srv_t *s)
+{
+    if (s->host == SRV_HOST_UP) return s->host_fax;
+    return s->fax && fax_room(s->fax->store) >= FAX_ROOM ? s->fax : NULL;
+}
+
+/* When the call begins to ring and again when it is answered: listen for a fax
+ * machine, or stop. While it rings for the computer nobody knows yet whether
+ * it will answer with a fax class on, and the calling tone may come only then. */
+static void fax_listen(srv_t *s)
+{
+    int on = s->host == SRV_HOST_CALLING || (s->host == SRV_HOST_UP ? s->host_fax != NULL : fax_may_come(s));
+    if (on && !s->fax_listen) { cngdet_init(&s->cng); s->fax_tone = 0; }
+    s->fax_listen = on;
 }
 
 /* the call that begins to ring is one for the computer on the port: one to a
@@ -1447,21 +1481,119 @@ static void call_over(srv_t *s)
     if (s->mtu_fn) s->mtu_fn(s->mtu_ctx);
 }
 
-/* the fax number was dialled: the port's fax machine answers */
-static void fax_start(srv_t *s)
+/* the fax machine f answers; why: ST_FAX_*; since: samples sent since our V.8
+ * menu, -1: there was none */
+static void fax_start(srv_t *s, faxcall_t *f, int why, int since)
 {
     const cfg_t *c = &s->cfg;
     memset(&s->ds, 0, sizeof s->ds);
+    memset(&s->fax_st, 0, sizeof s->fax_st);
     s->hangup_sent = 0;
-    s->fax_call = 1;
-    if (faxcall_begin(s->fax, c->fax_id[0] ? c->fax_id : c->fax_number, c->fax_max, c->fax_pages, srv_level_rms(c->tx_level), s->clock))
+    s->fax_call = 1; s->fax_kept = 0;
+    s->fax_why = why; s->fax_listen = 0;
+    if (faxcall_begin(f, c->fax_id[0] ? c->fax_id : c->fax_number, c->fax_max, c->fax_pages, srv_level_rms(c->tx_level), s->clock, since))
         reject_call(s);
+    else s->fax_now = f;
+}
+
+/* the fax machine has stopped, for whatever reason */
+static void fax_over(srv_t *s)
+{
+    s->fax_st = s->fax_now->st;
+    s->fax_kept = s->fax_now->kept;
+    s->fax_now = NULL; s->host = SRV_HOST_NONE;
+}
+
+/* the caller of a call answered as data is a fax machine: the modem is given
+ * up with all that is kept of it, and the fax machine takes the line */
+static void fax_takeover(srv_t *s, faxcall_t *f, int why, int since)
+{
+    int host = s->host;
+    if (s->rec && s->rec_call && s->rec->owner == (const void *)s) diagcap_drop(s->rec);
+    s->rec_now = s->rec_call = 0;
+    call_over(s);
+    s->host = host;
+    s->neg_offered = 0; s->spec.kept = 0;
+    s->link = SATURN_NONE; s->dc_remote = 0;
+    fax_start(s, f, host == SRV_HOST_UP ? ST_FAX_HOST : why, since);
+}
+
+/* A caller that has answered none of our modems: the last one that is offered
+ * has had 8 s. A calling fax machine waits 35 s +-5 s for DIS (T.30's T1),
+ * which takes 3 s: from 24 s after the answer on and up to 27 s. */
+static int fax_silent(const srv_t *s, const v90m_step *st, v90m_basis basis)
+{
+    unsigned m = s->dce.cfg.modulations;
+    uint32_t o = s->dce.cfg.options, ms = dce_now(&s->dce)->call_ms;
+    int early = (o & V90M_OPT_V23_EARLY) && !(o & (V90M_OPT_V23_HALF | V90M_OPT_V23_CALLER_FWD));
+    if (ms < 24000 || ms > 27000 || st->step_ms < 0 || ms < (uint32_t)(st->ans_ms + st->step_ms) + 8000) return 0;
+    if (st->step == V90M_CONN_BELL103) return !(m & (V90M_MOD_V21 | V90M_MOD_V23));     /* its basis is "heard" from the start */
+    if (basis != V90M_BASIS_TRYING) return 0;
+    if (st->step == V90M_CONN_V23) return 1;
+    return (!(m & V90M_MOD_V23) || early) && (!(m & V90M_MOD_V21) || st->step == V90M_CONN_V21);
+}
+
+/* One sample from a caller that may be a fax machine. A caller with a V.8
+ * menu says in it what it is, and the modem's part goes on to its end.
+ * Without one our answer tone is heard to its end: the calling tone makes the
+ * call a fax then, unless a data modem has answered (T.30, Figure 6a). */
+static void fax_watch(srv_t *s, int16_t lin)
+{
+    int why = -1, since = 0;
+    int heard = cngdet_tick(&s->cng, lin, s->fax_tone);
+    faxcall_t *f;
+    if (s->tel.state != TEL_ANSWERED) return;
+    if (dce_now(&s->dce)->state != DCE_TRAINING) { s->fax_listen = 0; return; }
+    if (heard & CNGDET_FLAGS) why = ST_FAX_FLAGS;
+    else {
+        v90m_negotiation n; v90m_diag g; v90m_step st;
+        if (s->sub % 80) return;
+        v90m_get_negotiation(s->dce.line.modem, &n);
+        v90m_get_diag(s->dce.line.modem, &g);
+        (void)v90m_get_step(s->dce.line.modem, &st, sizeof st);
+        if (g.phase <= V90M_PHASE_TONE) { s->fax_tone = st.ans_ms >= 0; return; }
+        /* a tone that nobody answered is followed by the silence that ends V.8 */
+        if (n.far_menu || (s->fax_tone && (g.phase != V90M_PHASE_V8 || n.basis != V90M_BASIS_NONE))) { s->fax_listen = 0; return; }
+        if (s->fax_tone) since = 40;                    /* the silence is seen up to 80 samples late */
+        s->fax_tone = 0;
+        if (s->cng.held) why = ST_FAX_CNG;
+        else if (fax_silent(s, &st, n.basis)) why = ST_FAX_SILENT;
+        else return;
+    }
+    s->fax_listen = 0;
+    if ((f = fax_taker(s)) != NULL) fax_takeover(s, f, why, since);
+}
+
+/* the modem has ended the call: a fax machine's V.8 menu was answered, or it
+ * had nothing more to offer to a caller that has sent nothing */
+static int fax_instead(srv_t *s)
+{
+    int since = s->dce.line.modem ? v90m_fax_since(s->dce.line.modem) : -1, why = ST_FAX_V8;
+    faxcall_t *f;
+    if (since < 0) {
+        v90m_negotiation n;
+        if (!s->fax_listen || !s->dce.line.modem || s->hangup_sent || dce_now(&s->dce)->call_ms > 27000) return 0;
+        v90m_get_negotiation(s->dce.line.modem, &n);
+        if (n.far_menu || n.basis > V90M_BASIS_TRYING) return 0;
+        since = 0; why = ST_FAX_SILENT;
+    }
+    if (!(f = fax_taker(s))) return 0;
+    fax_takeover(s, f, why, since);
+    return 1;
+}
+
+/* what our V.8 menu tells a fax machine: the modulations faxcall_begin offers */
+static void fax_answer(srv_t *s)
+{
+    int max = s->cfg.fax_max;
+    if (s->host == SRV_HOST_UP && s->host_fax->max_rate < max) max = s->host_fax->max_rate;
+    (void)v90m_set_fax_answer(s->dce.line.modem, V90M_FAX_V27TER | (max >= 9600 ? V90M_FAX_V29 : 0) | (max >= 14400 ? V90M_FAX_V17 : 0));
 }
 
 /* how a fax call ended, for its line of history */
 static st_end_t fax_end_of(const srv_t *s)
 {
-    switch (s->fax->st.ended) {
+    switch (s->fax_st.ended) {
     case V90MFAX_DONE: case V90MFAX_PAGE_LOST: case V90MFAX_FAR_DISCONNECT: return ST_END_CALLER_HANGUP;
     case V90MFAX_NO_ANSWER: case V90MFAX_NOT_FAX: case V90MFAX_INCOMPATIBLE: case V90MFAX_TRAIN_FAILED: return ST_END_TRAIN_FAILED;
     case V90MFAX_LOST: case V90MFAX_NO_REPLY: return ST_END_CARRIER_LOST;
@@ -1491,7 +1623,9 @@ static void call_start(srv_t *s)
     s->call_start = s->clock; s->call_s = 0; s->ppp_up_once = 0; s->ppp_from_s = 0;
     s->fax_call = s->protoweb = s->webtv = 0;
     s->with_call = 0;
-    if (to == SRV_TO_FAX) { fax_start(s); return; }
+    if (host && s->host_fax && !s->host_detect) { fax_start(s, s->host_fax, ST_FAX_HOST, -1); return; }
+    if (to == SRV_TO_FAX) { fax_start(s, s->fax, ST_FAX_NUMBER, -1); return; }
+    fax_listen(s);
     s->webtv = to == SRV_TO_WEBTV && !host;
     bbs = to == SRV_TO_BBS;
     svc = to == SRV_TO_LIST || (to == SRV_TO_OWN && own->mode <= CFG_SVC_TELNET);
@@ -1550,7 +1684,11 @@ static void call_start(srv_t *s)
         d.options &= ~V90M_OPT_NO_V8;
     /* Only the exact profile. Line settings and ceilings negotiate as usual. */
     d.force_v22 = (s->profile_v22 || d.force_v22) && d.modulations == V90M_MOD_V22;
+    /* V.23 tried early, not last, leaves the time to answer a silent caller
+     * as a fax machine (fax_silent) */
+    if (s->fax_listen && (d.modulations & V90M_MOD_V23)) d.options |= V90M_OPT_V23_EARLY;
     call_init(s, &d);
+    if (s->fax_listen) fax_answer(s);
 }
 
 st_mod_t srv_mod_of(int m)
@@ -1622,8 +1760,8 @@ static void refresh(srv_t *s)
         st->step = ST_MOD_NONE; st->step_ms = -1;
         st->retraining = 0; st->retrains = 0;
         memset(&st->report, 0, sizeof st->report);
-        if (s->fax_call && s->fax->running) {
-            const v90mfax_status *f = &s->fax->st;
+        if (s->fax_now) {
+            const v90mfax_status *f = &s->fax_now->st;
             if (f->bitrate) st->line = ST_LINE_CONNECTED;
             st->modulation = ST_MOD_FAX;
             st->up_bps = (uint32_t)f->bitrate;
@@ -1721,7 +1859,7 @@ static void episode_end(srv_t *s)
         h.duration_s = s->call_s;
         h.modulation = srv_mod_of(d->conn);
         h.down_bps = (uint32_t)d->bitrate; h.up_bps = (uint32_t)d->rx_bitrate;
-        if (s->fax_call) { h.modulation = ST_MOD_FAX; h.down_bps = 0; h.up_bps = (uint32_t)s->fax->st.bitrate; h.fax = s->fax->kept; }
+        if (s->fax_call) { h.modulation = ST_MOD_FAX; h.down_bps = 0; h.up_bps = (uint32_t)s->fax_st.bitrate; h.fax = s->fax_kept; h.fax_why = s->fax_why; }
         switch (s->tel.end) {
         case TEL_END_DROP:  h.tel_result = ST_TEL_DROPPED; h.end = ST_END_LOCAL; break;
         case TEL_END_LIMIT: h.tel_result = ST_TEL_SESSION_LIMIT; h.end = ST_END_LOCAL; break;
@@ -1772,9 +1910,10 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             if (e) apply_route(s, e);
             if (to == SRV_TO_FAX && fax_room(s->fax->store) < FAX_ROOM) s->tel.will_busy = 1;
             host_offer(s, to, e);
+            fax_listen(s);
         }
         if (ts == TEL_ANSWERED) call_start(s);
-        else if (s->last_tel == TEL_ANSWERED && s->fax && s->fax->running) faxcall_gone(s->fax);
+        else if (s->last_tel == TEL_ANSWERED && s->fax_now) { faxcall_gone(s->fax_now); fax_over(s); }
         else if (s->last_tel == TEL_ANSWERED && s->in_call) {
             /* dropped, or the caller hung up: the call object is abandoned as it is */
             rec_stop(s, DIAGCAP_CUT_END);
@@ -1795,9 +1934,16 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             s->episode = 0;
             if (s->have_next) adopt(s, &s->next);
         }
-        if (ts != TEL_CONNECTING && ts != TEL_ANSWERED) { s->host = SRV_HOST_NONE; s->host_only = 0; }
+        if (ts != TEL_CONNECTING && ts != TEL_ANSWERED) { s->host = SRV_HOST_NONE; s->host_only = 0; s->fax_listen = 0; }
         s->last_tel = ts;
         refresh(s);
+    }
+    if (s->fax_listen) {
+        if (ts == TEL_ANSWERED && !s->in_call) s->fax_listen = 0;
+        else {
+            fax_watch(s, lin);
+            if (s->fax_call && ts == TEL_ANSWERED) refresh(s);
+        }
     }
 
     if (s->in_call) {
@@ -1841,17 +1987,20 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             }
         }
         if (!alive) {
-            call_over(s);
-            tel_call_ended(&s->tel);
-            s->last_tel = s->tel.state;
+            if (!fax_instead(s)) {
+                call_over(s);
+                tel_call_ended(&s->tel);
+                s->last_tel = s->tel.state;
+            }
             refresh(s);
         }
         if (!s->dce.away) callspec_watch(&s->spec, dce_now(&s->dce)->state);
         linerep_sample(&s->linerep, lin, out, alaw);
-    } else if (s->fax && s->fax->running) {
+    } else if (s->fax_now) {
         int16_t x;
         if (s->tel.want_hangup) srv_hangup(s);
-        if (!faxcall_tick(s->fax, lin, &x)) {
+        if (!faxcall_tick(s->fax_now, lin, &x)) {
+            fax_over(s);
             tel_call_ended(&s->tel);
             s->last_tel = s->tel.state;
             refresh(s);
@@ -1885,7 +2034,7 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             if (s->link == SATURN_NONE && !s->originate && !s->ppp_up_once && s->call_s - s->ppp_from_s >= SRV_LOGIN_MAX_S)
                 srv_hangup(s);
         }
-        if (s->fax && s->fax->running) { s->call_s++; tel_activity(&s->tel); }
+        if (s->fax_now) { s->call_s++; tel_activity(&s->tel); }
         refresh(s);
     }
     return out;
@@ -1896,7 +2045,7 @@ static int run_len(const srv_t *s, int left)
 {
     int n;
     if (!s->in_call || s->last_tel != TEL_ANSWERED || dce_now(&s->dce)->state != DCE_ONLINE || s->ds.state != DCE_ONLINE) return 0;
-    if (s->forward_login || (s->tel.want_hangup && !s->hangup_sent)) return 0;
+    if (s->forward_login || s->fax_listen || (s->tel.want_hangup && !s->hangup_sent)) return 0;
     if (s->rec_now && (!s->rec->full_limit || s->rec->data_at == DIAGCAP_NO_DATA)) return 0;
     n = dce_run_len(&s->dce);
     if (n > left) n = left;

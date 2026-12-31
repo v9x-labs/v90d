@@ -33,6 +33,7 @@
 #include "diagcap.h"
 #include "linerep.h"
 #include "faxcall.h"
+#include "cngdet.h"
 
 typedef void (*srv_ip_fn)(void *ctx, const uint8_t *pkt, size_t len);
 typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
@@ -122,7 +123,14 @@ typedef struct srv {
     callspec_t spec;            /* the call's start-up picture (callspec.h, 128 kB) */
     int        spec_last;       /* the newest call in the history has it (srv_spec) */
     faxcall_t *fax;             /* the port's fax machine (srv_set_fax), NULL = none */
-    int        fax_call;        /* the call in progress, or the last one, is its: s->dce has no part in it */
+    faxcall_t *fax_now;         /* the one that has the call in progress, the port's or the computer's; NULL = none */
+    v90mfax_status fax_st;      /* of the last fax call */
+    uint32_t   fax_kept;        /* its number in the store, 0 = none */
+    int        fax_call;        /* the call in progress, or the last one, is a fax's: s->dce has no part in it */
+    int        fax_why;         /* what made it one: ST_FAX_* */
+    int        fax_listen;      /* a fax machine is listened for ([line] fax_detect) */
+    int        fax_tone;        /* ... and our answer tone is on */
+    cngdet_t   cng;
     diagcap_t *rec;             /* the start-up recorder (srv_set_recorder), NULL = none */
     int        rec_now;         /* this call's start-up is being recorded */
     int        rec_call;        /* the recorder's recording is this port's current or last call */
@@ -138,6 +146,7 @@ typedef struct srv {
     int        host;            /* the call in progress is the computer's: SRV_HOST_* */
     int        host_only;       /* it is to a number of [line] serial_numbers: the box never answers it */
     void     (*host_narrow)(void *ctx, dce_cfg_t *c); void *host_ctx;      /* srv_host_answer's */
+    faxcall_t *host_fax; int host_detect;       /* srv_host_fax's */
     int        protoweb;        /* the call in progress came in on SRV_PROTOWEB */
     int        webtv;           /* the call in progress is a WebTV box's (srv_webtv) */
     /* srv_set_login_check: a login handed to the owner first (RADIUS) */
@@ -211,7 +220,21 @@ void    srv_set_recorder(srv_t *s, diagcap_t *r);
  * saturn and webtv, while f (faxcall_init) is set; NULL, the default: no
  * faxes. With less than FAX_ROOM in the store the caller hears busy tone.
  * Change it only while no fax is being received (f->running). Such a call
- * is not in_call: no modem, no srv_link(), no recording and no log. */
+ * is not in_call: no modem, no srv_link(), no recording and no log.
+ * With [line] fax_detect a call to the port's own number becomes such a call
+ * when its caller is heard to be a fax machine, from the ringing until a data
+ * modem has answered ours:
+ *   - by one burst of the calling tone (CNG, cngdet.h). DIS comes 75 ms after
+ *     our answer tone, with no second tone;
+ *   - by a V.8 menu for sending a fax, which is answered to its end (T.30,
+ *     Figure F.5-10);
+ *   - by the flags of T.30's preamble;
+ *   - or a caller that has sent nothing gets DIS 24 s after the answer, when
+ *     each modem on offer has had its time, or at once when the modem has no
+ *     other to offer. V.23 has its turn early in such a call
+ *     (V90M_OPT_V23_EARLY). Not where that has no effect: V.23 half duplex or
+ *     the other way round, or V.23 and Bell 103 without V.21.
+ * The modem is then given up and its part of the call is in no history. */
 void    srv_set_fax(srv_t *s, faxcall_t *f);
 /* 1 when the recorder holds a whole recording of this port's last call, the
  * call over (from its end until another call begins one) */
@@ -282,8 +305,14 @@ const char *srv_dialed(const srv_t *s);
  * of ringing), or _UP from the answer to the end of the call.
  * srv_host_answer: 0, or -1 when nobody is calling; narrow (may be NULL) is
  * called with ctx and the call's modem settings before it starts, to take from
- * them; one that leaves no modulation ends the call. */
+ * them; one that leaves no modulation ends the call.
+ * srv_host_fax, before srv_host_answer: the calls it answers from now on are
+ * f's, which receives a fax, or with detect a modem's until the caller is
+ * found to be a fax machine, as with [line] fax_detect, its calling tone heard
+ * from the first ring on; NULL, the default: a modem's. The port reads f until
+ * srv_host is no longer _UP. */
 enum { SRV_HOST_NONE = 0, SRV_HOST_CALLING, SRV_HOST_UP };
+void    srv_host_fax(srv_t *s, faxcall_t *f, int detect);
 void    srv_set_host(srv_t *s, int on);
 int     srv_host(const srv_t *s);
 int     srv_host_ringing(const srv_t *s);

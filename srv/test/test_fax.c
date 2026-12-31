@@ -9,6 +9,9 @@
 #include "srv.h"
 #include "channel.h"
 #include "../faxcall.h"
+#include "v8call.h"
+#include "caller.h"
+#include "tools/rec.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -96,10 +99,14 @@ static void sender(unsigned rates, int ecm, int coding, int pages)
 
 /* ---- the line ---- */
 static int calling;                 /* the sending machine is on the line */
+static long muted;                  /* it is not heard for so many samples more */
+static caller_t modem; static int data_on;      /* a data modem is on the line; 2: one with a line of its own (V.92) */
+static uint8_t own_rx = 0xFF;       /* what that one sends */
 static int hurt_trains, trains;     /* the first hurt_trains tries of a rate meet noise */
 static long hurt_page;              /* so much of a page signal, samples, meets noise */
 static long max_ms;
 static uint32_t rnd = 1;
+static long loud_at, gap;           /* the last sample of ours that was not silence; the first pause of 20 ms or more in a fax call */
 static int noise(int peak) { rnd = rnd * 1664525u + 1013904223u; return (int)(rnd >> 8) % (2 * peak + 1) - peak; }
 
 /* a browser on the Fax page: once a second it asks for what has come of the
@@ -163,6 +170,7 @@ static void step(double tone)
     double crx; uint8_t rx; int16_t x, y;
     int ph = fc.running ? fc.st.reserved[V90MFAX_ST_PHASE] : 0, bad = 0;
     channel_tick(&CH, s_tx, hook ? c_tx : 0.0, &crx, &rx);
+    if (data_on == 2 && S.tel.state == TEL_ANSWERED) rx = own_rx;
     if (!hook) rx = 0xFF;
     if (ph == V90MFAX_PH_TRAIN && was != ph) trains++;
     was = ph;
@@ -172,8 +180,16 @@ static void step(double tone)
     s_tx = srv_tick(&S, hook, rx);
     if (now % 80 == 0) fax_count_step(&store);
     if (now % 8000 == 0) look();
+    if (abs(v90m_g711_decode(0, s_tx)) > 100) {
+        if (gap < 0 && S.fax_call && now - loud_at > 160) gap = now - loud_at;
+        loud_at = now;
+    }
     x = (int16_t)lround(crx);
-    if (calling) { v90mfax_run(snd, &x, &y, 1); c_tx = early ? carrier_off_early(y) : y; } else c_tx = tone;
+    if (calling) {
+        v90mfax_run(snd, &x, &y, 1); c_tx = early ? carrier_off_early(y) : y;
+        if (muted > 0) { muted--; c_tx = 0; }
+    } else if (data_on == 2 && S.tel.state == TEL_ANSWERED) own_rx = caller_tick_v92(&modem, s_tx);
+    else c_tx = data_on == 1 && S.tel.state == TEL_ANSWERED ? caller_tick_pcm(&modem, x, s_tx) : tone;
     now++;
 }
 static void run_ms(long ms) { long i; for (i = 0; i < ms * 8; i++) step(0); }
@@ -566,16 +582,396 @@ static void nameless(void)
     faxlog_line(f, 1, z, sizeof z); CHECK(!z[0]);
 }
 
-/* argument: one part of the test alone, 1 to 5; a second one: the logs are printed */
+/* ---- a fax on the port's own number, [line] fax_detect ---- */
+#define OWN "5551234"
+#define V8_FAX (V8_MOD_V34HD | V8_MOD_V17 | V8_MOD_V29 | V8_MOD_V27TER)
+static uint32_t heard;                  /* a hash of what the caller was sent */
+static long switched;                   /* samples from the answer until the call was a fax */
+static long listened;                   /* samples from the answer on with a fax machine listened for */
+static v8call_t v8c;
+static double (*sound)(long t);         /* what the caller sends, t samples from the answer; before it t < 0 */
+static long rung[10];                   /* by the number of rings: the samples from the first one to the answer */
+static diagcap_t recorder;
+static uint8_t rec_mem[DIAGCAP_BYTES];
+
+/* calls the own number and lets ms pass after the answer, or until the call
+ * is a fax; ringing: the sending machine is on the line before the answer */
+static void own(const cfg_t *c, int ringing, int v8, long ms)
+{
+    long i; int early;
+    srv_reconfigure(&S, c);
+    dial(OWN);
+    for (i = 0; i < 5 * FS && S.tel.state != TEL_CONNECTING; i++) step(0);
+    calling = ringing; early = S.fax_listen; listened = 0;
+    for (i = 0; i < 40 * FS && S.tel.state != TEL_ANSWERED; i++) step(sound && rung[c->rings] ? sound(i - rung[c->rings]) : 0);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED); CHECK_EQ_I(S.fax_listen, early);
+    rung[c->rings] = i;
+    calling = !v8 && !sound && !data_on; heard = 2166136261u; switched = gap = -1;
+    for (i = 0; i < ms * 8 && S.tel.state == TEL_ANSWERED && !S.fax_call; i++) {
+        int16_t y = 0;
+        if (v8) v8call_tick(&v8c, v90m_g711_decode(0, s_tx), &y);
+        step(v8 ? y : sound ? sound(i) : 0); listened += S.fax_listen;
+        heard = (heard ^ s_tx) * 16777619u;
+    }
+    if (S.fax_call) switched = i;
+}
+/* the call became a fax: its pages, and one line of history */
+static void is_fax(int why, const char *name)
+{
+    const fax_t *f; const st_call_t *h; const callspec_t *sp; long i;
+    CHECK(S.fax_call && fc.running && !S.in_call);
+    if (!S.fax_call) { printf("  %s: data\n", name); hang_up(); return; }
+    /* the sender begins to listen now, and its own calling tone is not wanted */
+    muted = calling ? 0 : 12000; calling = 1;
+    for (i = 0; i < 240L * FS && (v90mfax_ended(snd) == V90MFAX_RUNNING || S.tel.state == TEL_ANSWERED); i++) step(0);
+    CHECK_EQ_I(v90mfax_ended(snd), V90MFAX_DONE);
+    hang_up(); run_ms(300);
+    f = fax_nth(&store, 0); CHECK(f && !fax_nth(&store, 1) && f->n_pages == 1 && f->end == V90MFAX_DONE);
+    if (f) check_page(f, 1, 0, ROWS);
+    h = status_call(&S.status, 0); CHECK(h && !status_call(&S.status, 1));
+    if (!h) return;
+    CHECK(h->modulation == ST_MOD_FAX && h->fax_why == why && f && h->fax == f->id && h->end == ST_END_CALLER_HANGUP);
+    CHECK(!strcmp(h->dialed, OWN) && !h->neg.valid && !h->report.valid && h->login == ST_LOGIN_NONE);
+    CHECK(!srv_spec(&S, &sp) && !srv_recording_done(&S) && recorder.state == DIAGCAP_EMPTY);
+    printf("  %s: a fax %ld ms after the answer\n", name, switched / 8);
+}
+static void is_data(const char *name)
+{
+    CHECK(!S.fax_call && !fc.running && switched < 0);
+    hang_up();
+    CHECK(status_call(&S.status, 0) && status_call(&S.status, 0)->modulation != ST_MOD_FAX && !fax_nth(&store, 0));
+    printf("  %s: data\n", name);
+}
+/* CNG: the first burst at from, another every 3.5 s; it ends at stop, the
+ * burst under way with it if cut (V.25, Figure 1: it may) */
+static struct { long from, stop; int cut; } cng;
+static double calling_fax(long t)
+{
+    long k = t - cng.from;
+    if (k < 0 || k % 28000 >= 4000 || (cng.cut ? t : t - k % 28000) >= cng.stop) return 0;
+    return 2000 * sin(2 * M_PI * 1100 * (double)k / FS);
+}
+/* T.30's flags at 300 bit/s, 1650 and 1850 Hz, 1 s of them after 6 s */
+static double flags(long t)
+{
+    static double ph;
+    int b = (int)(t * 300 / FS % 8);
+    ph += 2 * M_PI * (b == 0 || b == 7 ? 1850 : 1650) / FS;
+    return t >= 6 * FS && t < 7 * FS ? 2000 * sin(ph) : 0;
+}
+/* V.25's calling tone, 1300 Hz, 0.6 s on and 1.75 s off */
+static double calling_tone(long t) { return t >= 0 && t % 18800 < 4800 ? 2000 * sin(2 * M_PI * 1300 * (double)t / FS) : 0; }
+static double nothing(long t) { (void)t; return 0; }
+/* callers that wait for the carrier of a slow modem and answer it with theirs */
+static double steady_980(long t) { return t > 16 * FS ? 2000 * sin(2 * M_PI * 980 * (double)t / FS) : 0; }
+static double steady_1270(long t) { return t > 6 * FS ? 2000 * sin(2 * M_PI * 1270 * (double)t / FS) : 0; }
+/* one that sends both calling tones, V.25's last */
+static double both_tones(long t) { return t >= 1200 && t < 5200 ? 2000 * sin(2 * M_PI * 1100 * (double)t / FS) : t > 8000 && t < 13000 ? calling_tone((t - 8000) % 4800) : 0; }
+/* a line's recording, from the answer on */
+static uint8_t taped[4 << 20]; static rec_t tape;
+static double recorded(long t) { return t >= 0 && t < tape.n ? rec_heard(&tape, t, 0) : 0; }
+static void v8_caller(int function, unsigned modes)
+{
+    v8_menu_t m; memset(&m, 0, sizeof m);
+    m.call_function = (uint8_t)function; m.modes = (uint16_t)modes; m.n_mod_octets = 3;
+    v8call_init(&v8c, FS, 1500, &m);
+}
+static void prepare(cfg_t *c)
+{
+    setup(c); c->fax_detect = CFG_FAXDET_ON; c->opts |= CFG_OPT(CFG_OPT_STARTUP_REC);
+    diagcap_init(&recorder, rec_mem); srv_set_recorder(&S, &recorder);
+    sender(V90MFAX_RATES_ALL, 1, V90MFAX_MH, 1);
+}
+/* the same caller with the setting on and off: not a sample differs */
+static void unchanged(const char *name, double (*fn)(long), int v8, int v23, long ms)
+{
+    uint32_t of[2]; int rec[2], k;
+    sound = fn;
+    for (k = 0; k < 2; k++) {
+        cfg_t c;
+        prepare(&c); c.fax_detect = k ? CFG_FAXDET_OFF : CFG_FAXDET_ON; c.v23 = v23; if (v8) v8_caller(V8_CALLF_DATA, 0x141a);
+        own(&c, 0, v8, ms); of[k] = heard; rec[k] = (int)recorder.state; is_data(name);
+    }
+    CHECK_EQ_I(of[0], of[1]); CHECK_EQ_I(rec[0], rec[1]);
+    sound = NULL;
+}
+/* the same with a whole modem that calls, up to data mode and a second of it;
+ * v23: V.23 is offered too */
+static void connects(const char *name, const caller_cfg_t *cc, int conn, int v23)
+{
+    uint32_t of[2]; int k; long i;
+    for (k = 0; k < 2; k++) {
+        cfg_t c;
+        prepare(&c); c.fax_detect = k ? CFG_FAXDET_OFF : CFG_FAXDET_ON; c.v23 = v23;
+        caller_init(&modem, cc); data_on = cc->v92 ? 2 : 1; own_rx = 0xFF;
+        own(&c, 0, 0, 5000);
+        for (i = 0; i < 60 * FS && S.in_call && dce_now(&S.dce)->state == DCE_TRAINING; i++) { step(0); listened += S.fax_listen; heard = (heard ^ s_tx) * 16777619u; }
+        CHECK(S.in_call && dce_now(&S.dce)->state != DCE_TRAINING);
+        for (i = 0; i < FS; i++) { step(0); heard = (heard ^ s_tx) * 16777619u; }
+        CHECK(!S.fax_listen);
+        dce_get_status(&S.dce, &S.ds); CHECK_EQ_I(S.ds.conn, conn);
+        if (!k) printf("  listened for %ld ms:", listened / 8); else CHECK_EQ_I(listened, 0);
+        of[k] = heard; data_on = 0; is_data(name);
+    }
+    CHECK_EQ_I(of[0], of[1]);
+}
+/* A terminal without V.8: silent until it has heard the mark of its modulation
+ * for wait blocks of 20 ms, which it answers with its own */
+static struct { double mark, own, ph; int wait, n, blocks; double re, im, all; } term;
+static double terminal(long t)
+{
+    double x = v90m_g711_decode(0, s_tx), a = 2 * M_PI * term.mark * (double)(t % FS) / FS;
+    if (t <= 0) { term.n = term.blocks = 0; term.re = term.im = term.all = 0; }
+    if (term.blocks >= term.wait) { term.ph += 2 * M_PI * term.own / FS; return 2000 * sin(term.ph); }
+    term.re += x * cos(a); term.im += x * sin(a); term.all += x * x;
+    if (++term.n == 160) {
+        term.blocks = term.all > 160.0 * 200 * 200 && term.re * term.re + term.im * term.im > 0.8 * term.all * 80 ? term.blocks + 1 : 0;
+        term.n = 0; term.re = term.im = term.all = 0;
+    }
+    return 0;
+}
+/* it connects, with the setting on and off, V.23 offered or not; ms: from the answer to data mode,
+ * at most, with it on, or 0: it is too slow then and is taken for a fax machine */
+static void answers(const char *name, int v23, double mark, double reply, int wait, int conn, long ms)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        cfg_t c; long i;
+        prepare(&c); c.fax_detect = k ? CFG_FAXDET_OFF : CFG_FAXDET_ON; c.v23 = v23;
+        memset(&term, 0, sizeof term); term.mark = mark; term.own = reply; term.wait = wait; sound = terminal;
+        own(&c, 0, 0, 1000);
+        for (i = 8000; i < 60 * FS && S.in_call && dce_now(&S.dce)->state == DCE_TRAINING; i++) step(terminal(i));
+        if (!k && !ms) { switched = i; sound = NULL; CHECK(i >= (24 + v23) * 8000L && i < (25 + v23) * 8000L); is_fax(ST_FAX_SILENT, name); continue; }
+        CHECK(S.in_call && dce_now(&S.dce)->state != DCE_TRAINING);
+        dce_get_status(&S.dce, &S.ds); CHECK_EQ_I(S.ds.conn, conn);
+        CHECK(k || i <= ms * 8);
+        printf("  setting %s, data mode %ld ms after the answer:", k ? "off" : "on", i / 8);
+        sound = NULL; is_data(name);
+    }
+}
+/* A call that the computer on the serial port answers after ms of ringing.
+ * fax: with a fax class on. Up to the fax, data mode or end ms */
+static void hosted(const cfg_t *c, long ms, int fax, long end)
+{
+    long i, k = 0;
+    srv_reconfigure(&S, c); srv_set_host(&S, 1); dial(OWN);
+    for (i = 0; i < 5 * FS && srv_host(&S) != SRV_HOST_CALLING; i++) step(0);
+    CHECK_EQ_I(srv_host(&S), SRV_HOST_CALLING);
+    for (i = 0; i < ms * 8; i++, k++) step(sound ? sound(k) : 0);
+    srv_host_fax(&S, fax ? &fc : NULL, 1);
+    CHECK_EQ_I(srv_host_answer(&S, NULL, NULL), 0);
+    for (i = 0; i < FS && S.tel.state != TEL_ANSWERED; i++, k++) step(sound ? sound(k) : 0);
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED); CHECK_EQ_I(S.fax_listen, fax);
+    cng.stop = k + 260 * 8;             /* a fax machine is silent once it hears our answer tone */
+    heard = 2166136261u; switched = gap = -1;
+    for (i = 0; i < end * 8 && S.tel.state == TEL_ANSWERED && !S.fax_call && (!data_on || dce_now(&S.dce)->state == DCE_TRAINING); i++, k++) {
+        step(sound ? sound(k) : 0);
+        heard = (heard ^ s_tx) * 16777619u;
+    }
+    if (S.fax_call) switched = i;
+}
+static void by_computer(void)
+{
+    cfg_t c; caller_cfg_t cc; uint32_t of[2]; int k;
+    /* the calling tone comes while it rings, and is over when the computer answers */
+    for (k = 0; k < 2; k++) {
+        prepare(&c); c.fax_detect = k ? CFG_FAXDET_ON : CFG_FAXDET_OFF; cng.from = 4000; cng.stop = 1L << 30; cng.cut = 1; sound = calling_fax;
+        hosted(&c, 3000 + 5000 * k, 1, 40000); sound = NULL;
+        CHECK(switched >= 5190 * 8 && switched <= 5300 * 8);
+        is_fax(ST_FAX_HOST, k ? "the computer answers at the third ring" : "the computer answers at the second ring");
+        srv_host_fax(&S, NULL, 0); srv_set_host(&S, 0);
+    }
+    /* a silent caller, with V.23 offered */
+    prepare(&c); c.fax_detect = CFG_FAXDET_OFF; c.v23 = 1; sound = nothing;
+    hosted(&c, 3000, 1, 40000); sound = NULL;
+    CHECK(switched >= 25000 * 8 && switched < 26000 * 8);
+    is_fax(ST_FAX_HOST, "the computer answers a silent caller, V.23 offered"); srv_host_fax(&S, NULL, 0); srv_set_host(&S, 0);
+    /* without a fax class nothing is listened for once it has answered */
+    prepare(&c); cng.from = 4000; cng.stop = 1L << 30; sound = calling_fax;
+    hosted(&c, 3000, 0, 30000); sound = NULL; is_data("the computer answers without a fax class"); srv_set_host(&S, 0);
+    /* it goes away while it rings: the box answers, and the setting is off */
+    prepare(&c); c.fax_detect = CFG_FAXDET_OFF; c.rings = 1; cng.from = 4000; cng.stop = 1L << 30; sound = calling_fax;
+    srv_reconfigure(&S, &c); srv_set_host(&S, 1); dial(OWN);
+    { long i, n = 0;
+      for (i = 0; i < 5 * FS && srv_host(&S) != SRV_HOST_CALLING; i++) step(0);
+      for (i = 0; i < 2 * FS; i++) step(calling_fax(n++));
+      srv_set_host(&S, 0); switched = -1;
+      for (i = 0; i < 20 * FS && S.tel.state != TEL_ANSWERED; i++) step(calling_fax(n++));
+      CHECK(S.tel.state == TEL_ANSWERED && !S.fax_listen); run_ms(14000); }
+    sound = NULL; is_data("the computer goes away, the setting is off");
+    /* data calls that it answers: not a sample differs with a fax class on */
+    for (k = 0; k < 6; k++) {
+        static const char *const name[] = { "V.90, the computer answers", "V.34, the computer answers", "V.92, the computer answers" };
+        static const int conn[] = { V90M_CONN_V90, V90M_CONN_V34, V90M_CONN_V92 };
+        prepare(&c); c.v23 = 1; caller_cfg_default(&cc);
+        cc.v90 = k / 2 == 0; cc.v34 = k / 2 == 1; cc.v92 = k / 2 == 2;
+        caller_init(&modem, &cc); data_on = cc.v92 ? 2 : 1; own_rx = 0xFF;
+        hosted(&c, 3000, k & 1, 60000);
+        CHECK(S.in_call && dce_now(&S.dce)->state != DCE_TRAINING); dce_get_status(&S.dce, &S.ds); CHECK_EQ_I(S.ds.conn, conn[k / 2]);
+        of[k & 1] = heard; data_on = 0; is_data(name[k / 2]); srv_host_fax(&S, NULL, 0); srv_set_host(&S, 0);
+        if (k & 1) CHECK_EQ_I(of[0], of[1]);
+    }
+}
+/* a fax machine that stops its calling tone at our answer tone, which begins
+ * 200 ms after the answer; from, stop: ms from the answer */
+static void stops(const char *name, int rings, long from, long stop, int cut, int why, long least, long most)
+{
+    cfg_t c; const fax_t *f; long ring;
+    sound = nothing;
+    if (!rung[rings]) { prepare(&c); c.rings = rings; own(&c, 0, 0, 100); hang_up(); }
+    prepare(&c); c.rings = rings;
+    cng.from = from * 8; cng.stop = stop * 8; cng.cut = cut; sound = calling_fax;
+    ring = rung[rings]; CHECK(-cng.from < ring);
+    own(&c, 0, 0, 40000); sound = NULL;
+    CHECK_EQ_I(rung[rings], ring);
+    is_fax(why, name);
+    CHECK(switched >= least * 8 && switched <= most * 8);
+    /* T.30, Figure 6a: DIS after our answer tone, and no second one */
+    CHECK(gap >= 560 && gap <= 640);
+    if ((f = fax_nth(&store, 0)) != NULL) { read_log(f); CHECK(!says("CED tone")); }
+}
+/* the three values, with and without V.23, for a fax machine that calls; and a
+ * box without a fax number, where nothing is listened for */
+static void automatic(void)
+{
+    static const char *const name[] = { "automatic", "automatic, V.23 offered", "on", "on, V.23 offered", "off", "off, V.23 offered" };
+    cfg_t c; int k;
+    for (k = 0; k < 6; k++) {
+        prepare(&c); c.fax_detect = k / 2; c.v23 = k & 1;
+        own(&c, 1, 0, 14000);
+        if (k == 0 || k == 2 || k == 3) is_fax(ST_FAX_CNG, name[k]);
+        else { CHECK_EQ_I(listened, 0); is_data(name[k]); }
+    }
+    prepare(&c); c.fax_detect = CFG_FAXDET_AUTO; memset(c.fax_number, 0, sizeof c.fax_number);
+    own(&c, 1, 0, 14000); CHECK_EQ_I(listened, 0); is_data("automatic, no fax number");
+}
+static void detect(void)
+{
+    cfg_t c; int i;
+    static const unsigned menus[] = { V8_FAX, V8_FAX | V8_MOD_V34, V8_FAX | V8_MOD_V21, V8_MOD_V17 | V8_MOD_V29 | V8_MOD_V27TER, V8_MOD_V29 | V8_MOD_V27TER };
+    prepare(&c); own(&c, 0, 0, 14000); is_fax(ST_FAX_CNG, "the calling tone from the answer");
+    prepare(&c); own(&c, 1, 0, 14000); is_fax(ST_FAX_CNG, "the calling tone from the ringing");
+    prepare(&c); c.rings = 3; own(&c, 1, 0, 14000); is_fax(ST_FAX_CNG, "the calling tone during three rings");
+    prepare(&c); memset(c.line_number, 0, sizeof c.line_number); own(&c, 0, 0, 14000); is_fax(ST_FAX_CNG, "a port for any number");
+    for (i = 0; i < (int)(sizeof menus / sizeof menus[0]); i++) {
+        const fax_t *f;
+        prepare(&c); v8_caller(4, menus[i]); own(&c, 0, 1, 14000); CHECK(switched > 0);
+        /* the menu exchange was whole: our JM for a fax, without V.34, and the caller's CJ */
+        CHECK(v8c.got_jm == 1 && v8c.jm.call_function == 4 && v8c.state >= V8C_POST);
+        CHECK_EQ_I(v8c.jm.modes, menus[i] & (V8_MOD_V17 | V8_MOD_V29 | V8_MOD_V27TER));
+        is_fax(ST_FAX_V8, "a V.8 menu");
+        /* T.30, Figure F.5-10: DIS 75 ms +-5 after the menu, and no second CED */
+        CHECK(gap >= 560 && gap <= 640);
+        printf("    DIS %ld samples after the menu\n", gap);
+        if ((f = fax_nth(&store, 0)) != NULL) { read_log(f); CHECK(!says("CED tone")); }
+    }
+    /* the function counts, not the modulations: a data caller that names only a fax's */
+    prepare(&c); v8_caller(V8_CALLF_DATA, V8_MOD_V29 | V8_MOD_V27TER); own(&c, 0, 1, 14000); is_data("a data menu with a fax's modulations");
+    prepare(&c); c.fax_max = 9600; v8_caller(4, V8_FAX); own(&c, 0, 1, 14000);
+    CHECK_EQ_I(v8c.jm.modes, V8_MOD_V29 | V8_MOD_V27TER); is_fax(ST_FAX_V8, "a V.8 menu, 9600 at most");
+    /* the fax number is as before */
+    prepare(&c); srv_reconfigure(&S, &c); CHECK_EQ_I(call(FAXNUM, 240), 0); hang_up();
+    CHECK(status_call(&S.status, 0)->modulation == ST_MOD_FAX && status_call(&S.status, 0)->fax_why == ST_FAX_NUMBER);
+    /* where it has no effect */
+    prepare(&c); c.fax_detect = CFG_FAXDET_OFF; own(&c, 1, 0, 14000); is_data("a fax machine, the setting off");
+    prepare(&c); memset(c.fax_number, 0, sizeof c.fax_number); own(&c, 1, 0, 14000); is_data("a fax machine, no fax number");
+    prepare(&c); srv_set_fax(&S, NULL); own(&c, 1, 0, 14000); is_data("a fax machine, no store");
+    prepare(&c); fax_init(&store, mem, FAX_ROOM - FAX_PIECE, dec); own(&c, 1, 0, 14000); is_data("a fax machine, no room");
+    prepare(&c); c.service = CFG_SERVICE_WEBTV; own(&c, 1, 0, 14000); is_data("a fax machine, a WebTV port");
+    prepare(&c); own(&c, 0, 0, 1000); fax_init(&store, mem, FAX_ROOM - FAX_PIECE, dec);
+    for (i = 0; i < 13 * FS; i++) step(0);
+    is_data("a fax machine, the room gone since the answer");
+    /* a call the computer on the serial port answers */
+    prepare(&c); srv_reconfigure(&S, &c); srv_set_host(&S, 1); dial(OWN);
+    for (i = 0; i < 20 * FS && !(srv_host(&S) == SRV_HOST_CALLING && srv_host_ringing(&S)); i++) step(0);
+    calling = 1; for (i = 0; i < 6 * FS; i++) step(0);
+    CHECK_EQ_I(srv_host_answer(&S, NULL, NULL), 0);
+    for (i = 0; i < 14 * FS; i++) step(0);
+    CHECK_EQ_I(srv_host(&S), SRV_HOST_UP); is_data("a fax machine, the computer's call"); srv_set_host(&S, 0);
+    /* it goes away while the call rings: the box answers, and hears the fax */
+    prepare(&c); srv_reconfigure(&S, &c); srv_set_host(&S, 1); dial(OWN);
+    for (i = 0; i < 20 * FS && srv_host(&S) != SRV_HOST_CALLING; i++) step(0);
+    srv_set_host(&S, 0);
+    for (i = 0; i < 20 * FS && S.tel.state != TEL_ANSWERED; i++) step(0);
+    calling = 1; for (i = 0; i < 14 * FS && !S.fax_call; i++) step(0);
+    is_fax(ST_FAX_CNG, "the computer went away");
+}
+static void callers(void)
+{
+    cfg_t c; caller_cfg_t cc; int i;
+    /* the calling tone as it can meet our answer tone, 200 ms after the answer */
+    stops("a burst cut short 270 ms on", 1, 70, 340, 1, ST_FAX_CNG, 5190, 5300);
+    stops("a burst cut short 110 ms on", 1, 190, 300, 1, ST_FAX_CNG, 5190, 5300);
+    stops("a burst from before the answer, cut", 1, -150, 300, 1, ST_FAX_CNG, 5190, 5300);
+    stops("a burst that is not cut", 1, 190, 800, 0, ST_FAX_CNG, 5190, 5300);
+    stops("one burst before the answer", 1, -2000, 300, 1, ST_FAX_CNG, 5190, 5300);
+    stops("two bursts before the answer", 3, -5000, 300, 1, ST_FAX_CNG, 5190, 5300);
+    stops("no burst, our answer tone was first", 1, 400, 300, 1, ST_FAX_SILENT, 24000, 25000);
+    sound = calling_fax; cng.from = 1000; cng.stop = 1 << 30; prepare(&c); own(&c, 0, 0, 40000); sound = NULL; is_fax(ST_FAX_CNG, "a calling tone that goes on");
+    sound = calling_fax; cng.from = 48000; prepare(&c); own(&c, 0, 0, 40000); sound = NULL;
+    CHECK(switched > 52000 && switched < 53000); is_fax(ST_FAX_CNG, "a calling tone after our answer tone");
+    sound = flags; prepare(&c); own(&c, 0, 0, 40000); sound = NULL; CHECK(switched > 49000 && switched < 52000); is_fax(ST_FAX_FLAGS, "T.30's flags");
+    /* V.23 offered as well: its turn comes before the silence is long enough */
+    sound = nothing; prepare(&c); c.v23 = 1; own(&c, 0, 0, 40000); sound = NULL;
+    CHECK(switched >= 25000 * 8 && switched < 26000 * 8); is_fax(ST_FAX_SILENT, "a silent caller, V.23 offered");
+    /* no modem is left to try after the answer tone */
+    sound = nothing; prepare(&c); c.modulations = CFG_MOD_V34; c.bell103 = 0; own(&c, 0, 0, 40000); CHECK(switched > 0 && switched < 5400 * 8); is_fax(ST_FAX_SILENT, "a silent caller, only V.34 offered");
+    prepare(&c); c.modulations = CFG_MOD_V34; own(&c, 0, 0, 40000); sound = NULL; CHECK(switched >= 24000 * 8 && switched < 25000 * 8); is_fax(ST_FAX_SILENT, "a silent caller, V.34 and Bell 103 offered");
+    /* data calls */
+    unchanged("a silent caller", nothing, 0, 0, 23500);
+    unchanged("the calling tone of a data modem", calling_tone, 0, 0, 16000);
+    unchanged("both calling tones", both_tones, 0, 0, 16000);
+    unchanged("a V.8 data caller", NULL, 1, 0, 16000);
+    unchanged("V.21", steady_980, 0, 0, 20000);
+    unchanged("Bell 103", steady_1270, 0, 0, 12000);
+    unchanged("a V.8 data caller, V.23 offered", NULL, 1, 1, 16000);
+    unchanged("Bell 103, V.23 offered", steady_1270, 0, 1, 12000);
+    for (i = 0; i < 2; i++) {
+        caller_cfg_default(&cc); cc.v92 = 1; connects("V.92", &cc, V90M_CONN_V92, i);
+        caller_cfg_default(&cc); cc.v90 = 1; connects("V.90", &cc, V90M_CONN_V90, i);
+        caller_cfg_default(&cc); cc.v34 = 1; connects("V.34", &cc, V90M_CONN_V34, i);
+        caller_cfg_default(&cc); cc.v32 = 1; connects("V.32bis", &cc, V90M_CONN_V32BIS, i);
+        caller_cfg_default(&cc); cc.use_v8 = 0; connects("V.22bis", &cc, V90M_CONN_V22BIS, i);
+        caller_cfg_default(&cc); cc.use_v8 = 0; cc.allow2400 = 0; connects("V.22", &cc, V90M_CONN_V22, i);
+        caller_cfg_default(&cc); cc.modes = V8_MOD_V21; connects("V.21 with V.8", &cc, V90M_CONN_V21, i);
+    }
+    answers("V.23, answers our mark after 0.2 s", 1, 1300, 390, 10, V90M_CONN_V23, 17000);
+    answers("V.23, answers our mark after 2 s", 1, 1300, 390, 100, V90M_CONN_V23, 17000);
+    answers("V.23, answers our mark after 4 s", 1, 1300, 390, 200, V90M_CONN_V23, 0);
+    answers("V.21 without V.8, V.23 offered", 1, 1650, 980, 10, V90M_CONN_V21, 20000);
+    answers("V.21, answers our mark after 0.2 s", 0, 1650, 980, 10, V90M_CONN_V21, 15500);
+    answers("V.21, answers our mark after 2 s", 0, 1650, 980, 100, V90M_CONN_V21, 17500);
+    answers("V.21, answers our mark after 8 s", 0, 1650, 980, 400, V90M_CONN_V21, 23500);
+    answers("V.21, answers our mark after 11 s", 0, 1650, 980, 550, V90M_CONN_V21, 0);
+    answers("Bell 103, answers our mark after 0.2 s", 0, 2225, 1270, 10, V90M_CONN_BELL103, 12000);
+    answers("Bell 103, answers our mark after 2 s", 0, 2225, 1270, 100, V90M_CONN_BELL103, 14000);
+}
+/* the caller is a recording of a line; the sender goes on when the call is a fax */
+static void played(const char *path)
+{
+    cfg_t c; long len = rec_read("test_fax", path, taped, sizeof taped);
+    CHECK(len > 0);
+    if (len <= 0) return;
+    rec_open(&tape, taped, len);
+    sound = recorded; prepare(&c); own(&c, 0, 0, 40000); sound = NULL;
+    is_fax(ST_FAX_CNG, path); CHECK(switched <= 5300 * 8 && gap >= 560 && gap <= 640);
+}
+
+/* argument: one part of the test alone, 1 to 8, or the recording of a fax
+ * machine that calls; a second one: the logs are printed */
 int main(int argc, char **argv)
 {
     int one = argc > 1 ? atoi(argv[1]) : 0;
     show_logs = argc > 2;
+    if (argc > 1 && !one) { played(argv[1]); T_REPORT("test_fax, a recording"); }
+    if (!one || one == 7) callers();
+    if (!one || one == 8) by_computer();
     if (!one || one == 1) rates(0);
     if (!one || one == 2) rates(1);
     if (!one || one == 3) { refused(0); refused(1); without_end(); full(0); full(1); }
     if (!one || one == 4) { places(); too_many(0); too_many(1); endings(); }
     if (!one || one == 5) nameless();
+    if (!one || one == 6) { detect(); automatic(); }
     printf("  the longest call: %ld ms\n", max_ms);
     v90mfax_destroy(snd); v90mfax_enc_destroy(tx.enc); free(dec); free(fc.fax);
     T_REPORT("test_fax");

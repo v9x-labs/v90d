@@ -8,6 +8,9 @@
  *
  * One faxcall_t for each port, for one call at a time. Its fax machine
  * works in blocks of FAXCALL_BLOCK samples, one block behind the line.
+ *
+ * Without a store the pages go to somebody else (class2.h): setup then puts
+ * the callbacks for them into the fax machine's settings.
  * Portable C99, no allocation. */
 #ifndef V90D_FAXCALL_H
 #define V90D_FAXCALL_H
@@ -18,8 +21,11 @@
 #define FAXCALL_BLOCK 80
 #define FAXCALL_MAX_S 3600      /* the longest call, seconds */
 
-typedef struct {
-    faxstore_t *store;
+typedef struct faxcall {
+    faxstore_t *store;          /* NULL: setup says where the pages go */
+    void      (*setup)(struct faxcall *c, v90mfax_cfg *cfg);        /* the call begins with these settings; cfg->user stays */
+    void      (*event)(struct faxcall *c, const v90mfax_event *e);  /* with setup: each event, after the log has it */
+    int         max_rate;       /* with setup: bit/s; faxcall_begin's may be lower */
     v90mfax_t  *fax;            /* v90mfax_size() octets of the owner's */
     int         port;           /* from 1 */
     int         running;
@@ -47,8 +53,10 @@ typedef struct {
 void faxcall_init(faxcall_t *c, faxstore_t *store, void *memory, int port);
 /* the call is answered. id: our number for the sending machine; max_rate:
  * the fastest rate offered, bit/s; max_pages: 1..FAX_CALL_PAGES; tx_level:
- * RMS, 16-bit units. 0, or -1: the call cannot be had */
-int  faxcall_begin(faxcall_t *c, const char *id, int max_rate, int max_pages, int tx_level, uint32_t time);
+ * RMS, 16-bit units; since: -1, or the caller's V.8 has been answered
+ * (v90m_set_fax_answer) and so many samples of silence have been sent after
+ * it. 0, or -1: the call cannot be had */
+int  faxcall_begin(faxcall_t *c, const char *id, int max_rate, int max_pages, int tx_level, uint32_t time, int since);
 /* a sample each way, 16-bit linear; 0: the call is over */
 int  faxcall_tick(faxcall_t *c, int16_t rx, int16_t *tx);
 /* end the call: the sending machine is told, which takes a few seconds */

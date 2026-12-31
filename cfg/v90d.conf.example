@@ -124,6 +124,14 @@ service = internet
 # for service = saturn, off unless asked for: pair players through the
 # match server at saturn.dreampipe.net (makes the box a client of it)
 #saturn_matchmaking = off
+# on: a fax machine that dials this port's own number is recognized by its
+# calling tone or its V.8 menu and received as on the fax number; every other
+# call is a data call. Needs a number in [fax] and room for a fax; not on a
+# port for webtv or saturn, nor for calls the serial port answers. A caller
+# that has sent nothing 24 s after the answer is taken for a fax machine too.
+# With v23 on such a call goes as with v23_early.
+# auto: on unless the port offers V.23; off: every call is a data call
+#fax_detect = auto
 # a TCP port on the LAN where a computer has this phone port as its modem
 # (telnet with RFC 2217, no password, not encrypted), 0 = off; and the IPs
 # that may connect: up to 16 addresses or subnets such as

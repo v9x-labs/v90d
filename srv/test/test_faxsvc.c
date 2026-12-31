@@ -333,7 +333,7 @@ int main(void)
     CHECK_EQ_I(faxsvc_http.act(NULL, open, HTTPD_FAX_DELETE), 0);
 
     /* a call that is taken shows before its first page does */
-    CHECK_EQ_I(faxcall_begin(S[1].fax, "329", 14400, 100, 1000, 0), 0);
+    CHECK_EQ_I(faxcall_begin(S[1].fax, "329", 14400, 100, 1000, 0, -1), 0);
     CHECK(json() > 0 && has("\"calls\":[{\"port\":2,") && has("\"page\":0"));
     CHECK_EQ_I(faxsvc_http.live(NULL, 1, S[1].fax->view, 0, got, sizeof got), -1);
     CHECK_EQ_I(faxsvc_http.live(NULL, 2, S[1].fax->view + 1, 0, got, sizeof got), -1);
@@ -352,7 +352,7 @@ int main(void)
     records();
     /* the totals, and a call that left no page */
     CHECK_EQ_I(faxsvc_http.log(NULL, 0, buf, sizeof buf), -1); CHECK_EQ_I(faxsvc_http.log(NULL, 999, buf, sizeof buf), -1);
-    CHECK_EQ_I(faxcall_begin(S[0].fax, "1", 14400, 100, 1000, 1767225599u), 0);
+    CHECK_EQ_I(faxcall_begin(S[0].fax, "1", 14400, 100, 1000, 1767225599u, -1), 0);
     n = (size_t)S[0].fax->store->seq;
     faxcall_gone(S[0].fax);
     CHECK(S[0].fax->store->seq != n);   /* the page asks for the list again */

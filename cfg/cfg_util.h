@@ -18,6 +18,7 @@ extern const char *const cfg_n_mppe[3];         /* CFG_MPPE_* */
 extern const char *const cfg_n_tones[2];        /* CFG_TONES_* */
 extern const char *const cfg_n_service[CFG_SERVICE_COUNT];
 extern const char *const cfg_n_ntp[3];          /* CFG_NTP_* */
+extern const char *const cfg_n_faxdet[3];       /* CFG_FAXDET_* */
 
 /* an entry of a list of addresses, and all of it with ", " between them (config.c) */
 void cfg_put_net(sbuf_t *s, const cfg_net_t *n);

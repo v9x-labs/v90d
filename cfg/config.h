@@ -184,6 +184,8 @@
  *                             before, 3 s later, and V.23 still last. Not
  *                             with v23_half or v23_caller_fwd, nor with
  *                             bell103 on and v21 off: V.23 stays last.
+ *                             A call in which a fax machine is listened for
+ *                             (fax_detect) goes as with on.
  *   wide_band [on]            the daemon's: the line chip's band filter for
  *                             what the box receives ends at 3800 Hz, not at 3400 Hz
  *                             (srv/wideband.h)
@@ -211,6 +213,17 @@
  *                             0 = none
  *   idle_timeout = 0          0..10080 minutes without IP traffic before we
  *                             hang up, 0 = none
+ *   fax_detect = auto         auto | on | off. on: a call to the port's own
+ *                             number that sends a fax machine's calling tone
+ *                             (CNG) or V.8 menu is received as a fax, as on
+ *                             the number of [fax], and so is one that has sent
+ *                             nothing 24 s after the answer (with v23 on such
+ *                             a call goes as with v23_early); every other call
+ *                             is a data call. auto: on unless the port offers
+ *                             V.23 (v23 = on, or exact_mode = v23). No effect
+ *                             without a number in [fax], without room for a
+ *                             fax, on a port for webtv or saturn, or on a
+ *                             call of the serial port's. auto is not written
  *   serial_port = 0           0..65535, a TCP port on the LAN where a computer
  *                             finds this phone port as a modem (telnet with
  *                             RFC 2217); while it is connected, calls to the
@@ -421,6 +434,7 @@
 #define CFG_SVC_NUMBER_MAX 15
 #define CFG_SVC_HOST_MAX 63
 enum { CFG_NTP_DHCP, CFG_NTP_SERVERS, CFG_NTP_OFF };    /* cfg_t.ntp */
+enum { CFG_FAXDET_AUTO, CFG_FAXDET_ON, CFG_FAXDET_OFF };    /* cfg_t.fax_detect */
 #define CFG_NTP_SERVER "pool.ntp.org"                   /* cfg_t.ntp_server[0] preset */
 #define CFG_SVC_NAME_MAX 47
 #define CFG_RADIUS_PORT 1812   /* [radius] port's default */
@@ -621,6 +635,7 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        fax_detect;      /* CFG_FAXDET_*: a fax machine that dials the port's own number is answered as one ([fax]) */
     int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
     cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
     char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
@@ -696,6 +711,7 @@ typedef struct {
     cfg_dc_t   dc;
     int        dc_iwango;       /* 0/1, for the dreamcast service: the VPN that the IWANGO games' servers are behind (srv/main.c, OpenVPN) */
     int        sat_match;       /* 0/1, for the saturn service: pair players through the match server (srv/saturn.h); off = direct only */
+    int        fax_detect;      /* CFG_FAXDET_*: a fax machine that dials the port's own number is answered as one ([fax]) */
     int        serial_port;     /* TCP port where a computer has this phone port as its modem (srv/sersvc.h), 0 = off */
     cfg_net_t  serial_allow[CFG_NETS_MAX];  /* the IPs that may connect there; none = the box's own network */
     char       serial_numbers[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1];  /* the numbers it answers; none = the port's own */
@@ -762,6 +778,17 @@ typedef struct {
 /* what [fax] max_speed can be */
 #define CFG_FAX_SPEEDS 4
 extern const int cfg_fax_speeds[CFG_FAX_SPEEDS];
+
+/* The port offers V.23 to its callers. */
+static inline int cfg_offers_v23(const cfg_t *c)
+{
+    return c->exact_mode ? c->exact_mode == CFG_EXACT_V23 : c->v23;
+}
+/* fax_detect as it is in force: automatic is on unless the port offers V.23. */
+static inline int cfg_fax_detect(const cfg_t *c)
+{
+    return c->fax_detect == CFG_FAXDET_ON || (c->fax_detect == CFG_FAXDET_AUTO && !cfg_offers_v23(c));
+}
 
 /* Live can still be dialled with *68 when the default is remote. */
 static inline int cfg_dc_live(const cfg_t *c)

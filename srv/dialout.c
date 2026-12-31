@@ -92,6 +92,7 @@ static void line(dialout_t *d, const char *s)
     outs(d, s);
     outs(d, e);
 }
+void dialout_line(dialout_t *d, const char *text) { line(d, text); }
 
 static void result(dialout_t *d, int code)
 {
@@ -112,6 +113,7 @@ static void result(dialout_t *d, int code)
     else snprintf(b, sizeof b, "%s", RTEXT[code]);
     line(d, b);
 }
+void dialout_result(dialout_t *d, int ok) { result(d, ok ? R_OK : R_ERROR); }
 
 /* +MR, +ER and +DR: what was agreed, before CONNECT */
 static void reports(dialout_t *d)
@@ -168,6 +170,7 @@ void dialout_init_port(dialout_t *d, const dialout_line_t *line, dce_t *dce, dia
     d->line = line; d->dce = dce;
     d->out = o; d->log = log; d->ctx = ctx;
     defaults(d);
+    class2_defaults(&d->fax);
     d->kept = d->v; d->dtr = 1;
 }
 
@@ -243,15 +246,19 @@ static int start_call(dialout_t *d, int answer)
     d->chars_tx = d->chars_rx = 0;
     d->snr_db10 = -1;
     d->ec_seen = d->comp_seen = 0;
-    d->state = DIALOUT_CONNECTING;
+    d->state = d->fax.run && !d->fax.v[C2_AA] ? DIALOUT_FAX : DIALOUT_CONNECTING;
     d->st_n = 0;
     d->deadline = MS((uint32_t)d->v.s[S_CARRIER] * 1000u);
     return 0;
 }
 
+/* +FCLASS=2.0 and +FCR=0: no call is answered */
+static int no_fax(const dialout_t *d) { return d->fax.run && !d->fax.v[C2_CR]; }
+
 /* the modem told to end the call; the call is over later */
 static void end_call(dialout_t *d)
 {
+    if (d->state == DIALOUT_FAX) { class2_stop(d); return; }
     if (d->line) d->line->hangup(d->ctx);
     else dce_hangup(d->dce);
     d->state = DIALOUT_HANGUP;
@@ -262,6 +269,7 @@ static void end_call(dialout_t *d)
 static void idle(dialout_t *d, int code)
 {
     d->in_call = 0;
+    class2_off(d);
     d->hook = 0;
     d->state = DIALOUT_IDLE;
     d->at = 0; d->cmd_n = 0;
@@ -390,13 +398,13 @@ static int set_es(dialout_t *d, const char **p)
     return 0;
 }
 
-/* p behind the '+'. 0, or -1: an error */
+/* p behind the '+'. 0, or -1: an error; 1: the result comes later */
 static int extended(dialout_t *d, const char **p)
 {
-    enum { X_MS, X_ES, X_DS, X_DS44, X_MR, X_ER, X_DR, X_FCLASS, X_IFC, X_ILRR, X_IPR, X_SET, X_GMI = X_SET, X_GMM, X_GMR, X_GCAP, X_N };
-    static const char *const name[X_N] = { "MS", "ES", "DS", "DS44", "MR", "ER", "DR", "FCLASS", "IFC", "ILRR", "IPR", "GMI", "GMM", "GMR", "GCAP" };
+    enum { X_MS, X_ES, X_DS, X_DS44, X_MR, X_ER, X_DR, X_IFC, X_ILRR, X_IPR, X_SET, X_GMI = X_SET, X_GMM, X_GMR, X_GCAP, X_N };
+    static const char *const name[X_N] = { "MS", "ES", "DS", "DS44", "MR", "ER", "DR", "IFC", "ILRR", "IPR", "GMI", "GMM", "GMR", "GCAP" };
     static const char *const may[X_SET] = { "(V21,V22,V22B,V32,V32B,V34,V90,V92),(1),(0,300),(0,300-56000),(0,300),(0,300-56000)",
-        "(1,3),(0,2,3),(1,2,4,5)", "(0-3),(0)", "(0-3),(0)", "(0,1)", "(0,1)", "(0,1)", "0", "(2),(2)", "(0)", "(0,300-921600)" };
+        "(1,3),(0,2,3),(1,2,4,5)", "(0-3),(0)", "(0-3),(0)", "(0,1)", "(0,1)", "(0,1)", "(2),(2)", "(0)", "(0,300-921600)" };
     char n[8], b[112]; size_t k = 0; int x, v[2] = { 0, 0 };
     dialout_set_t *s = &d->v;
     while ((**p >= 'A' && **p <= 'Z') || (**p >= 'a' && **p <= 'z') || (**p >= '0' && **p <= '9')) {
@@ -405,15 +413,18 @@ static int extended(dialout_t *d, const char **p)
         (*p)++;
     }
     n[k] = 0;
+    /* the fax commands; +FMI, +FMM and +FMR are older names of +GMI, +GMM and +GMR */
+    if (n[0] == 'F' && n[1] == 'M' && (n[2] == 'I' || n[2] == 'M' || n[2] == 'R')) n[0] = 'G';
+    if (n[0] == 'F') return class2_command(d, n + 1, p);
     for (x = 0; x < X_N && strcmp(name[x], n) != 0; x++) ;
     if (x == X_N) return -1;
     if (**p == '=' && (*p)[1] == '?') {
         *p += 2;
-        if (x == X_FCLASS) line(d, may[x]);
-        else if (x < X_SET) { snprintf(b, sizeof b, "+%s: %s", name[x], may[x]); line(d, b); }
+        if (x < X_SET) { snprintf(b, sizeof b, "+%s: %s", name[x], may[x]); line(d, b); }
         return 0;
     }
     if (x >= X_SET) {
+        if (**p == '?') (*p)++;
         if (**p && **p != ';' && **p != ' ') return -1;
         if (x == X_GMI) snprintf(b, sizeof b, "v90d");
         else if (x == X_GMM) snprintf(b, sizeof b, d->line ? "phone port" : "dial-out modem");
@@ -431,7 +442,6 @@ static int extended(dialout_t *d, const char **p)
         case X_ES: snprintf(b + k, sizeof b - k, "%d,%d,%d", s->ec_call == DIALOUT_EC_OFF ? 1 : 3, call_fbk[s->ec_call], ans_fbk[s->ec_ans]); break;
         case X_DS: snprintf(b + k, sizeof b - k, "%d,0", s->comp); break;
         case X_DS44: snprintf(b + k, sizeof b - k, "%d,0", s->comp44); break;
-        case X_FCLASS: snprintf(b, sizeof b, "0"); break;
         case X_IPR: snprintf(b + k, sizeof b - k, "%d", s->ipr); break;
         case X_IFC: snprintf(b + k, sizeof b - k, "2,2"); break;
         default: snprintf(b + k, sizeof b - k, "%d", x == X_MR ? s->rep_mod : x == X_ER ? s->rep_ec : x == X_DR ? s->rep_comp : 0); break;
@@ -474,7 +484,7 @@ static void command(dialout_t *d, const char *p)
         switch (c) {
         case ' ': break;
         case 'A':
-            if (d->in_call) { result(d, R_ERROR); return; }
+            if (d->in_call || no_fax(d)) { result(d, R_ERROR); return; }
             if (start_call(d, 1) < 0) { idle(d, R_NOCARRIER); return; }
             d->hook = 1;
             d->key_wait = MS(125);
@@ -496,6 +506,7 @@ static void command(dialout_t *d, const char *p)
         case 'H':
             if (upto(&p, 0) < 0) { result(d, R_ERROR); return; }
             if (d->in_call) { hang_up(d); return; }         /* OK once the call has ended */
+            class2_off(d);
             break;
         case 'O':
             (void)number(&p);
@@ -508,6 +519,7 @@ static void command(dialout_t *d, const char *p)
             (void)number(&p);
             d->v = d->kept;
             if (d->in_call) { hang_up(d); return; }         /* OK once the call has ended */
+            class2_off(d);
             break;
         case 'I':
             v = number(&p);
@@ -561,7 +573,8 @@ static void command(dialout_t *d, const char *p)
             (void)number(&p);
             break;
         case '+':
-            if (extended(d, &p) < 0) { result(d, R_ERROR); return; }
+            if ((v = extended(d, &p)) < 0) { result(d, R_ERROR); return; }
+            if (v) return;
             while (*p == ' ') p++;
             if (*p && *p++ != ';') { result(d, R_ERROR); return; }
             break;
@@ -636,6 +649,9 @@ size_t dialout_host(dialout_t *d, const uint8_t *in, size_t n)
             return i + 1;
         case DIALOUT_HANGUP:
             break;                  /* until the call has ended */
+        case DIALOUT_FAX:
+            if (class2_octet(d, c)) break;
+            /* fall through */
         default:
             command_octet(d, c);
             if (d->state != DIALOUT_IDLE && d->state != DIALOUT_ONLINE_CMD) return i + 1;
@@ -648,6 +664,7 @@ void dialout_dtr(dialout_t *d, int on)
 {
     d->dtr = on;
     if (on || d->v.dtr_mode == 0) return;
+    if (d->v.dtr_mode > 1 && !d->in_call) class2_off(d);
     if (d->v.dtr_mode == 1) {
         if (d->state == DIALOUT_ONLINE) { d->state = DIALOUT_ONLINE_CMD; result(d, R_OK); }
         return;
@@ -724,7 +741,7 @@ static void ringing(dialout_t *d, int line, uint32_t n)
         d->rings++;
         d->v.s[S_RINGCNT] = (uint8_t)(d->rings > 255 ? 255 : d->rings);
         result(d, R_RING);
-        if (d->v.s[S_RINGS] && d->rings >= d->v.s[S_RINGS] && (d->dtr || d->v.dtr_mode < 2)) {
+        if (d->v.s[S_RINGS] && d->rings >= d->v.s[S_RINGS] && (d->dtr || d->v.dtr_mode < 2) && !no_fax(d)) {
             if (start_call(d, 1) < 0) return;
             d->hook = 1;
             logm(d, "dial-out: answering after %d rings", d->rings);
@@ -749,6 +766,7 @@ static void call_block(dialout_t *d)
         d->rate = d->ds.rx_bitrate > 0 ? d->ds.rx_bitrate : d->ds.bitrate;
         d->state = DIALOUT_ONLINE;
         d->idle_n = 0;
+        if (d->fax.run) { line(d, "+FDM"); class2_off(d); }     /* +FAA=1, and no fax machine */
         reports(d);
         result(d, R_CONNECT);
         logm(d, "dial-out: connected, modulation %s, %d / %d bit/s (from / to the far end), SNR %d.%d dB%s",
@@ -851,6 +869,8 @@ void dialout_block(dialout_t *d, int line, int up)
     int had = d->in_call;       /* up is about a call answered before this block */
     pass(d, line, BLOCK);
     if (!had) return;
+    if (d->state == DIALOUT_CONNECTING && class2_has_line(d)) d->state = DIALOUT_FAX;
+    if (d->state == DIALOUT_FAX) { if (class2_block(d, up)) idle(d, R_OK); return; }
     if (up) { call_block(d); return; }
     dce_get_status(d->dce, &d->ds);
     idle(d, d->state == DIALOUT_HANGUP && !d->gave_up ? R_OK : R_NOCARRIER);

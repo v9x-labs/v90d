@@ -263,6 +263,25 @@ correction (ECM). Super G3 (V.34) is not offered. An empty number, the
 default, means no faxes, and the number is not taken without an
 administrator password of your own.
 
+**Fax on this number**, in a line's settings, lets the line's own number take
+faxes as well. Its default is Automatic: on unless the line offers V.23. It has
+no effect until a fax number is set. While the box answers, it listens for the
+calling tone of a fax machine (one burst of 1100 Hz, even one that our answer
+tone cuts short) and reads the caller's V.8 menu. Either makes the call a fax,
+unless a data modem's signal is heard as well; every other call is a data call
+as before. An old or hand-dialed fax machine may send neither: a caller that
+has answered none of the box's modems after 24 seconds is taken for one. Two
+things follow: a V.21 modem has about 10 seconds to answer, not 20, and with
+both this setting and V.23 on, V.23 is tried early, 13 seconds after our answer
+tone began and for 3 seconds, which leaves a V.21 modem about 8. A V.23 terminal
+that answers later than that is taken for a fax machine. V.23 half duplex or
+with the caller sending the 1200 bit/s, and V.23 and Bell 103 without V.21,
+cannot be tried early: a silent fax machine then has to dial the fax number. The
+setting also needs room for a fax. A line set to WebTV or Saturn, and the calls
+that a computer on the serial port answers, are left alone; that computer can
+[receive faxes itself](#a-phone-port-as-a-modem-for-your-computer). The list
+of calls and the log say what made a call a fax.
+
 The page shows a call as it goes and draws the page coming in, line by line,
 and lists what was received: view, PNG, PDF, TIFF, delete. The PNG and the PDF
 are made in the browser; without a script there is the TIFF.
@@ -545,6 +564,23 @@ of the dial-out modem but for `ATD`, which is an error: the box cannot ring its
 phone ports. The port's settings are the most a call may have, and the
 commands can only take from them.
 **A computer that is connected and does not answer leaves the caller ringing.**
+
+A fax program on the computer can receive faxes with the commands of service
+class 2.0 (ITU-T T.32). After `AT+FCLASS=2.0`, `ATA` answers as a fax machine;
+with `+FAA=1` as well it answers as a modem, listens for a fax machine's
+calling tone and V.8 menu, and says `+FCO` for a fax or `+FDM` and `CONNECT`
+for a data call. `AT+FDR` gets each page, coded in MH or MR as the sender sent
+it, up to 14400 bit/s. Such a fax goes to the computer only: no copy is on the
+Fax page, and no fax number is needed. The class is 0 again after each call.
+The memory for it, about 90 KB for each such port, is set aside when the port
+is turned on; if there was none, `AT+FCLASS=2.0` is an error. A port that is
+turned on during a call therefore starts when the lines are free; the Status
+page says so.
+The program has some nine seconds after a page to ask for the next one, or the
+sender gives up. If it takes a page too slowly, 16 KB are held for it; what
+comes after that is lost, and the page is reported as bad. Not there: sending,
+error correction (`EC`), polling, the packet protocol (`+FPP=1` is an error),
+and the classes 1 and 2 (`+FCLASS=1`, `+FCLASS=2`).
 
 To keep the port's number for the box and give the computer numbers of its
 own, list them under Numbers to answer, as the caller dials them: up to 16

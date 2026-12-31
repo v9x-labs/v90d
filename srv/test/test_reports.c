@@ -100,7 +100,7 @@ static void test_phone_light(void)
     assert(phone_light(&port, 1, &phase));
     assert(!phone_light(&port, 0, &phase) && !phase);
     /* a fax call: blinking until the modems agree on a rate, then steady */
-    port.tel.state = TEL_ANSWERED; port.in_call = 0; port.fax_call = 1; port.fax = &fax;
+    port.tel.state = TEL_ANSWERED; port.in_call = 0; port.fax_call = 1; port.fax_now = &fax;
     for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase) == (i < 25));
     fax.st.bitrate = 9600;
     for (int i = 0; i < 50; i++) assert(phone_light(&port, 1, &phase));

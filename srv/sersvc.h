@@ -15,8 +15,18 @@
 
 void sersvc_init(void);
 /* the owner's settings, at start and whenever they change: a port that
- * changes closes the connection it had */
+ * changes closes the connection it had. A port that is switched on opens with
+ * the next sersvc_reserve(), unless it still has its memory. */
 void sersvc_apply(const cfg_t *c);
+/* While all lines are on hook, after a change: the memory of a fax call
+ * (class2_memory) for each port that is on, so that no call has to ask for
+ * it. available: KiB. Without it the port's AT+FCLASS=2.0 is an error, and
+ * it is asked for again after 30 s. The ports that wait open here, with or
+ * without the memory. */
+void sersvc_reserve(unsigned long (*available)(void));
+/* a line is in use: the log says which ports wait, once */
+void sersvc_waits(void);
+void sersvc_reserve_wait(wake_t *w);
 /* octets of a SRV_LINK_HOST call; ctx: the srv_t */
 void sersvc_from_modem(void *ctx, const uint8_t *oct, size_t n);
 /* the LAN interface's address may have changed: who may connect is looked at again */

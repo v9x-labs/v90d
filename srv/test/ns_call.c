@@ -1737,6 +1737,9 @@ int main(int argc, char **argv)
             if (!seen) { run_ms(20); usleep(1000); } \
         } \
         CHECK(seen); } while (0)
+        /* the memory for a fax is there */
+        got_n = 0; HOST_SAYS("AT+FCLASS=2.0;+FCLASS?\r"); HOST_SEES("\r\n2.0\r\n\r\nOK", 1000);
+        got_n = 0; HOST_SAYS("AT+FCLASS=0\r"); HOST_SEES("OK", 1000);
         got_n = 0; HOST_SAYS("ATS0=1\r"); HOST_SEES("OK", 1000);
         got_n = 0;
         hook = 1; run_ms(500);
