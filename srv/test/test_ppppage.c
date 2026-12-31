@@ -216,6 +216,11 @@ static void test_result(void)
     add(14, 0, 6, 0xc023, 1, 1, "0161"); add(14, 1, 7, 0xc023, 3, 1, "00"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP", "Refused, PAP, by server: name or password"));
     CHECK(strstr(h, "\n          MTU not sent: 1500 by default       MTU not sent: 1500 by default\n\nPAP, login\n") != NULL);
     add(14, 1, 8, 0xc023, 2, 2, "00"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP", "Changed, PAP, user guest accepted"));
+    /* a refused login, a second one on the same link, and a change of password refused after it */
+    add(14, 1, 1, 0xc021, 1, 1, "0308c02701000001"); add(14, 0, 2, 0xc021, 2, 1, "0308c02701000001");
+    add(14, 0, 3, 0xc027, 6, 1, "0161"); add(14, 1, 4, 0xc027, 4, 1, "0000"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP, SPAP", "Refused, SPAP, by server: name or password"));
+    add(14, 0, 5, 0xc027, 6, 2, "0161"); add(14, 1, 6, 0xc027, 2, 2, "0000"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP, SPAP", "Changed, SPAP, user guest accepted"));
+    add(14, 0, 7, 0xc027, 7, 3, "0161"); add(14, 1, 8, 0xc027, 4, 3, "0000"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP, SPAP", "Changed, SPAP, user guest accepted"));
     /* sizes that differ, and one that is turned down */
     add(14, 0, 9, 0xc021, 1, 3, "01040240"); CHECK(row(14, "MTU (MRU)", "576", "-", "No answer, 1500 by default"));
     CHECK(strstr(h, "MTU not agreed: 1500 by default     MTU not sent") != NULL);

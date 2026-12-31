@@ -173,14 +173,14 @@ static void test_calls(void)
     cfg_t c;
     long ms;
     int seen;
-    size_t vl;
+    size_t vl, at;
     const uint8_t *v;
 
     memset(&F, 0, sizeof F);
     F.secret = "testing123"; F.users = users; F.n_users = 2;
     CHECK_EQ_I(radsrv_open(&F), 0);
 
-    base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
+    base_cfg(&c, CFG_AUTH_LOGIN); c.logins = CFG_LOGINS_CHAP | CFG_LOGIN_PAP;
     line_init();
     srv_init(&S, &c, 77, lan_rx, NULL);
     srv_set_clock(&S, 1700000000u);
@@ -275,6 +275,41 @@ static void test_calls(void)
     CHECK(ms > 0);
     CHECK(logged("login \"zed\" (CHAP): RADIUS accepted\n"));
     v = radsrv_attr(F.last, F.last_n, 60, 0, &vl); CHECK(v && vl == 16);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_OK);
+
+    /* 5a. SPAP: the password goes to the server as PAP's does */
+    c.logins |= CFG_LOGIN_SPAP;
+    srv_reconfigure(&S, &c);
+    radsvc_apply(&c);
+    ms = call(PPPC_AUTH_SPAP, "zed", "elsewhere");
+    CHECK(ms > 0);
+    CHECK(logged("login \"zed\" (SPAP): RADIUS accepted\n"));
+    v = radsrv_attr(F.last, F.last_n, 2, 0, &vl); CHECK(v && vl == 16);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_OK);
+    ms = call(PPPC_AUTH_SPAP, "alice", "wonderland");
+    CHECK(ms > 0);
+    CHECK(logged("login \"alice\" (SPAP): RADIUS rejected, local list accepted\n"));
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_REJECT_LOCAL_OK);
+    /* refused by both; the caller, still on the line, hangs up */
+    ms = call(PPPC_AUTH_SPAP, "zed", "nothing");
+    CHECK_EQ_I(ms, -1);
+    CHECK(logged("(SPAP): RADIUS rejected, local list rejected\n"));
+    CHECK_EQ_I(S.tel.state, TEL_ANSWERED);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_REJECT_LOCAL_BAD);
+    /* refused, then the right password in the same call */
+    ms = call(PPPC_AUTH_SPAP, "zed", "nothing");
+    CHECK_EQ_I(ms, -1);
+    CHECK_EQ_I(C.ppp.auth_failed, 1);
+    at = log_n;
+    C.ppp.cfg.pass = "elsewhere"; C.ppp.auth_failed = 0;
+    run_ms(8000);
+    CHECK_EQ_I(srv_ip_up(&S), 1);
+    CHECK_EQ_I(C.ppp.ip_up, 1);
+    CHECK(strstr(logbuf + at, "login \"zed\" (SPAP): RADIUS accepted\n") != NULL);
     hang_up();
     CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_OK);
 
@@ -395,7 +430,7 @@ static void test_calls(void)
     {
         static const radsrv_user_t numbers[] = { { "5554444", "" } };
         int i;
-        base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
+        base_cfg(&c, CFG_AUTH_LOGIN); c.logins = CFG_LOGINS_CHAP | CFG_LOGIN_PAP;
         c.n_services = 1; strcpy(c.services[0].number, "5554444");
         c.services[0].mode = CFG_SVC_RADIUS;
         F.users = numbers; F.n_users = 1;
@@ -491,7 +526,7 @@ static void acct_calls(void)
     CHECK_EQ_I(radsrv_open(&F), 0);
     G.fd = radsrv_socket(&G.port);
     CHECK(G.fd >= 0);
-    base_cfg(&c, CFG_AUTH_LOGIN); c.logins |= CFG_LOGIN_PAP;
+    base_cfg(&c, CFG_AUTH_LOGIN); c.logins = CFG_LOGINS_CHAP | CFG_LOGIN_PAP;
     c.radius_acct_port = G.port;
     line_init();
     srv_init(&S, &c, 77, lan_rx, NULL); srv_init(&S2, &c, 78, lan_rx, NULL);

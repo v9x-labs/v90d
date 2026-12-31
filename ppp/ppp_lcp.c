@@ -5,16 +5,18 @@
 
 /* The Authentication-Protocol option's value for each method we do
  * (RFC 1334 2.1.1, RFC 1994 3, RFC 2433 and 2759): what our request
- * carries, and what a Nak of it is read as. */
+ * carries, and what a Nak of it is read as. SPAP's has two numbers of 16 bits
+ * after the protocol, 0x0100 and 1; clients take no other values. */
 static const struct {
     uint8_t auth;               /* PPP_AUTH_* */
     uint8_t len;                /* of the value */
-    uint8_t val[3];
+    uint8_t val[6];
 } auth_opt[] = {
     { PPP_AUTH_PAP,      2, { PPP_PROTO_PAP >> 8,  PPP_PROTO_PAP & 0xff,  0 } },
     { PPP_AUTH_CHAP,     3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MD5 } },
     { PPP_AUTH_MSCHAPV1, 3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MSCHAP1 } },
     { PPP_AUTH_MSCHAPV2, 3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MSCHAP2 } },
+    { PPP_AUTH_SPAP,     6, { PPP_PROTO_SPAP >> 8, PPP_PROTO_SPAP & 0xff, 1, 0, 0, 1 } },
 };
 #define N_AUTH_OPT (sizeof auth_opt / sizeof auth_opt[0])
 
@@ -68,7 +70,7 @@ static void lcp_reset(ppp_fsm_t *f)
     p->w_acfc = !p->cfg.no_acfc;
     /* MS-CHAPv2 first; MS-CHAP v1 first for Windows 98 (it logs in with v2,
      * then cannot make MPPE keys from it and hangs up: error 742), or where
-     * v1 is the only one allowed; then CHAP-MD5, PAP */
+     * v1 is the only one allowed; then CHAP-MD5, SPAP, PAP */
     if ((p->cfg.auth & PPP_AUTH_MSCHAPV1) &&
         (p->cnt.win98 || !(p->cfg.auth & PPP_AUTH_MSCHAPV2)))
         p->w_auth = PPP_AUTH_MSCHAPV1;
@@ -76,6 +78,8 @@ static void lcp_reset(ppp_fsm_t *f)
         p->w_auth = PPP_AUTH_MSCHAPV2;
     else if (p->cfg.auth & PPP_AUTH_CHAP)
         p->w_auth = PPP_AUTH_CHAP;
+    else if (p->cfg.auth & PPP_AUTH_SPAP)
+        p->w_auth = PPP_AUTH_SPAP;
     else if (p->cfg.auth & PPP_AUTH_PAP)
         p->w_auth = PPP_AUTH_PAP;
     else
@@ -92,7 +96,7 @@ static size_t lcp_build_cr(ppp_fsm_t *f, uint8_t *o, size_t max)
     ppp_t *p = (ppp_t *)f->ctx;
     size_t n = 0, i;
 
-    (void)max;   /* at most 54 octets; the scratch area is far larger */
+    (void)max;   /* at most 57 octets; the scratch area is far larger */
     if (p->w_mru) {
         o[n++] = LCP_OPT_MRU;
         o[n++] = 4;
@@ -261,7 +265,7 @@ static int lcp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
 
 /* The peer will not do the method we asked for. Pick another one we are
  * allowed to use and have not tried, or give up: authentication is not
- * optional on a dial-in server. */
+ * optional on a dial-in server. suggestion: the methods the peer named. */
 static void lcp_auth_refused(ppp_t *p, unsigned suggestion)
 {
     unsigned left = p->cfg.auth & ~(unsigned)p->auth_tried;
@@ -276,16 +280,19 @@ static void lcp_auth_refused(ppp_t *p, unsigned suggestion)
         request_close(p, PPP_END_ENCRYPT_REQUIRED);
         return;
     }
-    /* the peer's suggestion if we allow it, else the strongest left: never
-     * PAP (a password in clear) while CHAP-MD5 is still to be tried */
+    /* the strongest the peer named and we allow, else the strongest left:
+     * never SPAP or PAP (a password that can be read) while CHAP-MD5 is still
+     * to be tried */
     if (suggestion & left)
-        next = suggestion;
-    else if (left & PPP_AUTH_MSCHAPV1)
+        left &= suggestion;
+    if (left & PPP_AUTH_MSCHAPV1)
         next = PPP_AUTH_MSCHAPV1;
     else if (left & PPP_AUTH_MSCHAPV2)
         next = PPP_AUTH_MSCHAPV2;
     else if (left & PPP_AUTH_CHAP)
         next = PPP_AUTH_CHAP;
+    else if (left & PPP_AUTH_SPAP)
+        next = PPP_AUTH_SPAP;
     else if (left & PPP_AUTH_PAP)
         next = PPP_AUTH_PAP;
     if (!next) {
@@ -302,6 +309,9 @@ static void lcp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
     size_t pos = 0, vlen;
     uint8_t type;
     const uint8_t *val;
+    unsigned named = 0;         /* PPP_AUTH_* */
+    int refused = 0;
+    size_t i;
 
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen)) {
         switch (type) {
@@ -320,15 +330,11 @@ static void lcp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
                 p->accm |= get32(val);
             break;
         case LCP_OPT_AUTH:
-            if (p->w_auth) {
-                unsigned sug = 0;
-                size_t i;
-                for (i = 0; i < N_AUTH_OPT; i++)
-                    if (vlen == auth_opt[i].len && memcmp(val, auth_opt[i].val, vlen) == 0)
-                        sug = auth_opt[i].auth;
-                /* anything else (EAP, say) is no suggestion we can take */
-                lcp_auth_refused(p, sug);
-            }
+            /* a value not in the table (EAP, say) is no suggestion we can take */
+            refused = 1;
+            for (i = 0; i < N_AUTH_OPT; i++)
+                if (vlen == auth_opt[i].len && memcmp(val, auth_opt[i].val, vlen) == 0)
+                    named |= auth_opt[i].auth;
             break;
         case LCP_OPT_MRRU:
             if (p->w_mrru && vlen == 2) {
@@ -353,6 +359,9 @@ static void lcp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
             break;
         }
     }
+    /* one refusal, however many methods the packet names */
+    if (refused && p->w_auth)
+        lcp_auth_refused(p, named);
 }
 
 static void lcp_recv_rej(ppp_fsm_t *f, const uint8_t *opts, size_t len)
@@ -361,6 +370,7 @@ static void lcp_recv_rej(ppp_fsm_t *f, const uint8_t *opts, size_t len)
     size_t pos = 0, vlen;
     uint8_t type;
     const uint8_t *val;
+    int refused = 0;
 
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen)) {
         switch (type) {
@@ -377,13 +387,14 @@ static void lcp_recv_rej(ppp_fsm_t *f, const uint8_t *opts, size_t len)
              * method they do not know (MS-CHAPv2) where they should Nak.
              * The next one allowed, if any is left; authentication stays
              * mandatory, so with none left the link ends. */
-            if (p->w_auth)
-                lcp_auth_refused(p, 0);
+            refused = 1;
             break;
         default:
             break;
         }
     }
+    if (refused && p->w_auth)
+        lcp_auth_refused(p, 0);
 }
 
 
@@ -515,6 +526,7 @@ static int lcp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
             /* it will not take compressed datagrams after all */
             ppp_fsm_close(&p->b->ccp);
         } else if ((proto == PPP_PROTO_PAP && p->auth_proto == PPP_AUTH_PAP) ||
+                   (proto == PPP_PROTO_SPAP && p->auth_proto == PPP_AUTH_SPAP) ||
                    (proto == PPP_PROTO_CHAP && is_chap(p->auth_proto))) {
             if (!p->auth_ok)
                 request_close(p, PPP_END_AUTH_REFUSED);

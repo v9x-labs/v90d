@@ -9,6 +9,7 @@
 #define P_IPCP  0x8021
 #define P_LCP   0xc021
 #define P_PAP   0xc023
+#define P_SPAP  0xc027
 #define P_CHAP  0xc223
 
 static uint32_t rd32(const uint8_t *p)
@@ -108,9 +109,11 @@ static int l_rcr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
         case 1: c->pend_mru = (uint16_t)((val[0] << 8) | val[1]); break;
         case 2: c->pend_accm = rd32(val); break;
         case 3: {
+            static const uint8_t spap[] = { 3, 8, 0xc0, 0x27, 1, 0, 0, 1 };
             unsigned asked = (vlen == 2 && val[0] == 0xc0 && val[1] == 0x23) ? PPPC_AUTH_PAP
                            : (vlen == 3 && val[0] == 0xc2 && val[1] == 0x23 && val[2] == 5) ? PPPC_AUTH_CHAP
                            : (vlen == 3 && val[0] == 0xc2 && val[1] == 0x23 && val[2] == 0x81) ? PPPC_AUTH_MSCHAPV2
+                           : (vlen == 6 && !memcmp(val, spap + 2, 6)) ? PPPC_AUTH_SPAP
                            : 0;
             if (asked && (asked & c->cfg.accept_auth)) {
                 c->pend_auth = asked;
@@ -121,6 +124,9 @@ static int l_rcr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
             } else if (c->cfg.accept_auth & PPPC_AUTH_CHAP) {
                 static const uint8_t chap[] = { 3, 5, 0xc2, 0x23, 5 };
                 memcpy(out, chap, 5); *outlen = 5;
+                return PPP_CONF_NAK;
+            } else if (c->cfg.accept_auth & PPPC_AUTH_SPAP) {
+                memcpy(out, spap, 8); *outlen = 8;
                 return PPP_CONF_NAK;
             } else {
                 memcpy(out, val - 2, vlen + 2); *outlen = vlen + 2;
@@ -168,6 +174,33 @@ static void pap_send(pppc_t *c)
     c->auth_timer = c->lcp.restart_ms;
 }
 
+size_t pppc_spap_fields(uint8_t *o, const char *user, const char *pass, uint16_t key)
+{
+    static const uint8_t a[] = "\x99\x40\x17\x22\xda\xc9\x0a\xde\x08\xa9\xa4\x4d\x9d\x07\x6a\x02"
+                               "\x47\x5e\x54\xde\xec\xae\xfb\x29\xf6\x7d\x8d\x8c\x66\xae\xba";
+    static const uint8_t b[] = "\xd2\x82\xde\xb6\x29\x1d\xdf\xd5\xc5\xdd\xac\xbf\x95\x97\xea\x92\xf5";
+    static const uint8_t end[] = { 3, 4, 0, 1, 4, 4, 0, 1 };
+    size_t ul = strlen(user), pl = strlen(pass), n = 0, i;
+    o[n++] = 1; o[n++] = (uint8_t)(ul + 2);
+    memcpy(o + n, user, ul); n += ul;
+    o[n++] = 2; o[n++] = pl ? 21 : 2;
+    if (pl) {
+        o[n++] = (uint8_t)(key >> 8); o[n++] = (uint8_t)key;
+        for (i = 0; i < 17; i++)
+            o[n++] = (uint8_t)((uint8_t)pass[i % (pl + 1)] ^ a[((uint32_t)key + i) % 31] ^ b[i]);
+    }
+    memcpy(o + n, end, sizeof end);
+    return n + sizeof end;
+}
+
+static void spap_send(pppc_t *c)
+{
+    uint8_t d[160];
+    ++c->pap_id;
+    c_cp(c, P_SPAP, 6, c->pap_id, d, pppc_spap_fields(d, c->cfg.user, c->cfg.pass, (uint16_t)(c->pap_id * 4099u)), NULL, 0);
+    c->auth_timer = c->lcp.restart_ms;
+}
+
 static void net_start(pppc_t *c)
 {
     ppp_fsm_open(&c->ipcp);
@@ -194,6 +227,8 @@ static void l_up(ppp_fsm_t *f)
     c->chap_answered = 0;
     if (c->auth == PPPC_AUTH_PAP)
         pap_send(c);
+    else if (c->auth == PPPC_AUTH_SPAP)
+        spap_send(c);
     else if (c->auth == 0)
         net_start(c);
     /* CHAP: wait for the Challenge */
@@ -553,6 +588,13 @@ static void auth_input(pppc_t *c, uint16_t proto, const uint8_t *p, size_t n)
         } else if (p[0] == 3) {
             c->auth_failed = 1;
         }
+    } else if (proto == P_SPAP && c->auth == PPPC_AUTH_SPAP) {
+        if (p[0] == 2 && !c->auth_ok) {
+            c->auth_ok = 1;
+            net_start(c);
+        } else if (p[0] == 4) {
+            c->auth_failed = 1;
+        }
     } else if (proto == P_CHAP && (c->auth == PPPC_AUTH_CHAP || c->auth == PPPC_AUTH_MSCHAPV2)) {
         if (p[0] == 1 && len >= 5 && (size_t)p[4] + 5 <= len) {
             size_t ulen = strlen(c->cfg.user), plen = strlen(c->cfg.pass);
@@ -638,7 +680,7 @@ static void c_handle(pppc_t *c)
     }
     if (c->lcp.state != PPP_FSM_OPENED)
         return;
-    if (proto == P_PAP || proto == P_CHAP) {
+    if (proto == P_PAP || proto == P_CHAP || proto == P_SPAP) {
         auth_input(c, proto, info, n);
     } else if (proto == P_IPCP) {
         if (c->auth == 0 || c->auth_ok)
@@ -697,6 +739,8 @@ void pppc_tick(pppc_t *c, uint32_t ms)
             c->auth_timer -= ms;
         } else if (c->auth == PPPC_AUTH_PAP) {
             pap_send(c);
+        } else if (c->auth == PPPC_AUTH_SPAP) {
+            spap_send(c);
         } else if (c->chap_answered) {
             /* the response as it was: its value-size octet, then the value
              * (16 octets for CHAP-MD5, 49 for MS-CHAPv2) */

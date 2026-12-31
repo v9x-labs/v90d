@@ -1,5 +1,5 @@
 /* Fuzz target: the PPP server's receive path from the modem (ppp_input_bytes),
- * and what it sends back, from six states of a session saved once at start:
+ * and what it sends back, from seven states of a session saved once at start:
  *
  *   0  just after carrier: LCP to be negotiated
  *   1  authenticating with MS-CHAPv2 (the challenge is out)
@@ -7,8 +7,9 @@
  *   3  up, VJ, MPPC both ways
  *   4  up, VJ, MPPE (128-bit stateless keys put in by hand, as test_ccp does)
  *   5  up, VJ, MPPC inside MPPE (128-bit, stateful)
+ *   6  authenticating with SPAP
  *
- * The input: a state number (first octet, modulo 6), then records of
+ * The input: a state number (first octet, modulo 7), then records of
  * [kind][length, 2 octets big-endian][that many octets]:
  *   kind % 5 == 0  a frame: FF 03 and the octets (protocol first), framed
  *                  with a good FCS
@@ -27,7 +28,7 @@
 
 #define OUR_IP  PPP_IP4(10, 0, 0, 1)
 #define PEER_IP PPP_IP4(10, 0, 0, 2)
-#define STATES  6
+#define STATES  7
 
 static ppp_t S;
 static ppp_t snap[STATES];
@@ -223,6 +224,14 @@ static void setup(void)
     up(&c, 1, both, sizeof both);
     expect(5, PPP_COMP_MPPE, 1);
     snap[5] = S;
+
+    base(&c, PPP_AUTH_SPAP);
+    start(&c, 0);
+    ack_theirs(PPP_PROTO_LCP);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, sizeof lcp);
+    pull();
+    if (S.phase != PPP_PHASE_AUTHENTICATE) { fprintf(stderr, "fz_session: state 6 not reached\n"); abort(); }
+    snap[6] = S;
     ready = 1;
 }
 

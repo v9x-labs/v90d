@@ -290,6 +290,39 @@ static void test_pap_bringup(void)
     CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
 }
 
+static int lose_answer(int dir, int no) { return dir == S2C && no == 3; }
+
+static void test_spap_bringup(void)
+{
+    ppp_config_t sc;
+    pppc_config_t cc;
+
+    /* the client Naks CHAP with SPAP; the answer to its first login is lost */
+    server_cfg(&sc);
+    sc.auth = PPP_AUTH_CHAP | PPP_AUTH_SPAP | PPP_AUTH_PAP;
+    client_cfg(&cc);
+    cc.accept_auth = PPPC_AUTH_SPAP;
+    begin(&sc, &cc);
+    pipe_drop = lose_answer;
+    CHECK(run_until_up(20000) >= 3000);
+    CHECK_EQ_I(pipe_dropped[S2C], 1);
+    CHECK_EQ_I(C.pap_id, 2);
+    CHECK_EQ_I(status()->auth, PPP_AUTH_SPAP);
+    CHECK_EQ_I(C.auth_ok, 1);
+    CHECK(strcmp(status()->peer_name, "alice") == 0);
+    CHECK(C.my_ip == PEER_IP);
+
+    /* a wrong password, and no other one within the time */
+    cc.pass = "looking-glass";
+    begin(&sc, &cc);
+    run(59000);
+    CHECK_EQ_I(C.auth_failed, 1);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    CHECK(run_until_dead(20000) >= 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+    CHECK_EQ_I(C.ip_up, 0);
+}
+
 static void test_wrong_password(void)
 {
     ppp_config_t sc;
@@ -807,6 +840,7 @@ int main(void)
 {
     test_chap_bringup();
     test_pap_bringup();
+    test_spap_bringup();
     test_wrong_password();
     test_ip_traffic();
     test_compression();

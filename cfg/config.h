@@ -36,11 +36,14 @@
  *
  *   [ppp]
  *   auth = none               none | login. login needs a user. (pap and chap
- *                             of older files mean login; pap also adds PAP
- *                             to logins, unless the file has that key.)
- *   logins = mschapv2, mschapv1, chap
- *                             the login methods, asked for in this order
- *                             until the client takes one; pap may be added
+ *                             of older files mean login; chap means logins
+ *                             without spap and pap, unless the file has
+ *                             that key.)
+ *   logins = mschapv2, mschapv1, chap, spap, pap
+ *                             the login methods, asked for in this order,
+ *                             the next one only when the client refuses;
+ *                             spap and pap show the password to whoever
+ *                             sees the login
  *   mru = 1500                68..1500
  *   echo_interval = 30        seconds between LCP echo requests, 0 = off,
  *                             at most 3600; any frame from the caller
@@ -56,11 +59,12 @@
  *   vj = on                   on | off: TCP/IP header compression
  *   field_compression = on    on | off: shorter protocol, address and
  *                             control fields
- *   mschap1_lm_ok = off       on | off: accept a Windows 95 Dial-Up login
+ *   mschap1_lm_ok = on        on | off: accept a Windows 95 Dial-Up login
  *                             (MS-CHAP v1 with the LM response only) on the
- *                             right password. Off by default; such a login
- *                             is weak and makes no MPPE keys, so it cannot
- *                             go with mppe = required
+ *                             right password. Such a login is weak and
+ *                             makes no MPPE keys, so with mppe = required
+ *                             the key has no effect. Off for a file without
+ *                             this key that has logins or auth = chap
  *   (An older file's compression = off turns deflate and mppc off, unless
  *   the file has these keys; its encryption and encryption2 lines are read
  *   and set aside.)
@@ -295,7 +299,7 @@
  *
  *   [radius]
  *   The PPP logins checked by a RADIUS server (RFC 2865; srv/radius.h)
- *   before the user list: PAP, CHAP-MD5, MS-CHAP v1 and v2, MPPE keys from
+ *   before the user list: PAP, SPAP, CHAP-MD5, MS-CHAP v1 and v2, MPPE keys from
  *   the server. The server is asked first; when it accepts, the caller is
  *   in. When it rejects, or does not answer within timeout x tries
  *   seconds, the users of [ppp] decide, so a user listed there can always
@@ -517,8 +521,9 @@ const char *cfg_opt_key(int i);
 
 enum { CFG_AUTH_NONE = 0, CFG_AUTH_LOGIN = 1 };
 /* [ppp] logins, bits: the login methods, in the order they are asked for */
-enum { CFG_LOGIN_MSCHAPV2 = 1, CFG_LOGIN_MSCHAPV1 = 2, CFG_LOGIN_CHAP = 4, CFG_LOGIN_PAP = 8 };
-#define CFG_LOGINS_DEFAULT (CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP)
+enum { CFG_LOGIN_MSCHAPV2 = 1, CFG_LOGIN_MSCHAPV1 = 2, CFG_LOGIN_CHAP = 4, CFG_LOGIN_SPAP = 8, CFG_LOGIN_PAP = 16 };
+#define CFG_LOGINS_CHAP    (CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP)    /* the password is not readable in these */
+#define CFG_LOGINS_DEFAULT (CFG_LOGINS_CHAP | CFG_LOGIN_SPAP | CFG_LOGIN_PAP)
 enum { CFG_MPPE_REQUEST = 0, CFG_MPPE_OFF, CFG_MPPE_REQUIRED };     /* [ppp] mppe */
 enum { CFG_MPPE_128 = 1, CFG_MPPE_56 = 2, CFG_MPPE_40 = 4 };        /* [ppp] mppe_bits, bits */
 enum { CFG_LAW_ULAW = 0, CFG_LAW_ALAW = 1 };
@@ -658,7 +663,7 @@ typedef struct {
     int        field_compression;   /* 1 = shorter protocol, address and control fields are offered */
     int        multilink;       /* 1 = [ppp] multilink */
     int        mschap1_lm_ok;   /* 1 = accept an MS-CHAP v1 LM-only response (Windows 95
-                                   Dial-Up Networking); off by default, no MPPE keys from it */
+                                   Dial-Up Networking); no MPPE keys from it, no effect with CFG_MPPE_REQUIRED */
     int        old_encryption;  /* read only: an older file had encryption or encryption2 = on
                                    (required); never written: [ppp] mppe has its place */
     int        n_users;

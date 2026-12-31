@@ -248,6 +248,7 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
     switch (l->method) {
     case RADIUS_CALL_CHECK:
     case PPP_AUTH_PAP:
+    case PPP_AUTH_SPAP:
         if (l->vlen > RADIUS_PW_MAX) return 0;
         n = radius_hide(l->value, l->vlen, secret, sl, ra, v);
         attr(&w, A_USER_PASSWORD, v, n);

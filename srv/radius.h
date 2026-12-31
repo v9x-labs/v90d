@@ -2,7 +2,7 @@
  * 2865) for each login a port's PPP hands over (ppp.h, check_cb), over UDP
  * to one server, its answer read in the daemon's loop and handed back.
  *
- *   PAP          User-Password, hidden as RFC 2865 5.2 has it
+ *   PAP, SPAP    User-Password, hidden as RFC 2865 5.2 has it
  *   CHAP-MD5     CHAP-Password and CHAP-Challenge (RFC 2865 5.3, 5.40)
  *   MS-CHAP v1   Microsoft's MS-CHAP-Challenge and MS-CHAP-Response (RFC
  *                2548); an accept may bring MS-CHAP-MPPE-Keys
@@ -12,8 +12,8 @@
  *
  * An accept of any login may bring MS-MPPE-Encryption-Policy and -Types (RFC
  * 2548 2.4.4 and 2.4.5): whether this user's link must be encrypted, and the
- * key lengths allowed. PAP and CHAP-MD5 make no keys, so with encryption
- * required such a login does not get in.
+ * key lengths allowed. PAP, SPAP and CHAP-MD5 make no keys, so with
+ * encryption required such a login does not get in.
  *
  * Every request carries a Message-Authenticator (RFC 3579 3.2, HMAC-MD5),
  * first, as servers since the BlastRADIUS fixes want it; and NAS-Identifier

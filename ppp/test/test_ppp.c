@@ -8,6 +8,7 @@
 #include "ppp_mppe.h"
 #define P_CCP_ID 0x80fd
 #include "ppp_md5.h"
+#include "pppc.h"
 
 #define OUR_IP   PPP_IP4(10, 0, 0, 1)
 #define PEER_IP  PPP_IP4(10, 0, 0, 2)
@@ -1636,6 +1637,454 @@ static void test_pending_mppe_required(void)
     CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
 }
 
+/* ---- SPAP ---- */
+static const ppp_user_t spap_users[] = { { "alice", "secret" }, { "bob", "s3cret~}" } };
+static const uint8_t spap_opt[6] = { 0xc0, 0x27, 1, 0, 0, 1 };
+
+static void spap_request(uint8_t id, const char *user, const char *pass, uint16_t key)
+{
+    uint8_t d[200];
+    push_cp(PPP_PROTO_SPAP, 6, id, d, pppc_spap_fields(d, user, pass, key));
+}
+
+/* is f a whole answer: this code and identifier, 6 octets, the last two 0 */
+static int spap_answer(const frame_t *f, uint8_t code, uint8_t id)
+{
+    const uint8_t want[6] = { code, id, 0, 6, 0, 0 };
+    return f && f->n == 6 && !memcmp(f->d, want, 6);
+}
+
+static void spap_cfg(ppp_config_t *c)
+{
+    base_cfg(c);
+    c->auth = PPP_AUTH_SPAP;
+    c->users = spap_users;
+}
+
+static void spap_start(const ppp_config_t *c)
+{
+    start(c);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    pull();
+}
+
+/* the method our latest Configure-Request asks for: 0x23 and 0x27 are PAP
+ * and SPAP, 5, 0x80 and 0x81 the algorithms of CHAP, 0 none */
+static int method_asked(void)
+{
+    size_t vl = 0;
+    const frame_t *f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    const uint8_t *v = f ? opt(f, 3, &vl) : NULL;
+    if (vl == 6 && v) return memcmp(v, spap_opt, 6) ? -1 : 0x27;
+    return !v ? 0 : v[0] == 0xc2 ? v[2] : v[1];
+}
+
+/* answer that request with code and the option in o */
+static void refuse_method(uint8_t code, const uint8_t *o, size_t n)
+{
+    const frame_t *f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    CHECK(f != NULL);
+    if (f) push_cp(PPP_PROTO_LCP, code, f->d[1], o, n);
+    pull();
+}
+
+/* All five methods allowed: a client that takes some of them is asked for the
+ * strongest it takes, and never for a weaker one before that, unless it names
+ * one itself. Clients that Nak with a method we do not have, with two of them
+ * in one packet, or Reject the option. */
+static void test_login_order(void)
+{
+    static const int order[5] = { 0x81, 0x80, 5, 0x27, 0x23 };      /* as method_asked gives them */
+    static const uint8_t other[] = { 3, 4, 0xc2, 0x27, 3, 4, 0xc2, 0x81 };
+    static const uint8_t pap[] = { 3, 4, 0xc0, 0x23 }, chap[] = { 3, 5, 0xc2, 0x23, 5 };
+    static const uint8_t both[] = { 3, 4, 0xc0, 0x23, 3, 8, 0xc0, 0x27, 1, 0, 0, 1, 3, 5, 0xc2, 0x23, 5 };
+    ppp_config_t c;
+    int takes, how, i;
+
+    spap_cfg(&c);
+    c.auth = PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP | PPP_AUTH_SPAP | PPP_AUTH_PAP;
+    for (how = 0; how < 3; how++) {
+        for (takes = 0; takes < 32; takes++) {              /* bit i: order[i] */
+            start(&c);
+            ppp_tick(&S, 1000);
+            pull();
+            for (i = 0; i < 5; i++) {
+                CHECK_EQ_I(method_asked(), order[i]);
+                if (takes >> i & 1) break;
+                if (how < 2) {
+                    refuse_method(PPP_CONF_NAK, other, how ? sizeof other : 4);
+                } else {
+                    size_t vl = 0;
+                    const frame_t *f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+                    const uint8_t *v = f ? opt(f, 3, &vl) : NULL;
+                    uint8_t o[8];
+                    CHECK(v != NULL && vl <= 6);
+                    if (!v || vl > 6) return;
+                    memcpy(o, v - 2, vl + 2);
+                    refuse_method(PPP_CONF_REJ, o, vl + 2);
+                }
+            }
+            if (!takes) {
+                CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) != NULL);
+                CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
+            }
+        }
+    }
+    /* a client that names its method gets it at once; of several the strongest */
+    start(&c); ppp_tick(&S, 1000); pull();
+    refuse_method(PPP_CONF_NAK, chap, sizeof chap); CHECK_EQ_I(method_asked(), 5);
+    start(&c); ppp_tick(&S, 1000); pull();
+    refuse_method(PPP_CONF_NAK, pap, sizeof pap);   CHECK_EQ_I(method_asked(), 0x23);
+    start(&c); ppp_tick(&S, 1000); pull();
+    refuse_method(PPP_CONF_NAK, both, sizeof both); CHECK_EQ_I(method_asked(), 5);
+    refuse_method(PPP_CONF_NAK, both, sizeof both); CHECK_EQ_I(method_asked(), 0x27);
+    /* encryption required: MS-CHAP alone, whatever else is allowed or named */
+    c.encrypt = 1;
+    start(&c); ppp_tick(&S, 1000); pull();
+    CHECK_EQ_I(method_asked(), 0x81);
+    refuse_method(PPP_CONF_NAK, pap, sizeof pap);   CHECK_EQ_I(method_asked(), 0x80);
+    refuse_method(PPP_CONF_NAK, pap, sizeof pap);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+}
+
+static int no_pass(void *ctx, const uint8_t *u, size_t ul, uint8_t *s, size_t max)
+{
+    (void)ctx; (void)u; (void)s; (void)max;
+    return ul == 5 ? 0 : -1;
+}
+
+static void test_spap(void)
+{
+    /* name alice, password secret, key 0x1234, and the same name without a password */
+    static const uint8_t example[] = { 1, 7, 'a', 'l', 'i', 'c', 'e',
+        2, 0x15, 0x12, 0x34, 0x05, 0xaa, 0x20, 0xc3, 0x26, 0x6b, 0x98, 0xf8, 0xf4, 0x60, 0x32, 0x74, 0x1a, 0xbe, 0x6f, 0x8a, 0x1b,
+        3, 4, 0, 1, 4, 4, 0, 1 };
+    static const uint8_t empty[] = { 1, 7, 'a', 'l', 'i', 'c', 'e', 2, 2, 3, 4, 0, 1, 4, 4, 0, 1 };
+    /* the password secret with the key 0xffff */
+    static const uint8_t high[] = { 0xff, 0xff, 0xe1, 0xf0, 0x9f, 0x1e, 0x85, 0x63, 0x01, 0xae, 0x09, 0x1a, 0x93, 0x47, 0xe6, 0xfd, 0x9b, 0xb0, 0xc8 };
+    static const uint8_t nak_spap[] = { 3, 8, 0xc0, 0x27, 1, 0, 0, 1 }, nak_other[] = { 3, 4, 0xc2, 0x27 };
+    ppp_config_t c;
+    uint8_t d[200];
+    size_t n;
+    int i;
+
+    /* asked for after every CHAP and before PAP */
+    spap_cfg(&c);
+    c.auth = PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP | PPP_AUTH_SPAP | PPP_AUTH_PAP;
+    start(&c);
+    ppp_tick(&S, 1000);
+    pull();
+    CHECK_EQ_I(method_asked(), 0x81);
+    refuse_method(PPP_CONF_NAK, nak_other, sizeof nak_other); CHECK_EQ_I(method_asked(), 0x80);
+    refuse_method(PPP_CONF_NAK, nak_other, sizeof nak_other); CHECK_EQ_I(method_asked(), 5);
+    refuse_method(PPP_CONF_NAK, nak_other, sizeof nak_other); CHECK_EQ_I(method_asked(), 0x27);
+    refuse_method(PPP_CONF_REJ, nak_spap, sizeof nak_spap);   CHECK_EQ_I(method_asked(), 0x23);
+    /* taken at once when the caller asks for it, and only when it is allowed */
+    start(&c);
+    ppp_tick(&S, 1000);
+    pull();
+    refuse_method(PPP_CONF_NAK, nak_spap, sizeof nak_spap);   CHECK_EQ_I(method_asked(), 0x27);
+    c.auth = PPP_AUTH_CHAP | PPP_AUTH_PAP;
+    start(&c);
+    pull();
+    refuse_method(PPP_CONF_NAK, nak_spap, sizeof nak_spap);   CHECK_EQ_I(method_asked(), 0x23);
+    /* no choice where encryption is required */
+    c.auth = PPP_AUTH_MSCHAPV2 | PPP_AUTH_SPAP;
+    c.encrypt = 1;
+    start(&c);
+    pull();
+    refuse_method(PPP_CONF_NAK, nak_spap, sizeof nak_spap);
+    CHECK(method_asked() != 0x27 && find(PPP_PROTO_LCP, PPP_TERM_REQ) != NULL);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+
+    /* the worked example, and each repeat answered with its own identifier */
+    spap_cfg(&c);
+    spap_start(&c);
+    CHECK_EQ_I(status()->auth, PPP_AUTH_SPAP);
+    push_cp(PPP_PROTO_SPAP, 6, 1, example, sizeof example);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 1));
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK(strcmp(status()->peer_name, "alice") == 0);
+    CHECK_EQ_I(status()->counters.auth_via, PPP_LOGIN_LOCAL);
+    spap_request(2, "alice", "secret", 0x7fff);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 2));
+    /* a change of password is refused, other codes are dropped, the login stands */
+    push_cp(PPP_PROTO_SPAP, 7, 3, example, sizeof example);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 3));
+    for (i = 0; i < 256; i++) {
+        if (i == 6 || i == 7) continue;
+        push_cp(PPP_PROTO_SPAP, (uint8_t)i, 4, example, sizeof example);
+        pull();
+        CHECK(find(PPP_PROTO_SPAP, 0) == NULL);
+    }
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+
+    /* the sum of key and position above 16 bits */
+    n = pppc_spap_fields(d, "alice", "secret", 0xffff);
+    CHECK(n == sizeof example && !memcmp(d + 9, high, sizeof high));
+    spap_start(&c);
+    push_cp(PPP_PROTO_SPAP, 6, 9, d, n);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 9));
+
+    /* an empty password is compared like any other */
+    spap_start(&c);
+    push_cp(PPP_PROTO_SPAP, 6, 1, empty, sizeof empty);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 1));
+    CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_SECRET);
+    c.secret_cb = no_pass;
+    spap_start(&c);
+    push_cp(PPP_PROTO_SPAP, 6, 1, empty, sizeof empty);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 1));
+
+    /* every length with every place in the table, and one of equal letters */
+    for (i = 0; i < 16 * 31; i++) {
+        char pass[17];
+        ppp_user_t u = { "carol", pass };
+        size_t k, len = (size_t)i / 31 + 1;
+        for (k = 0; k < len; k++) pass[k] = (char)(i % 3 ? 'a' + (i + (int)k * 7) % 26 : 'a');
+        pass[len] = 0;
+        spap_cfg(&c);
+        c.users = &u; c.n_users = 1;
+        spap_start(&c);
+        spap_request(5, "carol", pass, (uint16_t)(1000 + i));
+        pull();
+        CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 5));
+    }
+
+    /* fields we do not know and octets after the packet are skipped */
+    spap_cfg(&c);
+    spap_start(&c);
+    n = pppc_spap_fields(d, "alice", "secret", 77);
+    memcpy(d + n, "\x0b\x04\x00\x11\x05\x06text\xc8\x02", 12);
+    push_cp(PPP_PROTO_SPAP, 6, 1, d, n + 12);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 1));
+    spap_start(&c);
+    memmove(d + 4, d, n);
+    d[0] = 6; d[1] = 8; d[2] = 0; d[3] = (uint8_t)(n + 4);
+    memset(d + 4 + n, 0xaa, 9);
+    push(PPP_PROTO_SPAP, d, n + 4 + 9);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 8));
+}
+
+static void test_spap_refused(void)
+{
+    static const uint8_t rej[] = { 0xc0, 0x27, 2, 1, 0, 6, 0, 0 };
+    ppp_config_t c;
+    int i;
+
+    /* the link stays up for another try */
+    spap_cfg(&c);
+    spap_start(&c);
+    spap_request(1, "alice", "Secret", 5);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 1));
+    CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) == NULL);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    CHECK_EQ_I(status()->counters.auth_result, 2);
+    CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_SECRET);
+    for (i = 0; i < 59; i++) ppp_tick(&S, 1000);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    spap_request(2, "alice", "secret", 6);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 2));
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK_EQ_I(status()->counters.auth_result, 1);
+
+    /* the third refusal ends the link; a new LCP negotiation gives no new tries */
+    spap_start(&c);
+    spap_request(1, "mallory", "secret", 5);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 1));
+    CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_USER);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    spap_request(2, "alice", "x", 5);
+    pull();
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    spap_request(3, "alice", "x", 5);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 3));
+    CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) != NULL);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_TERMINATE);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+    spap_request(4, "alice", "secret", 5);
+    pull();
+    CHECK(find(PPP_PROTO_SPAP, 0) == NULL);
+    /* the next call starts anew */
+    ppp_lower_down(&S);
+    ppp_lower_up(&S);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    spap_request(1, "alice", "x", 5);
+    pull();
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+
+    /* no other request within 60 s, or the caller hangs up: the login failed */
+    for (i = 0; i < 59; i++) ppp_tick(&S, 1000);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    ppp_tick(&S, 1000);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_TERMINATE);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+    spap_start(&c);
+    spap_request(1, "alice", "x", 5);
+    push_cp(PPP_PROTO_LCP, PPP_TERM_REQ, 2, NULL, 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+    /* the same without a refusal */
+    spap_start(&c);
+    push_cp(PPP_PROTO_LCP, PPP_TERM_REQ, 2, NULL, 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_PEER_TERMINATED);
+    spap_start(&c);
+    for (i = 0; i < 30; i++) ppp_tick(&S, 1000);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_TIMEOUT);
+
+    /* the caller does not know the protocol after all */
+    spap_start(&c);
+    push_cp(PPP_PROTO_LCP, 8, 1, rej, sizeof rej);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
+
+    /* no MPPE keys come of it */
+    c.encrypt = 1;
+    spap_start(&c);
+    spap_request(1, "alice", "secret", 1);
+    pull();
+    CHECK(find(PPP_PROTO_IPCP, PPP_CONF_REQ) == NULL);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+}
+
+static void test_spap_damaged(void)
+{
+    /* octets put in place of the good request's from at on, or the request cut there (n = 0) */
+    static const struct { uint8_t at, n, d[4]; } bad[] = {
+        { 0, 1, { 9 } },                /* no name */
+        { 0, 2, { 9, 2 } },
+        { 1, 1, { 2 } },                /* an empty name, then rubbish */
+        { 1, 1, { 1 } }, { 1, 1, { 0 } }, { 1, 1, { 0xff } },
+        { 7, 1, { 9 } },                /* no password */
+        { 7, 1, { 1 } },                /* two names */
+        { 8, 1, { 20 } }, { 8, 1, { 22 } }, { 8, 1, { 3 } }, { 8, 1, { 1 } }, { 8, 1, { 0 } },
+        { 28, 1, { 2 } },               /* two passwords */
+        { 29, 1, { 0 } }, { 29, 1, { 1 } }, { 33, 1, { 5 } }, { 33, 1, { 0xff } },
+        { 11, 1, { 0 } },               /* the hidden password */
+        { 27, 1, { 0 } }, { 18, 1, { 0 } },
+        { 0, 0, { 0 } }, { 1, 0, { 0 } }, { 6, 0, { 0 } }, { 7, 0, { 0 } }, { 8, 0, { 0 } }, { 27, 0, { 0 } },
+    };
+    ppp_config_t c;
+    uint8_t d[200];
+    char name[70];
+    size_t n;
+    unsigned i;
+
+    pending_cfg(&c, PPP_AUTH_SPAP);
+    c.users = spap_users;
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        spap_start(&c);
+        n = pppc_spap_fields(d, "alice", "secret", 0x1234);
+        CHECK_EQ_I((int)n, 36);
+        if (bad[i].n) memcpy(d + bad[i].at, bad[i].d, bad[i].n);
+        else n = bad[i].at;
+        push_cp(PPP_PROTO_SPAP, 6, 7, d, n);
+        pull();
+        CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 7));
+        CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_FORMAT);
+        CHECK_EQ_I(status()->peer_name[0], 0);
+        CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    }
+    /* 17 letters without a zero: only a part of the password came */
+    spap_start(&c);
+    spap_request(7, "alice", "seventeen-letters", 0x1234);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 7));
+    CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_FORMAT);
+    /* the longest name, and one longer */
+    memset(name, 'n', sizeof name);
+    name[PPP_NAME_MAX + 1] = 0;
+    spap_request(8, name, "secret", 0x1234);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 8));
+    CHECK_EQ_I(status()->peer_name[0], 0);
+    CHECK_EQ_I(asked_n, 0);
+    name[PPP_NAME_MAX] = 0;
+    spap_request(9, name, "secret", 0x1234);
+    pull();
+    CHECK_EQ_I(asked_n, 1);
+    CHECK_EQ_I((int)asked.ulen, PPP_NAME_MAX);
+
+    /* a header that does not fit is not answered */
+    spap_start(&c);
+    d[0] = 6; d[1] = 1; d[2] = 0; d[3] = 3;
+    push(PPP_PROTO_SPAP, d, 4);
+    d[3] = 41;
+    push(PPP_PROTO_SPAP, d, 40);
+    push(PPP_PROTO_SPAP, d, 3);
+    pull();
+    CHECK(find(PPP_PROTO_SPAP, 0) == NULL);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+}
+
+static void test_pending_spap(void)
+{
+    ppp_config_t c;
+    uint32_t serial;
+    size_t i;
+    int wiped = 1;
+
+    /* the password is shown in clear, as PAP's, and a repeat moves the identifier */
+    pending_cfg(&c, PPP_AUTH_SPAP);
+    start(&c);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    spap_request(7, "zed", "radius-only", 300);
+    CHECK_EQ_I(asked_n, 1);
+    CHECK_EQ_I(asked.method, PPP_AUTH_SPAP);
+    CHECK(asked.ulen == 3 && !memcmp(asked.user, "zed", 3));
+    CHECK(asked.vlen == 11 && !memcmp(asked.value, "radius-only", 11));
+    CHECK(asked.clen == 0);
+    for (i = 0; i < 100; i++) ppp_tick(&S, 1000);
+    spap_request(8, "zed", "radius-only", 7777);
+    pull();
+    CHECK_EQ_I(asked_n, 1);
+    CHECK(find(PPP_PROTO_SPAP, 0) == NULL);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    ppp_auth_done(&S, asked.serial, PPP_LOGIN_ACCEPT, NULL);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 8));
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK_EQ_I(status()->counters.auth_via, PPP_LOGIN_ACCEPT);
+    for (i = 0; i < sizeof S.login_val; i++) wiped &= !S.login_val[i];
+    CHECK(wiped);
+
+    /* rejected there and here, then a second login on the same link, rejected
+     * there and accepted by the user table */
+    ppp_lower_down(&S);
+    ppp_lower_up(&S);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    spap_request(1, "bob", "wrong", 1);
+    serial = asked.serial;
+    ppp_auth_done(&S, serial, PPP_LOGIN_REJECT, NULL);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 4, 1));
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    spap_request(2, "bob", "s3cret~}", 2);
+    CHECK_EQ_I(asked_n, 3);
+    CHECK(asked.serial != serial);
+    for (i = 0; i < 100; i++) ppp_tick(&S, 1000);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    ppp_auth_done(&S, serial, PPP_LOGIN_ACCEPT, NULL);
+    pull();
+    CHECK(find(PPP_PROTO_SPAP, 0) == NULL);
+    ppp_auth_done(&S, asked.serial, PPP_LOGIN_REJECT, NULL);
+    pull();
+    CHECK(spap_answer(find(PPP_PROTO_SPAP, 0), 2, 2));
+    CHECK_EQ_I(status()->counters.auth_via, PPP_LOGIN_REJECT);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+}
+
 static void test_encrypt_needs_keys(void)
 {
     ppp_config_t c;
@@ -2628,6 +3077,28 @@ static void test_trace(void)
         if (t->proto == PPP_PROTO_IPCP) ipcp++;
     }
     CHECK(lcp_out == 0);                                /* the first thing out */
+    /* SPAP: the header alone of a refused request, of an accepted one and of both answers */
+    {
+        ppp_config_t c3;
+        int n_req = 0, n_ans = 0;
+        spap_cfg(&c3);
+        c3.trace = on_trace;
+        n_trs = 0;
+        spap_start(&c3);
+        spap_request(1, "bob", "wrong", 77);
+        spap_request(2, "bob", "s3cret~}", 78);
+        pull();
+        CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+        for (i = 0; i < n_trs; i++) {
+            const tr_t *t = &trs[i];
+            if (t->proto != PPP_PROTO_SPAP) continue;
+            CHECK_EQ_I((int)t->n, 4);
+            CHECK_EQ_I((int)t->len, t->out ? 6 : 4 + 5 + 21 + 4 + 4);
+            CHECK_EQ_I(t->id, t->out ? ++n_ans : ++n_req);
+        }
+        CHECK_EQ_I(n_req, 2);
+        CHECK_EQ_I(n_ans, 2);
+    }
     /* a PAP request after a CHAP login is Protocol-Rejected, the request
      * inside: the trace shows no more of it than its header */
     {
@@ -3082,7 +3553,12 @@ int main(void)
     test_win98_detect();
     test_encrypt_needs_keys();
     test_pap();
+    test_login_order();
+    test_spap();
+    test_spap_refused();
+    test_spap_damaged();
     test_pending_pap();
+    test_pending_spap();
     test_pending_chap();
     test_pending_mppe_required();
     test_ipcp();

@@ -387,7 +387,7 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
 
 #define HELP_LOG \
     "<details class=adv><summary>What the words mean</summary><section><div class=\"help cols\">" \
-    "<p><b>LCP</b> sets up the link<br><b>PAP, CHAP, MS-CHAP</b> login<br><b>IPCP</b> addresses, DNS, WINS<br><b>CCP</b> compression and encryption</p>" \
+    "<p><b>LCP</b> sets up the link<br><b>PAP, SPAP, CHAP, MS-CHAP</b> login<br><b>IPCP</b> addresses, DNS, WINS<br><b>CCP</b> compression and encryption</p>" \
     "<p><b>Request</b> wants these settings<br><b>Ack</b> agrees to all<br><b>Nak</b> knows the option, wants this value instead<br><b>Reject</b> leave the option out</p>" \
     "<p><b>MTU</b> (MRU) largest packet its sender takes, 1500 unless asked otherwise<br><b>ACCM</b> control characters that are escaped, 0 = none<br>" \
     "<b>Auth</b> login method<br><b>Magic</b> random number that shows a looped line<br><b>PFC</b> protocol field 1 octet instead of 2<br>" \

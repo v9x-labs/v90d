@@ -15,6 +15,7 @@
 #define PPPC_AUTH_PAP   1u
 #define PPPC_AUTH_CHAP  2u
 #define PPPC_AUTH_MSCHAPV2 4u
+#define PPPC_AUTH_SPAP  8u
 
 /* How the client speaks CCP (pppc_config_t.ccp):
  *   NONE     it has no CCP and Protocol-Rejects it
@@ -133,5 +134,8 @@ void pppc_tick(pppc_t *c, uint32_t ms);
 int pppc_send_ip(pppc_t *c, const uint8_t *pkt, size_t len);
 /* send an arbitrary frame (for protocols the server does not know) */
 void pppc_send_raw(pppc_t *c, uint16_t proto, const uint8_t *d, size_t n);
+/* the fields of an SPAP request, after its 4-octet header; the password is cut
+ * after 17 octets. Returns their length. */
+size_t pppc_spap_fields(uint8_t *o, const char *user, const char *pass, uint16_t key);
 
 #endif

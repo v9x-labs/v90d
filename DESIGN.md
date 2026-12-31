@@ -165,7 +165,7 @@ shown as "Bell 212A". Bell 103 has no error control, as V.21.
   parameters from XID, V.44 or V.42bis in both directions (V.44 where the
   caller offers it; `v42/README.md`), and an asynchronous
   start-stop fallback for callers without error control.
-- `ppp/`: server only. LCP, PAP, CHAP-MD5 and MS-CHAPv2 against a static
+- `ppp/`: server only. LCP, PAP, SPAP, CHAP-MD5 and MS-CHAPv2 against a static
   user table, IPCP with address and DNS assignment, and Van Jacobson TCP/IP
   header compression (RFC 1144, `ppp_vj.c`), on by default (`cfg.no_vj`
   turns it off). Multilink (RFC 1990, `ppp_mp.c`) joins two calls of one

@@ -386,7 +386,7 @@ int ppplog_text(const ppplog_line_t *l, char *message, char *buf, size_t n)
         if (last && (!strncmp(name, "Conf", 4) || !strncmp(name, "Auth", 4))) name = last + 1;
         ppp_put(&b, "%s", name);
         if (!strcmp(name, "Ack") || !strcmp(name, "Success")) kind = PPPLOG_GOOD;
-        else if (!strcmp(name, "Failure") || strstr(name, "Reject") || (l->proto == PPP_PROTO_PAP && p[0] == 3)) kind = PPPLOG_BAD;
+        else if (!strcmp(name, "Failure") || strstr(name, "Reject") || (l->proto == PPP_PROTO_PAP && p[0] == 3) || (l->proto == PPP_PROTO_SPAP && p[0] == 4)) kind = PPPLOG_BAD;
         else if (!strcmp(name, "Nak")) kind = PPPLOG_NAK;
     } else ppp_put(&b, "Code %u", p[0]);
     sb_end(&b);
@@ -618,7 +618,7 @@ static int login_row(int port, uint32_t call, const char *user, ppplog_option_t 
 {
     const found_t f = find(port, call, 0, PPP_PROTO_LCP, 3, 0);
     uint32_t seen[2][5];
-    int count[2] = { 0, 0 }, end = 0;           /* end: 1 accepted, 2 refused */
+    int count[2] = { 0, 0 }, end = 0, asked = 0;  /* end: 1 accepted, 2 refused */
     ppplog_line_t l;
     size_t at = 0, n;
     sbuf_t s, c, b;
@@ -635,6 +635,10 @@ static int login_row(int port, uint32_t call, const char *user, ppplog_option_t 
         if (l.out && (chap || l.proto == PPP_PROTO_PAP)) {
             if (l.pkt[0] == 2 + chap) end = 1;
             else if (l.pkt[0] == 3 + chap) end = 2;
+        }
+        if (l.proto == PPP_PROTO_SPAP) {        /* only the answer to a login counts, code 6 */
+            if (!l.out) asked = l.pkt[0];
+            else if (asked == 6) end = l.pkt[0] == 2 ? 1 : 2;
         }
     }
     sb_end(&s); sb_end(&c);

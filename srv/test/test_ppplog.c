@@ -68,6 +68,7 @@ static void test_text(void)
     T(0, LCP, 2, "Ack+: ACCM=0;Auth=MS-CHAP v1", 2, 6, 0, 0, 0, 0, 3, 5, 0xc2, 0x23, 0x80);
     T(0, LCP, 1, "Request: ACCM=ffffffff (all escaped)", 2, 6, 255, 255, 255, 255);
     T(0, LCP, 3, "Nak~: Auth=PAP", 3, 4, 0xc0, 0x23);
+    T(0, LCP, 3, "Nak~: Auth=SPAP", 3, 8, 0xc0, 0x27, 1, 0, 0, 1);
     T(0, LCP, 1, "Request: ACCM=000a0000;Option 99=1 octets;Callback=555-0102", 2, 6, 0, 10, 0, 0, 99, 3, 1, 13, 11, 3, '5', '5', '5', '-', '0', '1', '0', '2');
     T(0, LCP, 1, "Request: Callback=user's number;Callback=type 4;Short sequence", 13, 3, 0, 13, 5, 4, 1, 2, 18, 2);
     T(1, LCP, 7, "Code-Reject!: Identification", 12, 2, 0, 18, 1, 2, 3, 4);
@@ -139,6 +140,10 @@ static void test_secrets(void)
         CHECK_EQ_I(count(0, 2, &b), 0); CHECK_EQ_I(a.lines, b.lines);
     }
     add(2, 0, PAP, 1, 1, pw, sizeof pw - 1); CHECK(!strcmp(last(2), "Request"));
+    add(2, 0, SPAP, 6, 1, pw, sizeof pw - 1); CHECK(!strcmp(last(2), "Request"));
+    add(2, 1, SPAP, 2, 1, "\0\0", 2); CHECK(!strcmp(last(2), "Ack+"));
+    add(2, 1, SPAP, 4, 1, "\0\0", 2); CHECK(!strcmp(last(2), "Nak!"));
+    add(2, 0, SPAP, 7, 1, pw, sizeof pw - 1); CHECK(!strcmp(last(2), "Code 7")); CHECK(!holds("sesame"));
     add(2, 1, CHAP, 3, 1, pw, sizeof pw - 1); CHECK(!strcmp(last(2), "Success+"));
 }
 

@@ -23,7 +23,7 @@ const char *const cfg_n_lan[2]   = { "static", "dhcp" };
 const char *const cfg_n_onoff[2] = { "off", "on" };
 const char *const cfg_n_auth[2]  = { "none", "login" };
 const char *const cfg_n_mppe[3]  = { "request", "off", "required" };
-static const char *const n_logins[] = { "mschapv2", "mschapv1", "chap", "pap" };    /* bit i: CFG_LOGIN_* */
+static const char *const n_logins[] = { "mschapv2", "mschapv1", "chap", "spap", "pap" };    /* bit i: CFG_LOGIN_* */
 static const char *const n_mppe_bits[] = { "128", "56", "40" };                     /* bit i: CFG_MPPE_* */
 const int cfg_fax_speeds[CFG_FAX_SPEEDS] = { 2400, 4800, 9600, 14400 };
 static const char *const n_law[]    = { "ulaw", "alaw" };
@@ -51,7 +51,7 @@ const cfg_names_t cfg_enums[] = {
     { n_level, 4, "error, warn, info, debug" },
     { cfg_exact_names, CFG_EXACT_COUNT, "auto or a supported answer mode" },
     { cfg_v34pre_names, CFG_V34PRE_COUNT, "on, off, 28800" },
-    { cfg_n_mppe, 3, "request, off, required" }, { n_logins, 4, "mschapv2, mschapv1, chap, pap" }, { n_mppe_bits, 3, "128, 56, 40" },
+    { cfg_n_mppe, 3, "request, off, required" }, { n_logins, 5, "mschapv2, mschapv1, chap, spap, pap" }, { n_mppe_bits, 3, "128, 56, 40" },
     { cfg_n_ntp, 3, "dhcp, servers, off" },
 };
 
@@ -279,6 +279,7 @@ void cfg_default(cfg_t *c)
     c->give_dns      = 1;
     c->vj            = 1;
     c->field_compression = 1;
+    c->mschap1_lm_ok = 1;
     c->modulations   = CFG_MOD_ALL;
     c->max_down      = 56000;
     c->max_up        = 33600;
@@ -738,7 +739,7 @@ static int check_own(const cfg_t *c, int k, int o, char *msg)
 
     switch (k) {
     case K_LOGINS:
-        if (c->logins & ~(CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP)) return kerr(msg, k, "unknown method bits");
+        if (c->logins & ~CFG_LOGINS_DEFAULT) return kerr(msg, k, "unknown method bits");
         if (c->auth != CFG_AUTH_NONE && !c->logins) return kerr(msg, k, "a login needs at least one method");
         return 0;
     case K_MPPE_BITS:
@@ -1090,8 +1091,6 @@ static int validate(const cfg_t *c, char *msg, int *k1, int *k2)
         *k2 = K_LOGINS;
         if (!(c->logins & (CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1)))
             return kerr(msg, K_MPPE, "required needs MS-CHAP v2 or MS-CHAP v1 under logins");
-        *k2 = K_MSCHAP1LM;
-        if (c->mschap1_lm_ok) return kerr(msg, K_MPPE, "required cannot go with mschap1_lm_ok, which makes no keys");
         *k2 = -1;
     }
     if (modem_rules(c, 0, msg, k1, k2)) return -1;
@@ -1289,7 +1288,7 @@ typedef struct {
     int line_of[K_COUNT];               /* line that set each key, 0 = none */
     int user_line[CFG_MAX_USERS];
     int old_archive;                    /* [network] archive = on */
-    int old_pap;                        /* [ppp] auth = pap */
+    int old_chap;                       /* [ppp] auth = chap */
     int old_comp;                       /* [ppp] compression */
     cfg_t two;                          /* [modem2] and [line2] are read into the
                                            [modem] and [line] fields of this one */
@@ -1657,7 +1656,7 @@ static int set_value(cfg_t *c, pctx_t *px, int k, int mk, int line, const char *
     if (k == K_AUTH && (!strcmp(v, "pap") || !strcmp(v, "chap"))) {
         /* the names of older files */
         c->auth = CFG_AUTH_LOGIN;
-        px->old_pap = v[0] == 'p';
+        px->old_chap = v[0] == 'c';
         return 0;
     }
     d = &cfg_keys[k];
@@ -1796,7 +1795,9 @@ int cfg_parse(cfg_t *c, const char *name, const char *text, size_t len,
         if (!px.line_of[K_SERVICE]) c->service = CFG_SERVICE_ARCHIVE;
         if (!px.line_of[K_SERVICE + K2_OFF]) px.two.service = CFG_SERVICE_ARCHIVE;
     }
-    if (px.old_pap && !px.line_of[K_LOGINS]) c->logins |= CFG_LOGIN_PAP;
+    /* a file that says which logins are wanted gets no weaker one by default */
+    if (px.old_chap && !px.line_of[K_LOGINS]) c->logins = CFG_LOGINS_CHAP;
+    if ((px.old_chap || px.line_of[K_LOGINS]) && !px.line_of[K_MSCHAP1LM]) c->mschap1_lm_ok = 0;
     if (px.line_of[K_COMPRESSION] && !px.old_comp) {
         if (!px.line_of[K_DEFLATE]) c->deflate = 0;
         if (!px.line_of[K_MPPC]) c->mppc = 0;

@@ -205,7 +205,7 @@ static void test_port2(void)
     CHECK(strstr(text, "\n[modem2]\nmodulations = v22bis\nmax_downstream = 2400\nmax_upstream = 1200\n"
                        "tx_level = -15\nv90_level = -12\nv42 = on\nv42bis = off\nv92 = off\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 3\nlaw = alaw\n") != NULL);
     CHECK(strstr(text, "\nv42bis = on\nv92 = on\nx2 = off\nk56 = off\nbell103 = on\nbell212a = on\nv23 = off\nmnp = off\nhst = off\nv8 = on\nrings = 2\n") != NULL);          /* port 1 */
-    CHECK(strstr(text, "\nfield_compression = on\nmschap1_lm_ok = off\nuser = ") != NULL);
+    CHECK(strstr(text, "\nfield_compression = on\nmschap1_lm_ok = on\nuser = ") != NULL);
     CHECK(strstr(text, "\n[line2]\nnumber = 5559999\ntones = eu\nbusy_chance = 10\ndrop_mean = 5\n"
                        "session_limit = 60\nidle_timeout = 7\n") != NULL);
     CHECK(strstr(text, "\n[line]\nnumber = 5551111\n") != NULL);
@@ -794,7 +794,7 @@ static void worst(cfg_t *c)
     c->ppp_peer = IP(192, 168, 100, 102);
     c->dns[0] = IP(208, 167, 222, 222);
     c->dns[1] = IP(208, 167, 220, 220);
-    c->auth = CFG_AUTH_LOGIN; c->logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP; c->multilink = 1;
+    c->auth = CFG_AUTH_LOGIN; c->logins = CFG_LOGINS_DEFAULT; c->multilink = 1;
     c->status_port = 65535;
     c->log_level = CFG_LOG_DEBUG;
     c->n_users = CFG_MAX_USERS;
@@ -1953,19 +1953,27 @@ static void test_ppp_keys(void)
     static const char all[] = "\n[ppp]\nauth = login\nlogins = mschapv1, pap\nmru = 1400\necho_interval = 7\nmppe = off\n"
         "mppe_bits = 56, 40\ndeflate = off\nmppc = off\ngive_dns = off\nvj = off\nfield_compression = off\n"
         "mschap1_lm_ok = on\nuser = ";
-    static const struct { const char *text; int auth, logins, comp; } old[] = {
-        { "[ppp]\nauth = none\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3 },
-        { "[ppp]\nauth = none\nuser = a b\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3 },
-        { "[ppp]\nauth = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3 },
-        { "[ppp]\nuser = a b\nauth = pap\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP, 3 },
-        { "[ppp]\nlogins = chap\nauth = pap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3 },
-        { "[ppp]\nauth = pap\nlogins = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3 },
-        { "[ppp]\nauth = chap\ncompression = off\nencryption = on\nencryption2 = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 0 },
-        { "[ppp]\nmppc = on\ncompression = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2 },
-        { "[ppp]\ncompression = on\ndeflate = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2 },
+    static const struct { const char *text; int auth, logins, comp, lm; } old[] = {
+        { "[ppp]\nauth = none\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3, 1 },
+        { "[ppp]\nauth = none\nuser = a b\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 3, 1 },
+        { "[ppp]\nauth = login\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3, 1 },
+        { "[ppp]\nauth = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_CHAP, 3, 0 },
+        { "[ppp]\nauth = chap\nmschap1_lm_ok = on\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_CHAP, 3, 1 },
+        { "[ppp]\nauth = chap\nmschap1_lm_ok = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_CHAP, 3, 0 },
+        { "[ppp]\nlogins = mschapv2, pap\nauth = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_PAP, 3, 0 },
+        { "[ppp]\nuser = a b\nauth = pap\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3, 1 },
+        { "[ppp]\nauth = pap\nmschap1_lm_ok = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3, 0 },
+        { "[ppp]\nlogins = chap\nauth = pap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3, 0 },
+        { "[ppp]\nauth = pap\nlogins = chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_CHAP, 3, 0 },
+        { "[ppp]\nauth = login\nlogins = mschapv2, mschapv1, chap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_CHAP, 3, 0 },
+        { "[ppp]\nauth = login\nmschap1_lm_ok = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_DEFAULT, 3, 0 },
+        { "[ppp]\nauth = login\nlogins = pap, spap\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGIN_SPAP | CFG_LOGIN_PAP, 3, 0 },
+        { "[ppp]\nauth = chap\ncompression = off\nencryption = on\nencryption2 = off\nuser = a b\n", CFG_AUTH_LOGIN, CFG_LOGINS_CHAP, 0, 0 },
+        { "[ppp]\nmppc = on\ncompression = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2, 1 },
+        { "[ppp]\ncompression = on\ndeflate = off\n", CFG_AUTH_NONE, CFG_LOGINS_DEFAULT, 2, 1 },
     };
     static const struct { const char *text; int line; const char *what; } bad[] = {
-        { "[ppp]\nauth = login\nlogins = chap, eap\nuser = a b\n", 3, "[ppp] logins: 'eap' is not one of: mschapv2, mschapv1, chap, pap" },
+        { "[ppp]\nauth = login\nlogins = chap, eap\nuser = a b\n", 3, "[ppp] logins: 'eap' is not one of: mschapv2, mschapv1, chap, spap, pap" },
         { "[ppp]\nlogins = chap,\n", 2, "[ppp] logins: empty list item" },
         { "[ppp]\nlogins = chap chap\n", 2, "[ppp] logins: 'chap chap' is not one of" },
         { "[ppp]\nlogins = chap, chap\n", 2, "[ppp] logins: 'chap' is listed twice" },
@@ -1975,18 +1983,28 @@ static void test_ppp_keys(void)
         { "[ppp]\nmppe_bits = none\n", 2, "[ppp] mppe_bits: encryption needs at least one key length" },
         { "[ppp]\nmppe = required\n", 2, "[ppp] mppe: required needs auth = login" },
         { "[ppp]\nauth = login\nuser = a b\nlogins = chap, pap\nmppe = required\n", 5, "[ppp] mppe: required needs MS-CHAP v2 or MS-CHAP v1 under logins" },
-        { "[ppp]\nauth = login\nuser = a b\nmschap1_lm_ok = on\nmppe = required\n", 5, "[ppp] mppe: required cannot go with mschap1_lm_ok, which makes no keys" },
         { "[ppp]\ncompression = deflate\n", 2, "compression: 'deflate' is not one of: on, off" },
     };
 
     cfg_default(&c);
-    CHECK_EQ_I(c.logins, CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP); CHECK_EQ_I(c.mppe, CFG_MPPE_REQUEST);
+    CHECK_EQ_I(c.logins, CFG_LOGIN_MSCHAPV2 | CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_CHAP | CFG_LOGIN_SPAP | CFG_LOGIN_PAP); CHECK_EQ_I(c.mppe, CFG_MPPE_REQUEST);
+    CHECK_EQ_I(c.mschap1_lm_ok, 1);
     CHECK_EQ_I(c.mppe_bits, CFG_MPPE_128 | CFG_MPPE_56 | CFG_MPPE_40); CHECK_EQ_I(c.deflate, 1); CHECK_EQ_I(c.mppc, 1);
     CHECK_EQ_I(c.give_dns, 1); CHECK_EQ_I(c.vj, 1); CHECK_EQ_I(c.field_compression, 1);
     CHECK(cfg_write(&c, 1, t, sizeof t) > 0);
-    CHECK(strstr(t, "\n[ppp]\nauth = none\nlogins = mschapv2, mschapv1, chap\nmru = 1500\necho_interval = 30\nmppe = request\n"
+    CHECK(strstr(t, "\n[ppp]\nauth = none\nlogins = mschapv2, mschapv1, chap, spap, pap\nmru = 1500\necho_interval = 30\nmppe = request\n"
                     "mppe_bits = 128, 56, 40\ndeflate = on\nmppc = on\ngive_dns = on\nvj = on\nfield_compression = on\n"
-                    "mschap1_lm_ok = off\n\n[modem]") != NULL);
+                    "mschap1_lm_ok = on\n\n[modem]") != NULL);
+
+    /* required encryption loads with every login allowed and the Windows 95
+     * login on, and both are written back as they were */
+    CHECK_EQ_I(parse(&c, "[ppp]\nauth = login\nuser = a b\nmppe = required\n"), CFG_OK);
+    CHECK(c.mppe == CFG_MPPE_REQUIRED && c.mschap1_lm_ok == 1 && c.logins == CFG_LOGINS_DEFAULT);
+    CHECK_EQ_I(parse(&c, "[ppp]\nauth = login\nuser = a b\nlogins = mschapv1\nmschap1_lm_ok = off\nmppe = required\n"), CFG_OK);
+    CHECK(c.mppe == CFG_MPPE_REQUIRED && c.mschap1_lm_ok == 0 && c.logins == CFG_LOGIN_MSCHAPV1);
+    CHECK_EQ_I(parse(&c, "[ppp]\nauth = login\nuser = a b\nlogins = mschapv1, pap\nmschap1_lm_ok = on\nmppe = required\n"), CFG_OK);
+    CHECK(cfg_write(&c, 1, t, sizeof t) > 0);
+    CHECK(strstr(t, "\nlogins = mschapv1, pap\n") && strstr(t, "\nmppe = required\n") && strstr(t, "\nmschap1_lm_ok = on\n"));
 
     snprintf(t, sizeof t, "%salice wonderland\n", all);
     CHECK_EQ_I(parse(&c, t), CFG_OK); if (err[0]) printf("  unexpected: %s\n", err);
@@ -1998,11 +2016,11 @@ static void test_ppp_keys(void)
     for (i = 0; i < sizeof old / sizeof *old; i++) {
         CHECK_EQ_I(parse(&c, old[i].text), CFG_OK); if (err[0]) printf("  unexpected: %s\n", err);
         CHECK_EQ_I(c.auth, old[i].auth); CHECK_EQ_I(c.logins, old[i].logins); CHECK_EQ_I(c.mppe, CFG_MPPE_REQUEST);
-        CHECK_EQ_I(c.deflate | c.mppc << 1, old[i].comp);
+        CHECK_EQ_I(c.deflate | c.mppc << 1, old[i].comp); CHECK_EQ_I(c.mschap1_lm_ok, old[i].lm);
         /* saved again, only the new keys are in the file */
         n = cfg_write(&c, 1, t, sizeof t); CHECK(n > 0);
         CHECK(!strstr(t, "auth = pap") && !strstr(t, "auth = chap") && !strstr(t, "\ncompression") && !strstr(t, "\nencryption"));
-        CHECK_EQ_I(parse(&d, t), CFG_OK); CHECK(d.auth == c.auth && d.logins == c.logins && d.deflate == c.deflate && d.mppc == c.mppc);
+        CHECK_EQ_I(parse(&d, t), CFG_OK); CHECK(d.auth == c.auth && d.logins == c.logins && d.deflate == c.deflate && d.mppc == c.mppc && d.mschap1_lm_ok == c.mschap1_lm_ok);
     }
     for (i = 0; i < sizeof bad / sizeof *bad; i++) {
         char at[32];

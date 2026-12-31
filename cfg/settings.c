@@ -16,7 +16,7 @@ enum {
     F_NUMBER, F_TONES, F_RINGS, F_BUSY, F_DROP, F_SESSION, F_IDLE, F_AUTH,
     F_MODS, F_V90, F_V34, F_V32BIS, F_V22BIS, F_V22, F_V21, F_DOWN, F_UP, F_ADMINPW, F_ADMINCLR,
     F_LAN, F_ADDRESS, F_NETMASK, F_GATEWAY, F_DNS1, F_DNS2, F_WINS1, F_WINS2, F_PORT, F_SERVICE, F_V92,
-    F_PPPFORM, F_MSCHAPV2, F_MSCHAPV1, F_CHAP, F_PAP, F_MPPE, F_MPPE128, F_MPPE56, F_MPPE40, F_DEFLATE, F_MPPC, F_GIVEDNS,
+    F_PPPFORM, F_MSCHAPV2, F_MSCHAPV1, F_CHAP, F_SPAP, F_PAP, F_MPPE, F_MPPE128, F_MPPE56, F_MPPE40, F_DEFLATE, F_MPPC, F_GIVEDNS,
     F_VJ, F_FIELDS, F_MSCHAP1LM, F_ECHO, F_MRU, F_MULTILINK,     /* the Internet / PPP page */
     F_DCSERVER, F_DCHOST, F_DCPORT, F_DCPREFIX,
     F_DCNOW, F_DCLAN, F_DCUPNP, F_DCIWANGO, F_SATMATCH, F_UPDATE_CHECK, F_X2, F_K56,
@@ -57,7 +57,7 @@ static const field_t fields[F_COUNT] = {
     FK("lan", K_LAN), FK("address", K_ADDRESS), FK("netmask", K_NETMASK),
     FK("gateway", K_GATEWAY), FK("dns1", K_DNS1), FK("dns2", K_DNS2), FK("wins1", K_WINS1), FK("wins2", K_WINS2),
     FS("port", "line"), FK("service", K_SERVICE), FS("mod_v92", "modem"),
-    FS("ppp_form", "ppp"), FS("login_mschapv2", "ppp"), FS("login_mschapv1", "ppp"), FS("login_chap", "ppp"), FS("login_pap", "ppp"),
+    FS("ppp_form", "ppp"), FS("login_mschapv2", "ppp"), FS("login_mschapv1", "ppp"), FS("login_chap", "ppp"), FS("login_spap", "ppp"), FS("login_pap", "ppp"),
     FK("mppe", K_MPPE), FS("mppe_128", "ppp"), FS("mppe_56", "ppp"), FS("mppe_40", "ppp"), FS("deflate", "ppp"), FS("mppc", "ppp"),
     FS("give_dns", "ppp"), FS("vj", "ppp"), FS("field_compression", "ppp"), FS("mschap1_lm_ok", "ppp"), FK("echo_interval", K_ECHO), FK("mru", K_MRU),
     FK("multilink", K_MULTILINK),
@@ -750,7 +750,7 @@ static void in_checks(sbuf_t *b, const char *label, const check_t *item, int n, 
     row_close(b, note);
 }
 
-static const check_t ck_login[] = { { F_MSCHAPV2, "MS-CHAP v2" }, { F_MSCHAPV1, "MS-CHAP v1" }, { F_CHAP, "CHAP" }, { F_PAP, "PAP" } };  /* CFG_LOGIN_* */
+static const check_t ck_login[] = { { F_MSCHAPV2, "MS-CHAP v2" }, { F_MSCHAPV1, "MS-CHAP v1" }, { F_CHAP, "CHAP" }, { F_SPAP, "SPAP" }, { F_PAP, "PAP" } };  /* CFG_LOGIN_* */
 static const check_t ck_bits[] = { { F_MPPE128, "128 bit" }, { F_MPPE56, "56 bit" }, { F_MPPE40, "40 bit" } };                         /* CFG_MPPE_* */
 
 /* the Internet / PPP page; open: with the advanced settings in view */
@@ -761,7 +761,8 @@ static void ppp_form(sbuf_t *b, const cfg_t *c, int open)
 
     sb_puts(b, "<input type=\"hidden\" name=\"ppp_form\" value=\"1\"><section id=login><h2>Login<a href=/users>Users</a></h2><table>\n");
     in_select(b, "Login", F_AUTH, c->auth, cfg_n_auth, t_auth, 2);
-    in_checks(b, "Methods offered", ck_login, 4, c->logins, "Asked for in this order until the client takes one. Windows 98 gets MS-CHAP v1 first.");
+    in_checks(b, "Methods offered", ck_login, 5, c->logins, "Asked in this order, the next only when the client refuses. Windows 98: MS-CHAP v1 first. "
+              "SPAP protects the password no better than PAP.");
     sb_puts(b, "</table></section>\n<section id=encryption><h2>Encryption and compression</h2><table>\n");
     in_select_note(b, "Encryption<small>MPPE</small>", F_MPPE, c->mppe, cfg_n_mppe, t_mppe, 3, "Needs MS-CHAP v2 or v1.");
     in_checks(b, "Compression", comp, 2, (c->deflate == 1) | (c->mppc == 1) << 1, "With encryption only MPPC is possible.");
@@ -778,7 +779,7 @@ static void ppp_form(sbuf_t *b, const cfg_t *c, int open)
     in_int(b, "MTU (MRU)", F_MRU, c->mru, "Octets, 68 to 1500");
     in_checks(b, "Encryption keys", ck_bits, 3, c->mppe_bits,
               "Windows 98 as shipped has 40 bit only. With its Dial-Up Networking 1.4 update it may insist on 128 bit.");
-    in_checks(b, "Windows 95 login", lm, 1, c->mschap1_lm_ok == 1, "Weak, and makes no encryption keys.");
+    in_checks(b, "Windows 95 login", lm, 1, c->mschap1_lm_ok == 1, "Weak, no encryption keys. No effect with encryption required.");
     sb_puts(b, "</table></section></details>\n");
 }
 
@@ -1116,7 +1117,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     in_int(&b, "Accounting port", F_RADACCTPORT, c->radius_acct_port, "1 to 65535; the standard one is 1813");
     in_int(&b, "Accounting interval", F_RADACCTEVERY, c->radius_acct_every,
            "minutes between reports of a call in progress, 1 to 1440; 0: as the RADIUS server says for the user");
-    sb_puts(&b, "</table>\n<p>The order: each PPP login (PAP, CHAP, MS-CHAP) goes to the RADIUS server"
+    sb_puts(&b, "</table>\n<p>The order: each PPP login (PAP, SPAP, CHAP, MS-CHAP) goes to the RADIUS server"
                 " first, and when it accepts, the caller is in. When it rejects the login, or does not"
                 " answer within the timeout times the tries, the user list on the Users page decides: a"
                 " user listed there can always log in. An accept for a service other than PPP (Service-Type"
@@ -2012,7 +2013,7 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
         int whole = f.sw[F_PPPFORM] == 1;
         for (i = 0; i < (int)(sizeof one / sizeof one[0]); i++)
             if (whole || f.sw[one[i].f] >= 0) *(int *)((char *)out + one[i].off) = f.sw[one[i].f] == 1;
-        for (i = 0; i < 4; i++)
+        for (i = 0; i < 5; i++)
             if (whole || f.sw[ck_login[i].f] >= 0) out->logins = (out->logins & ~(1 << i)) | (f.sw[ck_login[i].f] == 1) << i;
         for (i = 0; i < 3; i++)
             if (whole || f.sw[ck_bits[i].f] >= 0) out->mppe_bits = (out->mppe_bits & ~(1 << i)) | (f.sw[ck_bits[i].f] == 1) << i;

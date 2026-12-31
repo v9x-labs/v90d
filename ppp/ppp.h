@@ -73,6 +73,7 @@
 #define PPP_PROTO_LCP   0xc021
 #define PPP_PROTO_PAP   0xc023
 #define PPP_PROTO_CHAP  0xc223
+#define PPP_PROTO_SPAP  0xc027
 #define PPP_PROTO_CBCP  0xc029
 
 /* link phases, RFC 1661 section 3.2 */
@@ -85,14 +86,16 @@ typedef enum {
 } ppp_phase_t;
 
 /* authentication methods; ppp_config_t.auth is a mask of the allowed ones.
- * 0 means no authentication. With both set CHAP is requested first and PAP
- * is used if the peer Naks CHAP. */
+ * 0 means no authentication. Of several the strongest is requested first and
+ * the next one if the peer Naks it: MS-CHAP, CHAP, SPAP, PAP. */
 #define PPP_AUTH_NONE  0u
 #define PPP_AUTH_PAP   1u
 #define PPP_AUTH_CHAP  2u          /* CHAP-MD5 (RFC 1994) */
 #define PPP_AUTH_MSCHAPV2 4u       /* MS-CHAPv2 (RFC 2759), for MPPE keys */
 #define PPP_AUTH_MSCHAPV1 8u       /* MS-CHAP v1 (RFC 2433), for MPPE keys; offered
                                       first when allowed (Windows 98 needs it) */
+#define PPP_AUTH_SPAP  32u         /* the password hidden with fixed tables: anyone who
+                                      sees the packet can read it, as with PAP */
 
 /* Why a login failed (ppp_counters_t.auth_why), for the log; the caller is
  * told only "failed". MS-CHAP v1's answer carries the LAN Manager response
@@ -154,7 +157,7 @@ typedef struct {
  * verdict comes later through ppp_auth_done) or PPP_CHECK_LOCAL (check it
  * against the user table here and now, as without check_cb). While a
  * login is pending, the peer's repeats of it start nothing new: a CHAP
- * Response is dropped, a PAP request only moves the identifier our answer
+ * Response is dropped, a PAP or SPAP request only moves the identifier our answer
  * will carry to its own. Nor does the authentication time run out: the
  * owner must answer (srv/radius.c always does, within its tries). */
 #define PPP_LOGIN_VAL_MAX 128  /* longest PAP password sent to check_cb (RFC
@@ -165,7 +168,7 @@ typedef struct {
     uint8_t  id;               /* the Identifier of the peer's packet (CHAP's is
                                   the challenge's, which the answer repeats) */
     const uint8_t *user; size_t ulen;      /* the name as the peer sent it */
-    const uint8_t *value; size_t vlen;     /* PAP: the password; CHAP: the Value, 16
+    const uint8_t *value; size_t vlen;     /* PAP, SPAP: the password; CHAP: the Value, 16
                                               octets (CHAP-MD5) or 49 (MS-CHAP) */
     const uint8_t *challenge; size_t clen; /* CHAP: our challenge, 8 octets for
                                               MS-CHAP v1, 16 for the others; PAP: none */
@@ -228,9 +231,9 @@ typedef struct {
      * to secret and return the length, or -1 if the user is unknown. */
     int (*secret_cb)(void *ctx, const uint8_t *user, size_t ulen,
                      uint8_t *secret, size_t max);
-    /* Optional: check a PAP name/password pair yourself (for example
-     * against hashed storage). Return nonzero to accept. When NULL, PAP is
-     * checked against secret_cb / the user table. */
+    /* Optional: check the name and password of PAP or SPAP yourself (for
+     * example against hashed storage). Return nonzero to accept. When NULL,
+     * they are checked against secret_cb / the user table. */
     int (*pap_cb)(void *ctx, const uint8_t *user, size_t ulen,
                   const uint8_t *pass, size_t plen);
     /* Optional: check each login elsewhere first (see ppp_login_t). NULL:
@@ -333,7 +336,7 @@ typedef struct {
      * the text after it, but for a version: ppp_ident_version), the error
      * number some Terminate-Requests carry,
      * and the header of a packet that a reject repeats. Every other packet
-     * or protocol, PAP and CHAP too, gives its 4-octet header alone.
+     * or protocol, PAP, SPAP and CHAP too, gives its 4-octet header alone.
      * Received packets are traced as they arrive, before they are judged
      * (also those discarded in the phase they came in), one in multilink
      * fragments when it is whole, on the first link of its bundle. */
@@ -642,6 +645,7 @@ struct ppp {
     uint8_t  auth_proto;       /* PPP_AUTH_* in force */
     uint8_t  auth_done, auth_ok;
     uint8_t  auth_id, auth_tries;
+    uint8_t  spap_fails;       /* SPAP logins refused since the carrier came */
     uint32_t auth_timer;
     uint8_t  challenge[16];
     char     peer_name[PPP_NAME_MAX + 1];

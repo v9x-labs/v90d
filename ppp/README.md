@@ -2,7 +2,7 @@
 
 HDLC framing (`ppp_hdlc.c`), the option negotiation automaton (`ppp_fsm.c`),
 the session (`ppp.c`: phases, the transmit path, the public calls), LCP
-(`ppp_lcp.c`), PAP, CHAP-MD5, MS-CHAP v1 and v2 (`ppp_auth.c`), IPCP
+(`ppp_lcp.c`), PAP, SPAP, CHAP-MD5, MS-CHAP v1 and v2 (`ppp_auth.c`), IPCP
 (`ppp_ipcp.c`), CCP (`ppp_ccp.c`), multilink (`ppp_mp.c`) and the IP data path (`ppp_data.c`),
 which share `ppp_int.h`; Van Jacobson header compression (`ppp_vj.c`); the
 two compression algorithms CCP can agree on, Deflate (`ppp_deflate.c`) and
@@ -299,9 +299,10 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     long either way. The vectors of RFC 2759 section 9.2 are in
     `test/test_crypto.c`.
 28. Authentication fallback. A peer that Naks our method gets its own
-    suggestion if we allow it, otherwise the strongest method left:
-    the MS-CHAP not yet tried, then CHAP-MD5, then PAP; never straight to
-    PAP and a password in clear. With encryption required there is no
+    suggestion if we allow it (the strongest, if it names several),
+    otherwise the strongest method left:
+    the MS-CHAP not yet tried, then CHAP-MD5, then SPAP, then PAP; never
+    straight to a password that can be read. With encryption required there is no
     fallback past MS-CHAP: MPPE is keyed from it, so a refusal ends the
     link before any password is sent.
 28a. Which MS-CHAP goes first (since 0.14.1). MS-CHAPv2, except for Windows
@@ -331,7 +332,7 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     typo ("ac ca" for "ac c1"; its own next line has c1). Vectors of RFC
     2433 Appendix B and RFC 3079 2.5 are in `test/test_crypto.c`.
 28c. A login checked elsewhere first (`check_cb`, since issue #36: the
-    daemon's RADIUS client). Each PAP request or CHAP Response is shown to
+    daemon's RADIUS client). Each PAP or SPAP request or CHAP Response is shown to
     `check_cb` once, as the peer sent it (with our challenge for CHAP), and
     may be left pending. The verdict comes through `ppp_auth_done`: an
     accept (MS-CHAPv2 needs the server's authenticator response, else it
@@ -340,7 +341,7 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     128-bit start key is made here with our challenge), or a reject or no
     answer, after which the user table checks the same login, so a user of
     ours always gets in. Meanwhile a repeated CHAP Response is dropped, a
-    repeated PAP request only moves the identifier of the answer to come,
+    repeated PAP or SPAP request only moves the identifier of the answer to come,
     no challenge is resent and no login timer runs (the owner answers
     within its own tries). Verdicts carry a serial, numbered from a random
     start each session; one for a login that is gone is ignored. What
@@ -348,6 +349,23 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     over 128, a CHAP Value of the wrong length, an MS-CHAP v1 answer
     without the NT response. `ppp_counters_t.auth_via` and `auth_result`
     say who decided.
+28d. SPAP (protocol 0xC027; no RFC). Our option is 03 08 C0 27 01 00 00 01,
+    always these octets. The caller speaks first: code 6, with fields of
+    type, length (both counted) and value: 1 the name, 2 the password, 3 and
+    4 a number 1; fields other than 1 and 2 are skipped. The password field
+    is empty, or a key of 2 octets in clear and 17 octets: the password and a
+    zero, repeated to fill them, XORed with one octet of a table of 31,
+    entered at the key, and one of a table of 17. So whoever sees the packet
+    can read the password: it is asked for after every CHAP and makes no
+    MPPE keys. The repetition is checked; a text without a zero (over 16
+    octets) is refused. Our answer is code 2 (accepted) or 4 (refused) with
+    the request's identifier and two zero octets. A client repeats an
+    unanswered request with a new identifier and a new key, so each one is
+    answered, after the login too. After a refusal it asks its user again and
+    sends a new request on the same link: 60 s are allowed for that, and
+    three logins in one call. v90d also ends a call whose network is not up
+    90 s after the answer, and all three logins fall under that limit. A
+    change of password (code 7) is refused, other codes are dropped.
 29. The MPPE keys (RFC 3079) come from the NT-Response and the hash of the
     NT-hash: the master key, then a send and a receive start key (the
     server's assignment). Each direction's first session key is
@@ -478,13 +496,13 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     wanted MPPE and did not get it (Windows error 742) shows its request
     in the log.
 34. A trace (`cfg.trace`, optional) of every control packet each way (any
-    protocol from 0x8000: LCP, PAP, CHAP, IPCP, CCP), never IP: the time
+    protocol from 0x8000: LCP, PAP, SPAP, CHAP, IPCP, CCP), never IP: the time
     since `ppp_init`, the protocol, up to `PPP_TRACE_MAX` (64) octets from
     the Code octet, and the whole length. No password, challenge answer or
     name reaches a log: the content is given only where it is known (the
     options of LCP, IPCP and CCP, CBCP's fields, magic numbers, the error
-    number in Windows' Terminate-Request). PAP, CHAP, any protocol or code
-    we do not have (SPAP, EAP), text in an LCP packet and a packet repeated
+    number in Windows' Terminate-Request). PAP, SPAP, CHAP, any protocol or
+    code we do not have (EAP), text in an LCP packet and a packet repeated
     in a Protocol-Reject or Code-Reject give their 4-octet header only.
     Received packets are traced on arrival, before they are judged.
     Configure-Nak and -Reject replies, like every other packet we send, fit

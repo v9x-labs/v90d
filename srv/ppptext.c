@@ -56,6 +56,7 @@ const char *ppp_code_name(uint16_t proto, uint8_t code)
     unsigned at = 0, n = 0;     /* the names of the protocol's codes: from at, n of them */
     switch (proto) {
     case PPP_PROTO_PAP: at = 15; n = 3; break;
+    case PPP_PROTO_SPAP: return code == 6 ? cp[15] : code == 2 ? cp[16] : code == 4 ? cp[17] : NULL;
     case PPP_PROTO_EAP: if (code == 1) return "Request";       /* fall through */
     case PPP_PROTO_CHAP: at = 18; n = 4; break;
     case PPP_PROTO_LCP: n = 13; break;

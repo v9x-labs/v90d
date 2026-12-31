@@ -226,6 +226,13 @@ static void test_methods(void)
     memset(&l, 0, sizeof l);
     l.user = (const uint8_t *)"zed"; l.ulen = 3;
 
+    /* SPAP: the password goes as PAP's */
+    l.method = PPP_AUTH_SPAP; l.value = (const uint8_t *)"elsewhere"; l.vlen = 9;
+    n = mk_req(req, &l, 2, ra, NULL);
+    m = radsrv_answer(&f, req, n, rep);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, l.method, l.id, 1, &r), 0);
+    CHECK_EQ_I(r.verdict, RADIUS_ACCEPT);
+
     /* PAP: right and wrong */
     l.method = PPP_AUTH_PAP; l.value = (const uint8_t *)"elsewhere"; l.vlen = 9;
     n = mk_req(req, &l, 3, ra, NULL);

@@ -23,9 +23,14 @@ nat = on
 [ppp]
 # none (default) or login. login needs at least one user.
 auth = login
-# the login methods, asked for in this order until the client takes one:
-# mschapv2, mschapv1, chap (default) and pap, which sends the password as it is
-logins = mschapv2, mschapv1, chap
+# the login methods, asked for in this order, the next one only when the
+# client refuses: mschapv2, mschapv1, chap, spap, which hides the password so
+# that anyone can recover it, and pap, which sends it as it is. Default: all
+logins = mschapv2, mschapv1, chap, spap, pap
+# the MS-CHAP v1 login of Windows 95: weak, no encryption keys, and without
+# effect with mppe = required. Default: on, but off in a file that has logins
+# and not this key
+mschap1_lm_ok = on
 mru = 1500
 # seconds between LCP echo requests, 0 = off
 echo_interval = 30
@@ -190,7 +195,7 @@ webtv_server = redialed
 # service = 5550100 192.168.1.20:23 telnet My board
 
 [radius]
-# off (default) or on: each PPP login (PAP, CHAP, MS-CHAP v1 and v2) is put
+# off (default) or on: each PPP login (PAP, SPAP, CHAP, MS-CHAP v1 and v2) is put
 # to a RADIUS server first. Accepted there: the caller is in. Rejected
 # there, or no answer within timeout x tries seconds: the users above
 # decide, so a user listed in [ppp] can always log in. An accept for a

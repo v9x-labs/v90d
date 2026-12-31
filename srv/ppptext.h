@@ -21,7 +21,7 @@ void ppp_put(sbuf_t *b, const char *fmt, ...);
 const char *ppp_proto_name(uint16_t proto, char buf[8]);
 /* a packet's name by its code, NULL if it has none */
 const char *ppp_code_name(uint16_t proto, uint8_t code);
-enum { PPP_PROTO_SPAP = 0xc027, PPP_PROTO_EAP = 0xc227 };
+enum { PPP_PROTO_EAP = 0xc227 };
 
 /* the bits of option 18, MPPC and MPPE (RFC 3078 section 2.1) */
 #define OPT18_STATELESS 0x01000000u

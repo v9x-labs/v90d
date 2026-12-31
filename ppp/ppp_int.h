@@ -34,6 +34,13 @@
 #define PAP_REQUEST      1
 #define PAP_ACK          2
 #define PAP_NAK          3
+/* SPAP codes; a change of password is refused */
+#define SPAP_ACK         2
+#define SPAP_NAK         4
+#define SPAP_REQUEST     6
+#define SPAP_NEW_PASS    7
+#define SPAP_TRIES       3   /* logins in one call; the link ends with the last refusal */
+#define SPAP_WAIT_MS     60000  /* for the user to type name and password again */
 #define CHAP_CHALLENGE   1
 #define CHAP_RESPONSE    2
 #define CHAP_SUCCESS     3
@@ -161,6 +168,7 @@ void auth_start(ppp_t *p);
 void auth_tick(ppp_t *p, uint32_t ms);
 void pap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 void chap_input(ppp_t *p, const uint8_t *pkt, size_t n);
+void spap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 
 /* ppp_ipcp.c */
 extern const ppp_fsm_ops_t ipcp_ops;

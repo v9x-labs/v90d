@@ -1359,7 +1359,8 @@ static void test_ppp_switches(void)
 
     base_cfg(&c); c.rings = 0;
     p = ppp_of(&c);
-    CHECK_EQ_I((int)p->auth, (int)(PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP));
+    CHECK_EQ_I((int)p->auth, (int)(PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP | PPP_AUTH_SPAP | PPP_AUTH_PAP));
+    CHECK_EQ_I(p->mschap1_lm_ok, 1);
     CHECK(!p->encrypt && !p->mppe_off && p->mppe_lens == (PPP_MPPE_LEN_128 | PPP_MPPE_LEN_56 | PPP_MPPE_LEN_40));
     CHECK_EQ_I((int)p->comp, (int)(PPP_COMP_DEFLATE | PPP_COMP_MPPC));
     CHECK(!p->no_vj && !p->no_pfc && !p->no_acfc); CHECK(p->dns1 == c.ppp_local); CHECK(p->wins1 == 0 && p->wins2 == 0);
@@ -1372,6 +1373,7 @@ static void test_ppp_switches(void)
     p = ppp_of(&c);
     CHECK_EQ_I((int)p->auth, (int)(PPP_AUTH_MSCHAPV1 | PPP_AUTH_PAP));
     CHECK(p->encrypt == 1 && !p->mppe_off && p->mppe_lens == PPP_MPPE_LEN_56);
+    CHECK(c.mschap1_lm_ok == 1 && p->mschap1_lm_ok == 0);       /* that login makes no keys */
     CHECK_EQ_I((int)p->comp, (int)PPP_COMP_MPPC);
     CHECK(p->no_vj && p->no_pfc && p->no_acfc); CHECK(p->dns1 == 0 && p->dns2 == 0); CHECK(p->wins1 == 0 && p->wins2 == 0);
 
@@ -1383,6 +1385,9 @@ static void test_ppp_switches(void)
     c.mppe = CFG_MPPE_REQUEST; c.logins = CFG_LOGIN_CHAP | CFG_LOGIN_PAP;
     p = ppp_of(&c);
     CHECK_EQ_I(S.status.ppp_encryption, 0);         /* these logins make no keys */
+    c.logins = CFG_LOGIN_CHAP | CFG_LOGIN_SPAP;
+    CHECK_EQ_I((int)ppp_of(&c)->auth, (int)(PPP_AUTH_CHAP | PPP_AUTH_SPAP));
+    CHECK_EQ_I(S.status.ppp_encryption, 0);
 
     /* a console keeps its own: one login method, no encryption demanded, its name servers */
     c.service = CFG_SERVICE_DREAMCAST; c.logins = CFG_LOGINS_DEFAULT | CFG_LOGIN_PAP; c.mppe = CFG_MPPE_REQUIRED;
@@ -1974,9 +1979,9 @@ static void test_dreamcast_call(void)
     place_call("5551234", 6000);
     start_modem(0, "alice", "wonderland");
     CHECK(wait_ip(20000) > 0);
-    CHECK_EQ_I((int)S.dce.cfg.ppp.auth, (int)(PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2 | PPP_AUTH_CHAP | PPP_AUTH_PAP));
+    CHECK_EQ_I((int)S.dce.cfg.ppp.auth, (int)(PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2 | PPP_AUTH_CHAP | PPP_AUTH_SPAP | PPP_AUTH_PAP));
     CHECK_EQ_I(S.dce.cfg.ppp.encrypt, 0);
-    CHECK_EQ_I(S.dce.cfg.ppp.mschap1_lm_ok, 0);   /* the Windows 95 opt-in is off by default */
+    CHECK_EQ_I(S.dce.cfg.ppp.mschap1_lm_ok, 1);   /* the Windows 95 login is on by default */
     CHECK_EQ_I(S.dce.cfg.ppp.no_vj, 0);     /* an internet port: VJ offered */
     CHECK_EQ_I((int)S.dce.cfg.ppp.echo_interval_ms, 30000);   /* and echoes, every 30 s */
     CHECK(strcmp(S.status.peer_name, "alice") == 0);
@@ -1987,18 +1992,17 @@ static void test_dreamcast_call(void)
     for (i = 0; i < 5L * FS && lan_n == lan0; i++) { if (i == 0) CHECK_EQ_I(caller_send_ip(&C, p, 40), 0); step(0); }
     CHECK_EQ_I(lan_last[8], 30);
     hang_up();
-    /* the Windows 95 MS-CHAP v1 LM-only opt-in reaches the PPP config where
-     * MS-CHAP v1 is offered (encryption on request) */
-    c.mschap1_lm_ok = 1;
+    /* switched off, it is off in the PPP config too */
+    c.mschap1_lm_ok = 0;
     line_init();
     srv_init(&S, &c, 78, lan_rx, NULL);
     place_call("5551234", 6000);
     start_modem(0, "alice", "wonderland");
     CHECK(wait_ip(20000) > 0);
-    CHECK_EQ_I(S.dce.cfg.ppp.mschap1_lm_ok, 1);
+    CHECK_EQ_I(S.dce.cfg.ppp.mschap1_lm_ok, 0);
     hang_up();
-    /* but not where there is no login (MS-CHAP v1 is not offered) */
-    c.auth = CFG_AUTH_NONE;
+    /* nor is it on where there is no login (MS-CHAP v1 is not offered) */
+    c.auth = CFG_AUTH_NONE; c.mschap1_lm_ok = 1;
     line_init();
     srv_init(&S, &c, 78, lan_rx, NULL);
     place_call("5551234", 6000);

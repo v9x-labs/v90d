@@ -51,7 +51,7 @@ static const char *who(int port, char buf[12])
 
 static const char *method_name(unsigned m)
 {
-    return m == PPP_AUTH_PAP ? "PAP" : m == PPP_AUTH_CHAP ? "CHAP"
+    return m == PPP_AUTH_PAP ? "PAP" : m == PPP_AUTH_SPAP ? "SPAP" : m == PPP_AUTH_CHAP ? "CHAP"
          : m == PPP_AUTH_MSCHAPV1 ? "MS-CHAP v1" : m == PPP_AUTH_MSCHAPV2 ? "MS-CHAPv2" : "?";
 }
 

@@ -553,11 +553,13 @@ static void handle_frame(ppp_t *p)
 
     if (proto == PPP_PROTO_LCP) {
         int was_open = p->lcp.state == PPP_FSM_OPENED;
+        /* the last SPAP login was refused and no other one came */
+        int refused = p->phase == PPP_PHASE_AUTHENTICATE && p->spap_fails && !p->login_wait;
 
         ppp_fsm_input(&p->lcp, info, n);
         if (was_open && p->lcp.state == PPP_FSM_STOPPING &&
             n > 0 && info[0] == PPP_TERM_REQ)
-            set_end(p, PPP_END_PEER_TERMINATED);
+            set_end(p, refused ? PPP_END_AUTH_FAILED : PPP_END_PEER_TERMINATED);
         return;
     }
     /* RFC 1661 3.4: before LCP is Opened everything else is discarded */
@@ -565,14 +567,18 @@ static void handle_frame(ppp_t *p)
         p->cnt.rx_discards++;
         return;
     }
-    if (proto == PPP_PROTO_PAP || proto == PPP_PROTO_CHAP) {
+    if (proto == PPP_PROTO_PAP || proto == PPP_PROTO_CHAP || proto == PPP_PROTO_SPAP) {
         int match = proto == PPP_PROTO_PAP
                         ? p->auth_proto == PPP_AUTH_PAP
+                        : proto == PPP_PROTO_SPAP
+                        ? p->auth_proto == PPP_AUTH_SPAP
                         : is_chap(p->auth_proto);
 
         if (match) {
             if (proto == PPP_PROTO_PAP)
                 pap_input(p, info, n);
+            else if (proto == PPP_PROTO_SPAP)
+                spap_input(p, info, n);
             else
                 chap_input(p, info, n);
         } else if (p->phase == PPP_PHASE_NETWORK) {
@@ -770,6 +776,7 @@ void ppp_lower_up(ppp_t *p)
     p->end_reason = PPP_END_NONE;
     p->pending_close = PPP_END_NONE;
     p->peer_name[0] = 0;
+    p->spap_fails = 0;
     p->b->peer_ip = 0;
     p->b->our_ip = p->b->cfg.our_ip;
 

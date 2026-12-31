@@ -32,7 +32,8 @@ the stock firmware stays in the box, one click away.
   is offered first; 128-bit keys, or 40/56-bit for Windows 9x/ME without
   the 128-bit upgrade), compressed first when the caller asks for both, NAT to the
   network on the Ethernet port, DNS handed to the
-  caller. Logins can go to a RADIUS server first, with the box's own user
+  caller. The login methods are asked for in the order MS-CHAPv2, MS-CHAP v1,
+  CHAP, SPAP, PAP, the next one only when the caller refuses. Logins can go to a RADIUS server first, with the box's own user
   list behind it (below).
 - Telephony the way an exchange does it: dial tone, tone or pulse dialling,
   ringing tone, busy, a number per port (North American or European tones).
@@ -401,7 +402,7 @@ else (Login-User, Administrative-User and so on) counts as a reject, as RFC
 2865 asks, and the log says so. A `radius` number's check before the answer
 may also be accepted with Call-Check.
 
-All four logins work through it: PAP (User-Password), CHAP-MD5
+All five logins work through it: PAP and SPAP (User-Password), CHAP-MD5
 (CHAP-Password and CHAP-Challenge), MS-CHAP v1 and MS-CHAPv2 (Microsoft's
 attributes of RFC 2548). For MS-CHAPv2 the server's MS-CHAP2-Success is
 what the caller gets back, and MPPE is keyed from its MS-MPPE-Send-Key and
@@ -409,7 +410,7 @@ what the caller gets back, and MPPE is keyed from its MS-MPPE-Send-Key and
 The server can also require encryption for a user
 (MS-MPPE-Encryption-Policy = Encryption-Required) and limit the key lengths
 (MS-MPPE-Encryption-Types). Such a user's call is encrypted or it ends: one
-whose program does not encrypt, or that logged in with PAP or CHAP-MD5, which
+whose program does not encrypt, or that logged in with PAP, SPAP or CHAP-MD5, which
 make no keys, is refused, and the log and the call list say "encryption
 required, not agreed".
 Every request carries a Message-Authenticator (first), and every answer must
@@ -462,7 +463,7 @@ With FreeRADIUS 3, for a box at 192.168.1.2:
     # mods-config/files/authorize (the "users" file)
     alice   Cleartext-Password := "wonderland"
 
-A cleartext (or NT-Password) entry serves all four logins; `mschap` and
+A cleartext (or NT-Password) entry serves all five logins; `mschap` and
 `chap` are in the default site's authorize and authenticate sections, and
 `mschap` sends the MPPE keys (`use_mppe = yes`, its default); its
 `require_encryption = yes` has every MS-CHAP user encrypt. FreeRADIUS

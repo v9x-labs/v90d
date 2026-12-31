@@ -1,5 +1,5 @@
 /* authentication, as the authenticator: PAP (RFC 1334), CHAP-MD5
- * (RFC 1994), MS-CHAP v1 (RFC 2433) and v2 (RFC 2759), and the
+ * (RFC 1994), MS-CHAP v1 (RFC 2433) and v2 (RFC 2759), SPAP, and the
  * hand-off of a login to check_cb. */
 #include <string.h>
 #include "ppp_int.h"
@@ -71,7 +71,7 @@ void auth_start(ppp_t *p)
         nonce(p, p->challenge, 16);
         chap_send_challenge(p);
     }
-    /* PAP: the peer speaks first (RFC 1334 2.2); we only wait */
+    /* PAP, SPAP: the peer speaks first (RFC 1334 2.2); we only wait */
 }
 
 void auth_tick(ppp_t *p, uint32_t ms)
@@ -84,7 +84,7 @@ void auth_tick(ppp_t *p, uint32_t ms)
         ms -= p->auth_timer;
         p->auth_timer = p->lcp.restart_ms;
         if (p->auth_tries >= p->lcp.max_configure) {
-            request_close(p, PPP_END_AUTH_TIMEOUT);
+            request_close(p, p->spap_fails ? PPP_END_AUTH_FAILED : PPP_END_AUTH_TIMEOUT);
             return;
         }
         p->auth_tries++;
@@ -133,6 +133,11 @@ static void auth_reply(ppp_t *p, uint8_t id)
     } else if (p->auth_proto == PPP_AUTH_CHAP) {
         tx_cp(p, PPP_PROTO_CHAP, p->auth_ok ? CHAP_SUCCESS : CHAP_FAILURE, id,
               (const uint8_t *)msg, ml, NULL, 0);
+    } else if (p->auth_proto == PPP_AUTH_SPAP) {
+        /* two octets follow the header: nothing with an Ack, the reason with
+         * a Nak, 0 = wrong name or password */
+        static const uint8_t none[2];
+        tx_cp(p, PPP_PROTO_SPAP, p->auth_ok ? SPAP_ACK : SPAP_NAK, id, none, sizeof none, NULL, 0);
     } else {
         uint8_t l = (uint8_t)ml;
         tx_cp(p, PPP_PROTO_PAP, p->auth_ok ? PAP_ACK : PAP_NAK, id,
@@ -164,6 +169,13 @@ static void auth_finish(ppp_t *p, uint8_t id, int ok, int via,
     for (i = 0; i < ulen; i++)       /* keep the name printable for logs */
         p->peer_name[i] = (user[i] >= 0x20 && user[i] < 0x7f) ? (char)user[i] : '?';
     p->peer_name[ulen] = 0;
+    if (!ok && p->auth_proto == PPP_AUTH_SPAP && ++p->spap_fails < SPAP_TRIES) {
+        /* the client asks its user again and sends a new request on this link */
+        p->auth_done = 0;
+        p->auth_tries = p->lcp.max_configure;
+        p->auth_timer = SPAP_WAIT_MS;
+        return;
+    }
     if (!ok) {
         /* RFC 1334 2.2.1 / RFC 1994 4.2: after a failure, end the link */
         request_close(p, PPP_END_AUTH_FAILED);
@@ -185,7 +197,7 @@ static int cp_header(const uint8_t *pkt, size_t n)
     return (int)(len - 4);
 }
 
-/* the user table's verdict on a PAP login (or pap_cb's) */
+/* the user table's verdict on a PAP or SPAP login (or pap_cb's) */
 static int pap_local(ppp_t *p, const uint8_t *user, size_t ul, const uint8_t *pass, size_t pl)
 {
     uint8_t secret[PPP_SECRET_MAX];
@@ -196,7 +208,7 @@ static int pap_local(ppp_t *p, const uint8_t *user, size_t ul, const uint8_t *pa
     sl = lookup_secret(p, user, ul, secret, sizeof secret);
     ok = sl >= 0 && (size_t)sl == pl && same_bytes(secret, pass, pl);
     p->cnt.auth_why = (uint8_t)(sl < 0 ? PPP_AUTH_WHY_USER : PPP_AUTH_WHY_SECRET);
-    memset(secret, 0, sizeof secret);
+    ppp_wipe(secret, sizeof secret);
     return ok;
 }
 
@@ -424,7 +436,7 @@ void ppp_auth_done(ppp_t *p, uint32_t serial, int verdict, const ppp_login_keys_
         }
     } else {
         verdict = verdict == PPP_LOGIN_NO_ANSWER ? PPP_LOGIN_NO_ANSWER : PPP_LOGIN_REJECT;
-        if (p->auth_proto == PPP_AUTH_PAP)
+        if (p->auth_proto == PPP_AUTH_PAP || p->auth_proto == PPP_AUTH_SPAP)
             ok = pap_local(p, user, ul, p->login_val, p->login_vlen);
         else
             ok = chap_local(p, p->login_val, p->login_vlen, &user, &ul);
@@ -468,6 +480,82 @@ void pap_input(ppp_t *p, const uint8_t *pkt, size_t n)
     if (login_ask(p, pkt[1], user, ul, pass, pl))
         return;
     auth_finish(p, pkt[1], pap_local(p, user, ul, pass, pl), PPP_LOGIN_LOCAL, user, ul);
+}
+
+#define SPAP_TEXT 17            /* octets of the hidden password */
+
+/* Recover the password of a request: a key of two octets, sent in clear, then
+ * SPAP_TEXT octets, each hidden with one octet of a table of 31 that the key
+ * moves along and one of a fixed table. The text is the password and a zero
+ * octet, repeated to fill the field. Returns the password's length, or -1
+ * when there is no zero or the repetition does not fit. */
+static int spap_recover(const uint8_t *v, uint8_t *text)
+{
+    static const uint8_t a[31] = {
+        0x99, 0x40, 0x17, 0x22, 0xda, 0xc9, 0x0a, 0xde, 0x08, 0xa9, 0xa4, 0x4d, 0x9d, 0x07, 0x6a, 0x02,
+        0x47, 0x5e, 0x54, 0xde, 0xec, 0xae, 0xfb, 0x29, 0xf6, 0x7d, 0x8d, 0x8c, 0x66, 0xae, 0xba };
+    static const uint8_t b[SPAP_TEXT] = {
+        0xd2, 0x82, 0xde, 0xb6, 0x29, 0x1d, 0xdf, 0xd5, 0xc5, 0xdd, 0xac, 0xbf, 0x95, 0x97, 0xea, 0x92, 0xf5 };
+    unsigned key = get16(v), i;
+    int n = -1;
+
+    for (i = 0; i < SPAP_TEXT; i++) {
+        text[i] = (uint8_t)(v[2 + i] ^ a[(key + i) % sizeof a] ^ b[i]);
+        if (n < 0 ? !text[i] : text[i] != text[i % (unsigned)(n + 1)]) {
+            if (n >= 0)
+                return -1;
+            n = (int)i;
+        }
+    }
+    return n;
+}
+
+/* SPAP: the client sends its name and hidden password in one request, with a
+ * new identifier and a new key each time, and each request is answered. */
+void spap_input(ppp_t *p, const uint8_t *pkt, size_t n)
+{
+    int dl = cp_header(pkt, n), pl = -1;
+    const uint8_t *d = pkt + 4, *user = NULL, *pass = NULL;
+    size_t at, len, ul = 0, vl = 0;
+    uint8_t text[SPAP_TEXT];
+
+    if (dl < 0)
+        return;
+    if (pkt[0] == SPAP_NEW_PASS) {
+        static const uint8_t none[2];
+        tx_cp(p, PPP_PROTO_SPAP, SPAP_NAK, pkt[1], none, sizeof none, NULL, 0);
+        return;
+    }
+    if (pkt[0] != SPAP_REQUEST)
+        return;
+    if (p->auth_done) {
+        auth_reply(p, pkt[1]);
+        return;
+    }
+    if (p->login_wait) {
+        p->login_id = pkt[1];   /* the answer goes to the latest request */
+        return;
+    }
+    /* fields of type, length (these two octets counted) and value: 1 the name,
+     * 2 the password; the others are not needed */
+    for (at = 0; at < (size_t)dl; at += len) {
+        len = (size_t)dl - at < 2 ? 0 : d[at + 1];
+        if (len < 2 || len > (size_t)dl - at || (d[at] == 1 && user) || (d[at] == 2 && pass))
+            break;
+        if (d[at] == 1) { user = d + at + 2; ul = len - 2; }
+        if (d[at] == 2) { pass = d + at + 2; vl = len - 2; }
+    }
+    /* an empty password is a field without a value */
+    if (at == (size_t)dl && user && ul && ul <= PPP_NAME_MAX && pass)
+        pl = !vl ? 0 : vl == 2 + SPAP_TEXT ? spap_recover(pass, text) : -1;
+    if (pl < 0) {
+        /* the name stays out of the log: an overlong one may hold more */
+        p->cnt.auth_why = PPP_AUTH_WHY_FORMAT;
+        auth_finish(p, pkt[1], 0, PPP_LOGIN_LOCAL, d, 0);
+    } else if (!login_ask(p, pkt[1], user, ul, text, (size_t)pl)) {
+        auth_finish(p, pkt[1], pap_local(p, user, ul, text, (size_t)pl), PPP_LOGIN_LOCAL, user, ul);
+    }
+    ppp_wipe(text, sizeof text);
 }
 
 void chap_input(ppp_t *p, const uint8_t *pkt, size_t n)
