@@ -52,6 +52,8 @@
  *   mppe_bits = 128, 56, 40   the key lengths allowed
  *   deflate = on              on | off: PPP compression with Deflate
  *   mppc = on                 on | off: PPP compression with MPPC
+ *   bsd = on                  on | off: PPP compression with BSD Compress;
+ *                             off without this line when the two above are
  *   give_dns = on             on | off: the client gets the DNS and WINS servers
  *   vj = on                   on | off: TCP/IP header compression
  *   field_compression = on    on | off: shorter protocol, address and
@@ -61,7 +63,7 @@
  *                             right password. Off by default; such a login
  *                             is weak and makes no MPPE keys, so it cannot
  *                             go with mppe = required
- *   (An older file's compression = off turns deflate and mppc off, unless
+ *   (An older file's compression = off turns deflate, mppc and bsd off, unless
  *   the file has these keys; its encryption and encryption2 lines are read
  *   and set aside.)
  *   multilink = off           on | off: a user may join both lines into one
@@ -652,7 +654,7 @@ typedef struct {
     int        logins;          /* CFG_LOGIN_* bits: the methods asked for with a login */
     int        mppe;            /* CFG_MPPE_*: encryption when the client asks, never, or always */
     int        mppe_bits;       /* CFG_MPPE_* bits: the key lengths allowed */
-    int        deflate, mppc;   /* 1 = PPP compression by that method is offered */
+    int        deflate, mppc, bsd;   /* 1 = PPP compression by that method is offered */
     int        give_dns;        /* 1 = the client gets the DNS and WINS servers */
     int        vj;              /* 1 = Van Jacobson's TCP/IP header compression is offered */
     int        field_compression;   /* 1 = shorter protocol, address and control fields are offered */

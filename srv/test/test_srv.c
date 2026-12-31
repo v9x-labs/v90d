@@ -1273,8 +1273,8 @@ static void test_v90_call(void)
     CHECK(h && h->modulation == ST_MOD_V90 && h->end == ST_END_CALLER_HANGUP && h->down_bps >= 40000);
 }
 
-/* [ppp] compression: on (the default) a caller that asks gets Deflate or
- * MPPC and the status says which and how much; off, CCP is refused */
+/* [ppp] compression: on (the default) a caller that asks gets Deflate, MPPC
+ * or BSD Compress and the status says which and how much; off, CCP is refused */
 static void test_ppp_compression(void)
 {
     static char page[STATUS_HTML_MAX], json[STATUS_JSON_MAX];
@@ -1282,8 +1282,8 @@ static void test_ppp_compression(void)
 
     for (k = 0; k < 3; k++) {
         base_cfg(&c); c.modulations = CFG_MOD_ALL; c.rings = 0;
-        CHECK(c.deflate == 1 && c.mppc == 1);
-        if (k == 2) c.deflate = c.mppc = 0;
+        CHECK(c.deflate == 1 && c.mppc == 1 && c.bsd == 1);
+        if (k == 2) c.deflate = c.mppc = c.bsd = 0;
         caller_ccp = k == 1 ? PPPC_CCP_WINDOWS_MPPE : PPPC_CCP_PPPD;
         line_init();
         srv_init(&S, &c, 41, lan_rx, NULL);
@@ -1336,7 +1336,7 @@ static void test_ppp_compression(void)
     base_cfg(&c); c.modulations = CFG_MOD_ALL; c.rings = 0;
     line_init();
     srv_init(&S, &c, 41, lan_rx, NULL);
-    c.deflate = c.mppc = 0;
+    c.deflate = c.mppc = c.bsd = 0;
     srv_reconfigure(&S, &c);
     run_ms(100);
     CHECK_EQ_I(S.status.ppp_compression, 0);
@@ -1361,7 +1361,7 @@ static void test_ppp_switches(void)
     p = ppp_of(&c);
     CHECK_EQ_I((int)p->auth, (int)(PPP_AUTH_MSCHAPV2 | PPP_AUTH_MSCHAPV1 | PPP_AUTH_CHAP));
     CHECK(!p->encrypt && !p->mppe_off && p->mppe_lens == (PPP_MPPE_LEN_128 | PPP_MPPE_LEN_56 | PPP_MPPE_LEN_40));
-    CHECK_EQ_I((int)p->comp, (int)(PPP_COMP_DEFLATE | PPP_COMP_MPPC));
+    CHECK_EQ_I((int)p->comp, (int)(PPP_COMP_DEFLATE | PPP_COMP_MPPC | PPP_COMP_BSD));
     CHECK(!p->no_vj && !p->no_pfc && !p->no_acfc); CHECK(p->dns1 == c.ppp_local); CHECK(p->wins1 == 0 && p->wins2 == 0);
     CHECK_EQ_I(S.status.ppp_encryption, 1);
 
@@ -1372,10 +1372,10 @@ static void test_ppp_switches(void)
     p = ppp_of(&c);
     CHECK_EQ_I((int)p->auth, (int)(PPP_AUTH_MSCHAPV1 | PPP_AUTH_PAP));
     CHECK(p->encrypt == 1 && !p->mppe_off && p->mppe_lens == PPP_MPPE_LEN_56);
-    CHECK_EQ_I((int)p->comp, (int)PPP_COMP_MPPC);
+    CHECK_EQ_I((int)p->comp, (int)(PPP_COMP_MPPC | PPP_COMP_BSD));
     CHECK(p->no_vj && p->no_pfc && p->no_acfc); CHECK(p->dns1 == 0 && p->dns2 == 0); CHECK(p->wins1 == 0 && p->wins2 == 0);
 
-    c.dns_relay = 0; c.mppe = CFG_MPPE_OFF; c.deflate = 1; c.mppc = 0;
+    c.dns_relay = 0; c.mppe = CFG_MPPE_OFF; c.deflate = 1; c.mppc = c.bsd = 0;
     p = ppp_of(&c);
     CHECK(!p->encrypt && p->mppe_off); CHECK_EQ_I((int)p->comp, (int)PPP_COMP_DEFLATE);
     CHECK(p->dns1 == 0 && p->dns2 == 0);
@@ -3404,6 +3404,7 @@ static void test_comp_kind(void)
     memset(&k, 0, sizeof k);
     CHECK_EQ_I(srv_ppp_comp(&k, PPP_COMP_NONE, 0), ST_COMP_NONE);
     CHECK_EQ_I(srv_ppp_comp(&k, PPP_COMP_MPPC, 1), ST_COMP_MPPC);
+    CHECK_EQ_I(srv_ppp_comp(&k, PPP_COMP_BSD, 0), ST_COMP_BSD);
     CHECK_EQ_I(srv_ppp_comp(&k, PPP_COMP_MPPE, 0), ST_COMP_MPPE);
     k.mppe_mppc = 1;                                                   /* towards the caller only */
     CHECK_EQ_I(srv_ppp_comp(&k, PPP_COMP_MPPE, 0), ST_COMP_MPPC_MPPE);

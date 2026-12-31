@@ -35,10 +35,11 @@ echo_interval = 30
 mppe = request
 # the key lengths allowed
 mppe_bits = 128, 56, 40
-# PPP compression (CCP): Deflate (Linux pppd) and MPPC (Windows). Works on
-# top of v42bis.
+# PPP compression (CCP): Deflate (Linux pppd), MPPC (Windows) and BSD
+# Compress (older Unix systems and routers). Works on top of v42bis.
 deflate = on
 mppc = on
+bsd = on
 # the client gets the DNS and WINS servers above
 give_dns = on
 # TCP/IP header compression (RFC 1144)

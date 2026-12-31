@@ -165,7 +165,7 @@ static void j_ip(sbuf_t *b, const char *k, uint32_t a, const char *tail)
     sb_puts(b, tail);
 }
 
-static const char *const comp_json[] = { "none", "deflate", "mppc", "unknown", "mppe", "mppc_mppe" };
+static const char *const comp_json[] = { "none", "deflate", "mppc", "bsd", "mppe", "mppc_mppe" };
 
 /* the ratings the call has, by the key of each value, and under "limit" the
  * value that holds the line's rating down */
@@ -338,12 +338,12 @@ static void h_comp(sbuf_t *b, const char *label, int alg, uint64_t plain, uint64
         sb_puts(b, alg == ST_COMP_MPPE ? "MPPE" : "MPPC and MPPE");
         if (s->ppp_mppe_bits) { sb_putc(b, ' '); sb_u64(b, (uint64_t)s->ppp_mppe_bits); sb_puts(b, "-bit"); }
         sb_puts(b, s->ppp_mppe_weak ? " (weak: MS-CHAPv1 keys)" : " (encrypted)");
-    } else if (alg != ST_COMP_DEFLATE && alg != ST_COMP_MPPC) {
+    } else if (alg != ST_COMP_DEFLATE && alg != ST_COMP_MPPC && alg != ST_COMP_BSD) {
         sb_puts(b, "no");
     } else {
-        sb_puts(b, alg == ST_COMP_DEFLATE ? "Deflate" : "MPPC");
+        sb_puts(b, alg == ST_COMP_DEFLATE ? "Deflate" : alg == ST_COMP_BSD ? "BSD Compress" : "MPPC");
     }
-    if ((alg == ST_COMP_DEFLATE || alg == ST_COMP_MPPC || alg == ST_COMP_MPPC_MPPE) && plain && packed) {
+    if (alg != ST_COMP_NONE && alg != ST_COMP_MPPE && plain && packed) {
         uint64_t r = plain / packed >= 1000u ? 9999u : plain * 10u / packed;
         sb_puts(b, ": "); sb_u64(b, plain); sb_puts(b, " octets "); sb_puts(b, verb);
         sb_puts(b, " as "); sb_u64(b, packed);

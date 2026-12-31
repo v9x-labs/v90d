@@ -8,6 +8,7 @@
 #include "ppp_mppe.h"
 #define P_CCP_ID 0x80fd
 #include "ppp_md5.h"
+#include "any_fcs.h"
 
 #define OUR_IP   PPP_IP4(10, 0, 0, 1)
 #define PEER_IP  PPP_IP4(10, 0, 0, 2)
@@ -21,30 +22,43 @@ typedef struct {
     uint16_t proto;
     size_t   n;            /* information field length */
     size_t   hdr;          /* header octets on the wire (4 = uncompressed) */
+    int      fcs;          /* octets of its FCS, while any_fcs is set */
     uint8_t  d[1600];
 } frame_t;
 #define MAXF 12
 static frame_t out[MAXF];
 static int n_out;
 static ppp_hdlc_rx_t dec;
+static any_rx_t any;
+static int any_fcs;            /* frames with any FCS are taken */
+static int all_pad;            /* every frame must end in the pad octet 1, which is taken off */
 static uint8_t wire[PPP_TX_BUF];
 static size_t wire_n;
 
+static void captured(const uint8_t *b, size_t n, int fcs)
+{
+    frame_t *f = &out[n_out];
+    size_t off;
+    if (n_out < MAXF && ppp_hdlc_parse(b, n, 1, 1, &f->proto, &off) == 0) {
+        f->hdr = off;
+        f->n = n - off;
+        f->fcs = fcs;
+        memcpy(f->d, b + off, f->n);
+        if (all_pad) CHECK(f->n > 0 && f->d[--f->n] == 1);
+        n_out++;
+    }
+}
+
 static void pull(void)
 {
+    int k;
     n_out = 0;
     wire_n = ppp_output_bytes(&S, wire, sizeof wire);
     for (size_t i = 0; i < wire_n; i++) {
-        if (ppp_hdlc_rx_byte(&dec, wire[i]) && n_out < MAXF) {
-            frame_t *f = &out[n_out];
-            size_t off;
-            if (ppp_hdlc_parse(dec.buf, dec.len, 1, 1, &f->proto, &off) == 0) {
-                f->hdr = off;
-                f->n = dec.len - off;
-                memcpy(f->d, dec.buf + off, f->n);
-                n_out++;
-            }
-        }
+        if (any_fcs) {
+            if ((k = any_rx_byte(&any, wire[i])) >= 0) captured(any.buf, any.len, k);
+        } else if (ppp_hdlc_rx_byte(&dec, wire[i]))
+            captured(dec.buf, dec.len, 2);
     }
 }
 
@@ -121,6 +135,8 @@ static void start(const ppp_config_t *c)
     ppp_init(&S, c);
     ppp_hdlc_rx_init(&dec, PPP_HDLC_BUF);
     dec.rx_accm = 0;
+    any.pos = 0;
+    any.escaped = 0;
     n_phases = 0;
     ip_count = 0;
     ppp_lower_up(&S);
@@ -430,6 +446,23 @@ static void test_peer_request(void)
         f = find(PPP_PROTO_LCP, PPP_CONF_REJ);
         CHECK(f && f->d[1] == 0x22 && f->n == 4 + sizeof want &&
               memcmp(f->d + 4, want, sizeof want) == 0);
+    }
+    /* Self-Describing-Padding (10) and Compound-Frames (15), which needs the
+     * other one, in either order */
+    {
+        static const struct { uint8_t o[6], n, code, want[3], wn; } t[] = {
+            { { 10, 3, 8 }, 3, PPP_CONF_ACK, { 10, 3, 8 }, 3 }, { { 10, 3, 255 }, 3, PPP_CONF_ACK, { 10, 3, 255 }, 3 },
+            { { 10, 3, 0 }, 3, PPP_CONF_NAK, { 10, 3, 1 }, 3 }, { { 10, 2 }, 2, PPP_CONF_REJ, { 10, 2 }, 2 },
+            { { 15, 2 }, 2, PPP_CONF_REJ, { 15, 2 }, 2 }, { { 15, 3, 1 }, 3, PPP_CONF_REJ, { 15, 3, 1 }, 3 },
+            { { 15, 2, 10, 3, 4 }, 5, PPP_CONF_ACK, { 15, 2, 10 }, 3 }, { { 10, 3, 4, 15, 2 }, 5, PPP_CONF_ACK, { 10, 3, 4 }, 3 } };
+        size_t i;
+        for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+            push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, (uint8_t)(0x60 + i), t[i].o, t[i].n);
+            pull();
+            f = find(PPP_PROTO_LCP, t[i].code);
+            CHECK(f && f->d[1] == 0x60 + i && memcmp(f->d + 4, t[i].want, t[i].wn) == 0);
+            if (t[i].code == PPP_CONF_ACK) CHECK(f && f->n == 4u + t[i].n);
+        }
     }
     /* unacceptable values: Nak carrying only those options, with values
      * we would take. MRU below the minimum, Magic-Number zero. */
@@ -1655,6 +1688,7 @@ static void test_encrypt_needs_keys(void)
 static void test_ipcp(void)
 {
     ppp_config_t c;
+    static frame_t cr0;
     frame_t *f, *cr;
     uint8_t srv_id;
 
@@ -1755,6 +1789,10 @@ static void test_ipcp(void)
     /* request without any address option: Nak appending the option */
     start(&c);
     to_network(peer_lcp, sizeof peer_lcp);
+    f = find(PPP_PROTO_IPCP, PPP_CONF_REQ);
+    CHECK(f != NULL);
+    if (!f) return;
+    cr0 = *f;
     {
         const uint8_t want[] = { 3, 6, 10, 0, 0, 2 };
         push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 1, NULL, 0);
@@ -1762,7 +1800,40 @@ static void test_ipcp(void)
         f = find(PPP_PROTO_IPCP, PPP_CONF_NAK);
         CHECK(f && f->n == 10 && memcmp(f->d + 4, want, 6) == 0);
     }
-    /* deprecated IP-Addresses option (type 1): Reject */
+    /* IP-Addresses (type 1), the caller's address and ours */
+    {
+        const uint8_t none[] = { 1, 10, 0, 0, 0, 0, 0, 0, 0, 0 }, half[] = { 1, 10, 10, 0, 0, 2, 10, 0, 0, 9 };
+        const uint8_t right[] = { 1, 10, 10, 0, 0, 2, 10, 0, 0, 1 }, cut[] = { 1, 6, 10, 0, 0, 2 };
+        const uint8_t two[] = { 1, 10, 10, 0, 0, 2, 10, 0, 0, 1, 3, 6, 10, 0, 0, 2 };
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 2, none, sizeof none);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_NAK);
+        CHECK(f && f->n == 14 && memcmp(f->d + 4, right, 10) == 0);
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 3, half, sizeof half);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_NAK);
+        CHECK(f && f->n == 14 && memcmp(f->d + 4, right, 10) == 0);
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 4, cut, sizeof cut);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_REJ);
+        CHECK(f && f->n == 10 && memcmp(f->d + 4, cut, 6) == 0);
+        /* with IP-Address in the same request that one counts */
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 5, two, sizeof two);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_REJ);
+        CHECK(f && f->n == 14 && memcmp(f->d + 4, right, 10) == 0);
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 6, right, sizeof right);
+        pull();
+        f = find(PPP_PROTO_IPCP, PPP_CONF_ACK);
+        CHECK(f && f->n == 14 && memcmp(f->d + 4, right, 10) == 0);
+        push_cp(PPP_PROTO_IPCP, PPP_CONF_ACK, S.b->ipcp.req_id, cr0.d + 4, cr0.n - 4);
+        CHECK_EQ_I(status()->ip_up, 1);
+        CHECK(status()->peer_ip == PPP_IP4(10, 0, 0, 2));
+    }
+    /* and not where there is no address to give */
+    c.peer_ip = 0;
+    start(&c);
+    to_network(peer_lcp, sizeof peer_lcp);
     {
         const uint8_t o[] = { 1, 10, 0, 0, 0, 0, 0, 0, 0, 0 };
         push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 2, o, sizeof o);
@@ -1854,6 +1925,15 @@ static void test_data_and_lcp_codes(void)
         push_cp(PPP_PROTO_LCP, 12, 0x33, d, sizeof d);
         pull();
         CHECK_EQ_I(n_out, 0);
+    }
+    /* Time-Remaining (RFC 1570 1.2): nothing comes back, and the link stays */
+    {
+        const uint8_t d[] = { 0x11, 0x22, 0x33, 0x44, 0, 0, 1, 44, 'b', 'y', 'e' };
+        push_cp(PPP_PROTO_LCP, 13, 0x34, d, sizeof d);
+        push_cp(PPP_PROTO_LCP, 13, 0x35, d, 2);
+        pull();
+        CHECK_EQ_I(n_out, 0);
+        CHECK_EQ_I(status()->ip_up, 1);
     }
     /* a code that nobody has: Code-Reject with a copy */
     {
@@ -3008,6 +3088,367 @@ static void test_vj_data(void)
     }
 }
 
+/* ---- LCP option 9, FCS-Alternatives (RFC 1570 2.1) ---- */
+
+/* the FCS of each LCP frame with this code, one digit for each */
+static int fcs_of(uint8_t code)
+{
+    int i, r = 0;
+    for (i = 0; i < n_out; i++)
+        if (out[i].proto == PPP_PROTO_LCP && out[i].d[0] == code) r = r * 10 + out[i].fcs;
+    return r;
+}
+
+/* the FCS of the frames that one IP packet from the network makes */
+static int fcs_ip(const uint8_t *pkt, size_t n)
+{
+    CHECK_EQ_I(ppp_send_ip(&S, pkt, n), 0);
+    pull();
+    CHECK_EQ_I(n_out, 1);
+    return out[0].fcs;
+}
+
+static size_t udp_packet(uint8_t *p, unsigned sum)
+{
+    memset(p, 0, 60);
+    p[0] = 0x45; p[3] = 60; p[8] = 64; p[9] = 17;
+    p[25] = 40; p[26] = (uint8_t)(sum >> 8); p[27] = (uint8_t)sum;
+    return 60;
+}
+
+static void fcs_start(ppp_config_t *c, unsigned alt)
+{
+    uint8_t o[9] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 9, 3, (uint8_t)alt };
+    any_fcs = 1;
+    start(c);
+    to_network(o, alt ? sizeof o : 6);
+}
+
+static void test_fcs_alternatives(void)
+{
+    static const uint8_t echo[] = { 1, 2, 3, 4, 7 };
+    ppp_config_t c;
+    uint8_t p[1500];
+    unsigned alt;
+    size_t n, i;
+
+    CHECK_EQ_I(bit_fcs32((const uint8_t *)"123456789", 9) ^ 0xffffffffu, 0xcbf43926u);
+    base_cfg(&c);
+    c.comp = 0; c.no_vj = 1;
+    for (alt = 0; alt < 8; alt++) {
+        const int ctl = alt == 4 || alt == 5 ? 4 : 2, ip = alt & 1 ? 0 : ctl;
+        frame_t *f;
+
+        fcs_start(&c, alt);
+        /* login and network phase: the Success and the IPCP request */
+        CHECK_EQ_I(out[0].proto, PPP_PROTO_CHAP); CHECK_EQ_I(out[0].fcs, ctl);
+        f = find(PPP_PROTO_IPCP, PPP_CONF_REQ); CHECK(f && f->fcs == ctl);
+        ipcp_up();
+        for (i = 0; i < (size_t)n_out; i++) CHECK_EQ_I(out[i].fcs, ctl);
+        /* LCP while Opened */
+        push_cp(PPP_PROTO_LCP, 9, 3, echo, sizeof echo); pull();
+        CHECK_EQ_I(fcs_of(10), ctl);
+        push(0x8057, echo, sizeof echo); pull();
+        CHECK_EQ_I(fcs_of(8), ctl);
+        n = vj_tcp(p, 1, 1, 1, 300);
+        CHECK_EQ_I(fcs_ip(p, n), ip); CHECK(out[0].n == n && !memcmp(out[0].d, p, n));
+        n = udp_packet(p, 0x1234); CHECK_EQ_I(fcs_ip(p, n), ip);
+        p[6] = 0x20; CHECK_EQ_I(fcs_ip(p, n), ip);                      /* the first fragment */
+        /* no checksum that is known of: always an FCS */
+        p[7] = 3; CHECK_EQ_I(fcs_ip(p, n), ctl);                        /* a later one */
+        n = udp_packet(p, 0); CHECK_EQ_I(fcs_ip(p, n), ctl);
+        p[9] = 1; CHECK_EQ_I(fcs_ip(p, n), ctl);
+        n = udp_packet(p, 0x1234); p[3] = 61; CHECK_EQ_I(fcs_ip(p, n), ctl);
+        n = udp_packet(p, 0x1234); p[0] = 0x4f; CHECK_EQ_I(fcs_ip(p, n), ctl);
+        n = udp_packet(p, 0x1234); p[0] = 0x44; CHECK_EQ_I(fcs_ip(p, n), ctl);
+        n = udp_packet(p, 0x1234); p[0] = 0x65; CHECK_EQ_I(fcs_ip(p, n), ctl);
+        CHECK_EQ_I(fcs_ip(p, 1), ctl);
+    }
+
+    /* every single damaged bit of a frame with the 32-bit FCS is seen */
+    fcs_start(&c, 4); ipcp_up();
+    n = vj_tcp(p, 1, 1, 1, 60);
+    CHECK_EQ_I(fcs_ip(p, n), 4);
+    memmove(p, any.buf, n = any.len + 4);
+    CHECK_EQ_I(fcs_kind(p, n), 4);
+    for (i = 0; i < 8 * n; i++) {
+        p[i / 8] ^= (uint8_t)(1u << (i & 7));
+        CHECK_EQ_I(fcs_kind(p, n), 0);
+        p[i / 8] ^= (uint8_t)(1u << (i & 7));
+    }
+    /* from the caller only the 16-bit FCS counts: we asked for no other */
+    n = ppp_hdlc_encode(wire, sizeof wire, p, n, NULL, 0, 0xffffffffu, 1);
+    memmove(wire + n - 3, wire + n - 1, 1);
+    ppp_input_bytes(&S, wire, n - 2);
+    CHECK_EQ_I(ip_count, 0); CHECK_EQ_I(status()->counters.rx_bad_fcs, 1);
+    n = vj_tcp(p, 1, 1, 1, 60);
+    push(PPP_PROTO_IP, p, n);
+    CHECK_EQ_I(ip_count, 1);
+    any_fcs = 0;
+}
+
+static void test_fcs_refused(void)
+{
+    static const struct { uint8_t len, val, code, want; } t[] = {
+        { 3, 0, PPP_CONF_NAK, 2 }, { 3, 8, PPP_CONF_NAK, 2 }, { 3, 0xff, PPP_CONF_NAK, 7 }, { 3, 0x0c, PPP_CONF_NAK, 4 },
+        { 2, 0, PPP_CONF_REJ, 0 }, { 4, 4, PPP_CONF_REJ, 4 } };
+    ppp_config_t c;
+    unsigned i;
+    frame_t *f, cr;
+    size_t vl;
+
+    base_cfg(&c);
+    any_fcs = 1;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        const uint8_t o[4] = { 9, t[i].len, t[i].val, 0 };
+        start(&c); pull();
+        cr = out[0];
+        CHECK(cr.d[0] == PPP_CONF_REQ && !(S.tx_fcs | S.pend_fcs) && opt(&cr, 9, &vl) == NULL);      /* ours has no such option */
+        push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 5, o, t[i].len); pull();
+        f = find(PPP_PROTO_LCP, t[i].code);
+        CHECK(f && f->fcs == 2 && f->d[4] == 9 && f->d[5] == t[i].len && (t[i].len == 2 || f->d[6] == t[i].want));
+        /* refused is not in force: the next request without it */
+        push_cp(PPP_PROTO_LCP, PPP_CONF_ACK, cr.d[1], cr.d + 4, cr.n - 4);
+        push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 6, peer_lcp, sizeof peer_lcp); pull();
+        f = find(PPP_PROTO_CHAP, 1);
+        CHECK(f && f->fcs == 2 && !S.tx_fcs);
+    }
+    any_fcs = 0;
+}
+
+/* RFC 1570 2.1.1: back to the default FCS, and requests sent twice */
+static void test_fcs_change(void)
+{
+    static const uint8_t o4[] = { 9, 3, 4 };
+    ppp_config_t c;
+    frame_t cr;
+    unsigned alt;
+    int i;
+
+    base_cfg(&c);
+    c.comp = 0;
+    for (alt = 0; alt < 8; alt++) {
+        const int two = alt == 4 || alt == 5 ? 42 : 2;
+
+        /* we terminate, and the timer sends it again */
+        fcs_start(&c, alt); ipcp_up();
+        for (i = 0; i < 2; i++) {
+            if (i) ppp_tick(&S, 3000); else ppp_close(&S);
+            pull();
+            CHECK_EQ_I(fcs_of(PPP_TERM_REQ), two); CHECK_EQ_I(n_out, two == 42 ? 2 : 1);
+            CHECK_EQ_I(out[0].d[1], out[n_out - 1].d[1]);
+        }
+        push_cp(PPP_PROTO_LCP, PPP_TERM_ACK, out[0].d[1], NULL, 0);
+        CHECK_EQ_I(status()->phase, PPP_PHASE_DEAD);
+
+        /* the client terminates */
+        fcs_start(&c, alt); ipcp_up();
+        push_cp(PPP_PROTO_LCP, PPP_TERM_REQ, 9, NULL, 0); pull();
+        CHECK_EQ_I(n_out, 1); CHECK_EQ_I(fcs_of(PPP_TERM_ACK), 2);
+
+        /* the client negotiates again, its request twice; then without the option */
+        fcs_start(&c, alt); ipcp_up();
+        push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 7, o4, 3); push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 7, o4, 3); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_REQ), 2); CHECK_EQ_I(fcs_of(PPP_CONF_ACK), 22); CHECK_EQ_I(n_out, 3);
+        cr = *find(PPP_PROTO_LCP, PPP_CONF_REQ);
+        /* Ack-Sent: the client may be Opened already */
+        ppp_tick(&S, 3000); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_REQ), 42); CHECK_EQ_I(n_out, 2);
+        CHECK(out[0].d[1] == cr.d[1] && out[1].d[1] == cr.d[1]);
+        push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 8, peer_lcp, sizeof peer_lcp); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_ACK), 2);
+        ppp_tick(&S, 3000); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_REQ), 2);
+        push_cp(PPP_PROTO_LCP, PPP_CONF_ACK, cr.d[1], cr.d + 4, cr.n - 4); pull();
+        CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE); CHECK_EQ_I(n_out, 1); CHECK_EQ_I(out[0].fcs, 2);
+
+        /* we negotiate again: a second Ack of our request with the id in use */
+        fcs_start(&c, alt); ipcp_up();
+        push_cp(PPP_PROTO_LCP, PPP_TERM_ACK, 1, NULL, 0); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_REQ), two);
+
+        /* a new call begins with the default */
+        fcs_start(&c, alt);
+        ppp_lower_down(&S); ppp_lower_up(&S); pull();
+        CHECK_EQ_I(fcs_of(PPP_CONF_REQ), 2); CHECK_EQ_I(n_out, 1);
+    }
+    any_fcs = 0;
+}
+
+/* what is not a bare IP packet keeps its FCS; and the longest frames, every
+ * octet of them escaped, fit the room that was checked */
+static void test_fcs_compressed(void)
+{
+    static const uint8_t deflate[] = { 26, 4, 0x78, 0 }, mppc[] = { 18, 6, 0, 0, 0, 1 }, vjo[] = { 2, 6, 0x00, 0x2d, 0x0f, 0x01 };
+    ppp_config_t c;
+    static uint8_t p[1500];
+    uint32_t x = 1;
+    unsigned alt, k;
+    size_t n;
+
+    base_cfg(&c);
+    for (alt = 1; alt < 8; alt++) for (k = 0; k < 3; k++) {
+        const int ctl = alt == 4 || alt == 5 ? 4 : 2;
+        int i, sent = 0;
+
+        c.comp = k == 1 ? PPP_COMP_DEFLATE : k == 2 ? PPP_COMP_MPPC : 0;
+        c.no_vj = k != 0;
+        fcs_start(&c, alt);
+        if (!k) {
+            vj_ipcp_up(vjo, sizeof vjo);
+            n = vj_tcp(p, 1, 1, 1, 100); CHECK_EQ_I(fcs_ip(p, n), ctl); CHECK_EQ_I(out[0].proto, PPP_PROTO_VJUC);
+            n = vj_tcp(p, 101, 1, 2, 100); CHECK_EQ_I(fcs_ip(p, n), ctl); CHECK_EQ_I(out[0].proto, PPP_PROTO_VJC);
+            n = udp_packet(p, 1); CHECK_EQ_I(fcs_ip(p, n), alt & 1 ? 0 : ctl);
+            continue;
+        }
+        {
+            frame_t cr = { 0 };
+            if (find(P_CCP_ID, PPP_CONF_REQ)) cr = *find(P_CCP_ID, PPP_CONF_REQ);
+            CHECK(cr.n > 4);
+            ipcp_up();
+            push_cp(P_CCP_ID, PPP_CONF_ACK, cr.d[1], cr.d + 4, cr.n - 4);
+            push_cp(P_CCP_ID, PPP_CONF_REQ, 1, k == 1 ? deflate : mppc, k == 1 ? 4 : 6); pull();
+        }
+        CHECK_EQ_I(status()->comp_tx, c.comp);
+        n = udp_packet(p, 1); CHECK_EQ_I(fcs_ip(p, n), ctl);
+        for (i = 28; i < 1500; i++) p[i] = (uint8_t)((x = x * 1103515245u + 12345u) >> 16);     /* does not shrink */
+        p[2] = 1400 >> 8; p[3] = 1400 & 255;
+        CHECK_EQ_I(fcs_ip(p, 1400), ctl); CHECK_EQ_I(out[0].proto, k == 1 ? PPP_PROTO_IP : PPP_PROTO_COMP);
+        for (i = 0; i < 40; i++) {
+            ppp_tick(&S, 40);
+            while (ppp_send_ip(&S, p, 1400 - (size_t)i * 9) == 0) sent++;
+            pull();
+        }
+        CHECK(sent > 40); CHECK_EQ_I(status()->counters.tx_dropped, 0);
+    }
+    any_fcs = 0;
+}
+
+/* RFC 1570 2.4: with Compound-Frames and FCS-Alternatives both agreed, every
+ * frame ends in the pad octet 1; with one of them, none of these does */
+static void test_fcs_compound(void)
+{
+    static const uint8_t vjo[] = { 2, 6, 0x00, 0x2d, 0x0f, 0x01 };
+    static uint8_t p[1500];
+    ppp_config_t c;
+    unsigned k;
+
+    base_cfg(&c);
+    for (k = 0; k < 6; k++) {
+        const uint8_t alt = (uint8_t)(k < 4 ? 2 + k : 4);
+        const uint8_t o[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 10, 3, 8, 9, 3, alt, 15, 2 };
+        const uint8_t o2[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 10, 3, 8, 15, 2 };
+        const int ctl = k == 5 ? 2 : alt >= 4 ? 4 : 2, all = k < 4;
+        const frame_t *f;
+        size_t n;
+        int i;
+
+        any_fcs = 1;
+        start(&c);
+        if (k == 5) to_network(o2, sizeof o2);
+        else to_network(o, k == 4 ? sizeof o - 2 : sizeof o);
+        CHECK(n_out > 0);
+        for (i = 0; i < n_out; i++) {
+            const size_t len = (size_t)(out[i].d[2] << 8 | out[i].d[3]);
+            CHECK_EQ_I(out[i].fcs, ctl); CHECK_EQ_I(out[i].n, len + (size_t)all);
+            if (all) CHECK_EQ_I(out[i].d[len], 1);
+        }
+        if (all)
+            for (i = 0; i < n_out; i++) out[i].n--;
+        all_pad = all;
+        vj_ipcp_up(vjo, sizeof vjo);
+        push_cp(PPP_PROTO_LCP, 9, 7, (const uint8_t *)"\0\0\0\0", 4); pull();
+        f = find(PPP_PROTO_LCP, 10); CHECK(f && f->n == 8);
+        n = udp_packet(p, 1);
+        CHECK_EQ_I(fcs_ip(p, n), ctl);        /* never without an FCS */
+        CHECK_EQ_I(out[0].n, n); CHECK(!memcmp(out[0].d, p, n));
+        n = vj_tcp(p, 1, 1, 1, 100); CHECK_EQ_I(fcs_ip(p, n), ctl);
+        CHECK_EQ_I(out[0].proto, PPP_PROTO_VJUC); CHECK_EQ_I(out[0].n, n);
+        CHECK_EQ_I(S.peer_mru, 1499);
+        all_pad = 0;
+        /* our Terminate-Request goes first as the client expects it, then by default */
+        ppp_close(&S); pull();
+        CHECK_EQ_I(fcs_of(PPP_TERM_REQ), ctl == 4 ? 42 : 2); CHECK_EQ_I(n_out, ctl == 4 ? 2 : 1);
+        CHECK_EQ_I(out[0].n, ctl == 4 && all ? 5 : 4);
+        CHECK_EQ_I(out[n_out - 1].n, 4);
+    }
+    any_fcs = 0;
+}
+
+/* a sequence of octets that are all escaped and in which no three come twice,
+ * so that no compressor makes it shorter */
+static void all_escaped(uint8_t *p, size_t n)
+{
+    static uint8_t used[34 * 34 * 34];
+    unsigned a = 0, b = 0, t;
+    uint32_t x = 1;
+    size_t i;
+
+    memset(used, 0, sizeof used);
+    for (i = 0; i < n; i++) {
+        unsigned v = (x = x * 1103515245u + 12345u) >> 16;
+        for (t = 0; t < 34 && used[(a * 34 + b) * 34 + (v + t) % 34]; t++) ;
+        v = (v + t) % 34;
+        used[(a * 34 + b) * 34 + v] = 1;
+        a = b; b = v;
+        p[i] = (uint8_t)(v < 32 ? v : 0x7d + v - 32);
+    }
+}
+
+/* the longest packet with every octet escaped, sent when the buffer has just
+ * the room that is asked for: it goes out whole, and the 32-bit FCS makes
+ * that room larger by its two octets more */
+static void test_fcs_room(void)
+{
+    static const uint8_t mppc[] = { 18, 6, 0, 0, 0, 1 };
+    static uint8_t p[1496];
+    static ppp_t was;
+    size_t q, most[3];
+    ppp_config_t c;
+    unsigned k;
+
+    base_cfg(&c);
+    c.comp = PPP_COMP_MPPC; c.no_vj = 1;
+    all_escaped(p, sizeof p);
+    p[0] = 0x45; p[9] = 17;
+    for (k = 0; k < 3; k++) {
+        const uint8_t o[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 9, 3, (uint8_t)(k ? 4 : 2), 10, 3, 8, 15, 2 };
+        frame_t cr = { 0 };
+
+        any_fcs = 1;
+        start(&c);
+        to_network(o, k == 2 ? sizeof o : 9);
+        if (find(P_CCP_ID, PPP_CONF_REQ)) cr = *find(P_CCP_ID, PPP_CONF_REQ);
+        CHECK(cr.n > 4);
+        if (k == 2)
+            for (int i = 0; i < n_out; i++) out[i].n--;
+        if (k == 2) cr.n--;
+        all_pad = k == 2;
+        ipcp_up();
+        push_cp(P_CCP_ID, PPP_CONF_ACK, cr.d[1], cr.d + 4, cr.n - 4);
+        push_cp(P_CCP_ID, PPP_CONF_REQ, 1, mppc, sizeof mppc); pull();
+        CHECK_EQ_I(status()->comp_tx, PPP_COMP_MPPC);
+        ppp_tick(&S, 1000);
+        was = S;
+        for (q = PPP_TX_BUF; q > 0; q--) {
+            S = was;
+            S.tx_head = 0; S.tx_tail = q;
+            memset(S.txbuf, PPP_FLAG, q);
+            if (ppp_send_ip(&S, p, k == 2 ? 1495 : 1496) == 0) break;
+        }
+        CHECK(q > 3000);
+        most[k] = q;
+        CHECK_EQ_I(status()->counters.tx_dropped, 0);
+        pull();
+        CHECK_EQ_I(n_out, 1); CHECK_EQ_I(out[0].proto, PPP_PROTO_COMP); CHECK_EQ_I(out[0].fcs, k ? 4 : 2);
+        CHECK_EQ_I(out[0].n, k == 2 ? 1499 : 1500); CHECK(!memcmp(out[0].d + 4, p, k == 2 ? 1495 : 1496));
+        all_pad = 0;
+    }
+    CHECK_EQ_I(most[0] - most[1], 4);           /* two octets, each escaped */
+    CHECK_EQ_I(most[2] - most[1], 2);           /* the same for a packet one octet shorter */
+    any_fcs = 0;
+}
+
 static void test_fuzz(void)
 {
     static const uint16_t protos[] = { PPP_PROTO_LCP, PPP_PROTO_LCP, PPP_PROTO_PAP,
@@ -3102,6 +3543,12 @@ int main(void)
     test_trace_secrets();
     test_vj_negotiation();
     test_vj_data();
+    test_fcs_alternatives();
+    test_fcs_refused();
+    test_fcs_change();
+    test_fcs_compressed();
+    test_fcs_compound();
+    test_fcs_room();
     test_fuzz();
     T_REPORT("test_ppp");
 }

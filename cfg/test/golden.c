@@ -47,7 +47,7 @@ static const char *const keys[][2] = {
     { "network", "dns1" }, { "network", "dns2" }, { "network", "nat" }, { "network", "archive" },
     { "network", "dns_relay" }, { "network", "ipv6" },
     { "ppp", "auth" }, { "ppp", "mru" }, { "ppp", "echo_interval" }, { "ppp", "user" },
-    { "ppp", "logins" }, { "ppp", "mppe" }, { "ppp", "mppe_bits" }, { "ppp", "deflate" }, { "ppp", "mppc" }, { "ppp", "give_dns" },
+    { "ppp", "logins" }, { "ppp", "mppe" }, { "ppp", "mppe_bits" }, { "ppp", "deflate" }, { "ppp", "mppc" }, { "ppp", "bsd" }, { "ppp", "give_dns" },
     { "ppp", "vj" }, { "ppp", "field_compression" }, { "ppp", "multilink" }, { "ppp", "compression" }, { "ppp", "encryption" }, { "ppp", "encryption2" },
     { "modem", "modulations" }, { "modem", "max_downstream" }, { "modem", "max_upstream" },
     { "modem", "tx_level" }, { "modem", "v90_level" }, { "modem", "v42" }, { "modem", "v42bis" }, { "modem", "v92" }, { "modem", "x2" },
@@ -260,7 +260,7 @@ static const uint32_t ivals[] = { 0, 1, 2, 3, 4, 5, 10, 11, 100, 101, 300, 2399,
 #define O(f) offsetof(cfg_t, f)
 static const size_t ioffs[] = {
     O(lan_dhcp), O(lan_addr), O(lan_netmask), O(lan_gateway), O(ppp_local), O(ppp_peer), O(dns[0]), O(dns[1]),
-    O(nat), O(ipv6), O(dns_relay), O(auth), O(mru), O(echo_interval), O(logins), O(mppe), O(mppe_bits), O(deflate), O(mppc), O(give_dns), O(vj), O(field_compression), O(multilink), O(old_encryption), O(n_users),
+    O(nat), O(ipv6), O(dns_relay), O(auth), O(mru), O(echo_interval), O(logins), O(mppe), O(mppe_bits), O(deflate), O(mppc), O(bsd), O(give_dns), O(vj), O(field_compression), O(multilink), O(old_encryption), O(n_users),
     O(modulations), O(max_down), O(max_up), O(tx_level), O(v42), O(v42bis), O(v92), O(x2), O(k56), O(bell103),
     O(bell212a), O(v23), O(mnp), O(hst), O(v8), O(opts), O(rings), O(law), O(line_tones), O(busy_chance),
     O(drop_mean_min), O(session_limit_min), O(idle_timeout_min), O(service), O(dc.server), O(dc.port), O(dc.prefixes),

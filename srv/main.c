@@ -765,15 +765,15 @@ static void log_ppp_win98(const char *who, const ppp_t *ppp)
 /* PPP compression (CCP) of the call that ended: one line, only if it was used */
 static void log_ppp_comp(const char *who, const ppp_t *ppp)
 {
-    static const char *const alg[] = { "none", "Deflate", "MPPC", "?", "MPPE", "MPPC and MPPE",
+    static const char *const alg[] = { "none", "Deflate", "MPPC", "BSD Compress", "MPPE", "MPPC and MPPE",
                                         "MPPE stateful", "MPPC and MPPE stateful" };
     ppp_status_t ps;
     const ppp_counters_t *k = &ps.counters;
     unsigned at, ar;
     ppp_get_status(ppp, &ps);
     if (!k->ccp_opens) return;
-    at = k->comp_tx < 5 ? (unsigned)srv_ppp_comp(k, k->comp_tx, 0) : 0;
-    ar = k->comp_rx < 5 ? (unsigned)srv_ppp_comp(k, k->comp_rx, 1) : 0;
+    at = (unsigned)srv_ppp_comp(k, k->comp_tx, 0);
+    ar = (unsigned)srv_ppp_comp(k, k->comp_rx, 1);
     char key[48] = "";
     if (at >= ST_COMP_MPPE && (k->mppe_stateful & 1)) at += 2;
     if (ar >= ST_COMP_MPPE && (k->mppe_stateful & 2)) ar += 2;

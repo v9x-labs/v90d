@@ -1989,7 +1989,7 @@ static void test_round_trip(void)
     cfg_default(&c);
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 6 + 2 + 3 * 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* + the System page's six of the time */    /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6, the Internet / PPP page's */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 6 + 2 + 3 * 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 14 + 6);     /* + the System page's six of the time */    /* no user: the new row only; + the Modem page's v42, v42bis, bell103, bell212a, v23, mnp, hst, tx_level and v90_level */     /* service, v92, x2, k56, the Dreamcast server fields and switches, the Saturn one, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -2011,7 +2011,7 @@ static void test_round_trip(void)
     strcpy(c.users[1].name, "caf\xe9\x01");
     CHECK(settings_render_html(&c, 0, NULL, html, sizeof html) > 0);
     n = submit(html, body, sizeof body);
-    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 1 + 2 + 3 * 3 - 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 13 + 6);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6, the Internet / PPP page's */
+    CHECK_EQ_I(n, 2 + 9 + 1 + 1 + 1 + 2 + 3 * 3 - 1 + 1 + 6 + 1 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 14 + 6);     /* the three users; + the Modem page's seven, tx_level and v90_level */     /* + x2, k56, dns_relay, ipv6, the Internet / PPP page's */
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -2609,7 +2609,7 @@ static void test_ppp_page(void)
     /* the page posted: a box that is not in the post is off */
     CHECK_EQ_I(apply(&c, "ppp_form=1&auth=login&login_mschapv1=1&login_pap=1&mppe=required&mppe_56=1&mppc=1&echo_interval=0&mru=1400", &out), SETTINGS_OK);
     want = c; want.logins = CFG_LOGIN_MSCHAPV1 | CFG_LOGIN_PAP; want.mppe = CFG_MPPE_REQUIRED; want.mppe_bits = CFG_MPPE_56;
-    want.deflate = want.give_dns = want.vj = want.field_compression = 0; want.echo_interval = 0; want.mru = 1400;
+    want.deflate = want.bsd = want.give_dns = want.vj = want.field_compression = 0; want.echo_interval = 0; want.mru = 1400;
     CHECK(memcmp(&out, &want, sizeof out) == 0);
     /* one box of its own */
     CHECK_EQ_I(apply(&c, "vj=0", &out), SETTINGS_OK); want = c; want.vj = 0; CHECK(memcmp(&out, &want, sizeof out) == 0);

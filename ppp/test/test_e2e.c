@@ -433,18 +433,21 @@ static int both(const uint8_t *a, size_t an, const uint8_t *b, size_t bn)
 
 static void test_compression(void)
 {
-    static const struct { int ccp, wbits, draft, pfc; unsigned comp; unsigned tx, rx; int wtx, wrx; } k[] = {
-        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, PPP_DEFLATE_RX_MAX_WBITS },
-        { PPPC_CCP_PPPD, 12, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 12, PPP_DEFLATE_RX_MAX_WBITS },
-        { PPPC_CCP_PPPD,  8, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 8, PPP_DEFLATE_RX_MAX_WBITS },
-        { PPPC_CCP_PPPD, 15, 1, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, PPP_DEFLATE_RX_MAX_WBITS },
-        { PPPC_CCP_WINDOWS, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0 },
-        { PPPC_CCP_WINDOWS, 0, 0, 1, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0 },
-        { PPPC_CCP_WINDOWS_MPPE, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0 },
-        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_MPPC, 0, 0, 0, 0 },
-        { PPPC_CCP_WINDOWS, 0, 0, 0, PPP_COMP_DEFLATE, 0, 0, 0, 0 },
-        { PPPC_CCP_NONE, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, 0, 0, 0, 0 },
-        { PPPC_CCP_PPPD, 15, 0, 0, 0, 0, 0, 0, 0 },
+    static const struct { int ccp, wbits, draft, pfc; unsigned comp; unsigned tx, rx; int wtx, wrx; int bsd; } k[] = {
+        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, PPP_DEFLATE_RX_MAX_WBITS, 0 },
+        { PPPC_CCP_PPPD, 12, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 12, PPP_DEFLATE_RX_MAX_WBITS, 0 },
+        { PPPC_CCP_PPPD,  8, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 8, PPP_DEFLATE_RX_MAX_WBITS, 0 },
+        { PPPC_CCP_PPPD, 15, 1, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, PPP_DEFLATE_RX_MAX_WBITS, 0 },
+        { PPPC_CCP_WINDOWS, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0, 0 },
+        { PPPC_CCP_WINDOWS, 0, 0, 1, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0, 0 },
+        { PPPC_CCP_WINDOWS_MPPE, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0, 0 },
+        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_MPPC, 0, 0, 0, 0, 0 },
+        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC | PPP_COMP_BSD, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, PPP_DEFLATE_RX_MAX_WBITS, 0 },
+        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_MPPC | PPP_COMP_BSD, PPP_COMP_BSD, PPP_COMP_BSD, PPP_BSD_TX_BITS, PPP_BSD_RX_BITS, 0 },
+        { PPPC_CCP_PPPD, 15, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC | PPP_COMP_BSD, PPP_COMP_BSD, PPP_COMP_DEFLATE, 11, PPP_DEFLATE_RX_MAX_WBITS, 11 },
+        { PPPC_CCP_WINDOWS, 0, 0, 0, PPP_COMP_DEFLATE, 0, 0, 0, 0, 0 },
+        { PPPC_CCP_NONE, 0, 0, 0, PPP_COMP_DEFLATE | PPP_COMP_MPPC, 0, 0, 0, 0, 0 },
+        { PPPC_CCP_PPPD, 15, 0, 0, 0, 0, 0, 0, 0, 0 },
     };
     static uint8_t a[1500], b[1500];
     ppp_config_t sc;
@@ -463,15 +466,16 @@ static void test_compression(void)
         cc.ccp = k[i].ccp;
         cc.ccp_wbits = k[i].wbits;
         cc.ccp_draft_only = k[i].draft;
+        cc.ccp_bsd = k[i].bsd;
         cc.ccp_inner_pfc = k[i].pfc;
         begin(&sc, &cc);
         CHECK(run_until_up(5000) >= 0);
         run(7000);
         CHECK_EQ_I(status()->comp_tx, k[i].tx);
         CHECK_EQ_I(status()->comp_rx, k[i].rx);
-        CHECK_EQ_I(C.rx_alg == PPPC_ALG_DEFLATE ? PPP_COMP_DEFLATE : C.rx_alg == PPPC_ALG_MPPC ? PPP_COMP_MPPC : 0, k[i].tx);
-        CHECK_EQ_I(C.tx_alg == PPPC_ALG_DEFLATE ? PPP_COMP_DEFLATE : C.tx_alg == PPPC_ALG_MPPC ? PPP_COMP_MPPC : 0, k[i].rx);
-        if (k[i].tx == PPP_COMP_DEFLATE) {
+        CHECK_EQ_I(C.rx_alg == PPPC_ALG_DEFLATE ? PPP_COMP_DEFLATE : C.rx_alg == PPPC_ALG_MPPC ? PPP_COMP_MPPC : C.rx_alg == PPPC_ALG_BSD ? PPP_COMP_BSD : 0, k[i].tx);
+        CHECK_EQ_I(C.tx_alg == PPPC_ALG_DEFLATE ? PPP_COMP_DEFLATE : C.tx_alg == PPPC_ALG_MPPC ? PPP_COMP_MPPC : C.tx_alg == PPPC_ALG_BSD ? PPP_COMP_BSD : 0, k[i].rx);
+        if (k[i].tx & (PPP_COMP_DEFLATE | PPP_COMP_BSD)) {
             CHECK_EQ_I(status()->counters.comp_tx_wbits, k[i].wtx);
             CHECK_EQ_I(status()->counters.comp_rx_wbits, k[i].wrx);
         }
@@ -494,27 +498,29 @@ static void test_compression(void)
             /* most of it went compressed, and by a good factor */
             CHECK(C.comp_rx_ok > 300);
             CHECK(C.comp_tx > 300);
-            CHECK(c->comp_tx_out * 10 < c->comp_tx_in * 6);
-            CHECK(c->comp_rx_in * 10 < c->comp_rx_out * 6);
+            CHECK(c->comp_tx_out * 10 < c->comp_tx_in * (k[i].tx == PPP_COMP_BSD ? 8 : 6));
+            CHECK(c->comp_rx_in * 10 < c->comp_rx_out * (k[i].rx == PPP_COMP_BSD ? 9 : 6));
         } else {
             CHECK_EQ_I(C.comp_rx_ok, 0);
             CHECK_EQ_I(c->comp_tx_in, 0);
         }
     }
 
-    /* frames lost in mid-stream, either direction, both algorithms: the
+    /* frames lost in mid-stream, either direction, each algorithm: the
      * reset exchange puts the two ends in step again and the traffic that
      * follows is whole */
-    for (int alg = 0; alg < 2; alg++) {
+    for (int alg = 0; alg < 3; alg++) {
+        static const unsigned comp[3] = { PPP_COMP_DEFLATE, PPP_COMP_MPPC, PPP_COMP_BSD };
         int n_ok = 0, lost = 0;
 
         server_cfg(&sc);
         client_cfg(&cc);
-        cc.ccp = alg ? PPPC_CCP_WINDOWS : PPPC_CCP_PPPD;
+        sc.comp = comp[alg];
+        cc.ccp = alg == 1 ? PPPC_CCP_WINDOWS : PPPC_CCP_PPPD;
         begin(&sc, &cc);
         CHECK(run_until_up(5000) >= 0);
         run(200);
-        CHECK_EQ_I(status()->comp_tx, alg ? PPP_COMP_MPPC : PPP_COMP_DEFLATE);
+        CHECK_EQ_I(status()->comp_tx, comp[alg]);
         for (int j = 0; j < 600; j++) {
             size_t n = 200 + gen_n(&g, 1000);
             int ok;

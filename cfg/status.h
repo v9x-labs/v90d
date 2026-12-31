@@ -67,8 +67,8 @@ typedef struct {
     uint32_t retransmits, rate_changes;
 } st_link_t;
 
-/* PPP compression/encryption (CCP) in one direction; the values of PPP_COMP_* */
-typedef enum { ST_COMP_NONE = 0, ST_COMP_DEFLATE, ST_COMP_MPPC, ST_COMP_MPPE = 4,
+/* PPP compression/encryption (CCP) in one direction (srv_ppp_comp) */
+typedef enum { ST_COMP_NONE = 0, ST_COMP_DEFLATE, ST_COMP_MPPC, ST_COMP_BSD, ST_COMP_MPPE,
                ST_COMP_MPPC_MPPE /* compressed, then encrypted */ } st_comp_t;
 
 typedef enum {

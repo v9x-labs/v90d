@@ -21,7 +21,7 @@
 enum {
     K_LAN, K_ADDRESS, K_NETMASK, K_GATEWAY, K_PPP_LOCAL, K_PPP_PEER, K_PPP_PEER2, K_DNS1, K_DNS2,
     K_NAT, K_DNS_RELAY, K_IPV6, K_WINS1, K_WINS2,               /* [network] */
-    K_AUTH, K_LOGINS, K_MRU, K_ECHO, K_MPPE, K_MPPE_BITS, K_DEFLATE, K_MPPC, K_GIVE_DNS, K_VJ, K_FIELDS, K_MSCHAP1LM,
+    K_AUTH, K_LOGINS, K_MRU, K_ECHO, K_MPPE, K_MPPE_BITS, K_DEFLATE, K_MPPC, K_BSD, K_GIVE_DNS, K_VJ, K_FIELDS, K_MSCHAP1LM,
     K_MULTILINK,                                                /* [ppp] */
     /* [modem] and [line]: what each port has of its own */
     K_MODS, K_MAXDOWN, K_MAXUP, K_TXLEVEL, K_V90LEVEL, K_V42, K_V42BIS, K_V92, K_X2, K_K56, K_BELL103, K_BELL212A, K_V23, K_MNP, K_HST, K_V8, K_EXACT, K_V34PRE,

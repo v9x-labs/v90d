@@ -3,6 +3,7 @@
 #include <string.h>
 #include "test.h"
 #include "ppp_hdlc.h"
+#include "any_fcs.h"
 
 /* Independent bit-serial FCS straight from the polynomial
  * x^16 + x^12 + x^5 + 1 (reflected: 0x8408), LSB first. */
@@ -79,6 +80,40 @@ static void test_fcs(void)
     f = ppp_fcs16(PPP_FCS_INIT, chk, 4);
     f = ppp_fcs16(f, chk + 4, 5);
     CHECK_EQ_I(f ^ 0xffff, 0x906e);
+}
+
+static void test_fcs32(void)
+{
+    uint8_t buf[300], w[700];
+    uint32_t f = ppp_fcs32(PPP_FCS32_INIT, (const uint8_t *)"1234", 4);
+
+    /* the standard check value of CRC-32, also in two parts */
+    CHECK_EQ_I(ppp_fcs32(PPP_FCS32_INIT, (const uint8_t *)"123456789", 9) ^ 0xffffffffu, 0xcbf43926u);
+    CHECK_EQ_I(ppp_fcs32(f, (const uint8_t *)"56789", 5) ^ 0xffffffffu, 0xcbf43926u);
+    CHECK_EQ_I(ppp_fcs32(PPP_FCS32_INIT, NULL, 0), PPP_FCS32_INIT);
+    for (int t = 0; t < 300; t++) {
+        size_t n = 1 + rnd(), k, i;
+        ppp_hdlc_tx_t tx;
+        any_rx_t rx = { 0 };
+        int kind = -1;
+
+        for (i = 0; i < n; i++) buf[i] = rnd();
+        f = ppp_fcs32(PPP_FCS32_INIT, buf, n);
+        CHECK_EQ_I(f, bit_fcs32(buf, n));
+        f = ~f;
+        for (i = 0; i < 4; i++) buf[n + i] = (uint8_t)(f >> (8 * i));
+        CHECK_EQ_I(ppp_fcs32(PPP_FCS32_INIT, buf, n + 4), PPP_FCS32_GOOD);
+        /* a frame ends with the octets that are given */
+        ppp_hdlc_tx_begin(&tx, w, sizeof w, 0xffffffffu, 1);
+        ppp_hdlc_tx_add(&tx, buf, n);
+        k = ppp_hdlc_tx_end_with(&tx, buf + n, 4);
+        CHECK(k > n + 5);
+        for (i = 0; i < k; i++) if ((kind = any_rx_byte(&rx, w[i])) >= 0) break;
+        CHECK_EQ_I(kind, 4); CHECK_EQ_I(i, k - 1); CHECK_EQ_I(rx.len, n); CHECK(!memcmp(rx.buf, buf, n));
+        ppp_hdlc_tx_begin(&tx, w, k - 1, 0xffffffffu, 1);
+        ppp_hdlc_tx_add(&tx, buf, n);
+        CHECK_EQ_I(ppp_hdlc_tx_end_with(&tx, buf + n, 4), 0);       /* does not fit */
+    }
 }
 
 static void test_encode(void)
@@ -349,6 +384,7 @@ static void test_header(void)
 int main(void)
 {
     test_fcs();
+    test_fcs32();
     test_encode();
     test_roundtrip();
     test_invalid();

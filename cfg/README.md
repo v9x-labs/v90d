@@ -63,13 +63,13 @@ daemon's decision.
 | ppp | `echo_interval` | seconds, 0..3600, 0 = off | `30` |
 | ppp | `mppe` | MPPE encryption (RFC 3078): `request`, for a client that asks for it; `off`; `required`: a client that does not encrypt is disconnected. `required` needs `mschapv2` or `mschapv1` in `logins`, and `mschap1_lm_ok = off` | `request` |
 | ppp | `mppe_bits` | the key lengths allowed, out of `128`, `56`, `40` | `128, 56, 40` |
-| ppp | `deflate`, `mppc` | `on`, `off`: PPP compression (CCP) with Deflate (RFC 1979, Linux pppd) and with MPPC (RFC 2118, Windows); independent of `v42bis` and useful together with it | `on`, `on` |
+| ppp | `deflate`, `mppc`, `bsd` | `on`, `off`: PPP compression (CCP) with Deflate (RFC 1979, Linux pppd), with MPPC (RFC 2118, Windows) and with BSD Compress (RFC 1977, older Unix systems and routers); independent of `v42bis` and useful together with it. In a file without `bsd` it is off if the other two are | `on`, `on`, `on` |
 | ppp | `give_dns` | `on`, `off`: the client gets the DNS and WINS servers | `on` |
 | ppp | `vj` | `on`, `off`: TCP/IP header compression (RFC 1144) | `on` |
 | ppp | `field_compression` | `on`, `off`: the shorter protocol, address and control fields (PFC and ACFC, RFC 1661) | `on` |
 | ppp | `mschap1_lm_ok` | `on`, `off`: accept the MS-CHAP v1 login of Windows 95, which has the LM response only. Weak, and makes no encryption keys | `off` |
 | ppp | `multilink` | `on`, `off`: a user may join both lines into one connection (RFC 1990). Needs `auth = login`, and `links=2` for the user or a RADIUS server's Port-Limit | `off` |
-| ppp | `encryption`, `encryption2`, `compression` | keys of older files. `compression = off` turns `deflate` and `mppc` off, unless the file has these keys; the other two are read and set aside | |
+| ppp | `encryption`, `encryption2`, `compression` | keys of older files. `compression = off` turns `deflate`, `mppc` and `bsd` off, unless the file has these keys; the other two are read and set aside | |
 | ppp | `user` | `NAME SECRET`, then `links=2` if wanted; up to 16 lines | none |
 | modem | `exact_mode` | `auto`, `v90`, `v92`, `x2`, `k56`, `v34`, `vfc`, `terbo`, `v32bis`, `v32`, `v22bis`, `v22`, `bell212a`, `v23`, `v21`, `bell103` or `hst`. See Answer mode below. | `auto` |
 | modem | `v34_precoding` | `on`, `off`, `28800`: what V.34 does, answering, for a caller whose modem asks us to precode what we send. `on` is what V.34 asks. `off` ignores the request, which V.34 does not allow; for a caller that fails with precoding. `28800` precodes, but sends such a caller at 3429 baud at most 28800 bit/s; for the Trust Communicator 28K8, which decodes nothing at a faster start. Needs a libv90modem with `v90m_set_v34_precoding` | `on` |
@@ -577,10 +577,11 @@ echo_interval = 30
 mppe = request
 # the key lengths allowed
 mppe_bits = 128, 56, 40
-# PPP compression (CCP): Deflate (Linux pppd) and MPPC (Windows). Works on
-# top of v42bis.
+# PPP compression (CCP): Deflate (Linux pppd), MPPC (Windows) and BSD
+# Compress (older Unix systems and routers). Works on top of v42bis.
 deflate = on
 mppc = on
+bsd = on
 # the client gets the name servers above
 give_dns = on
 # TCP/IP header compression (RFC 1144)
@@ -1210,7 +1211,7 @@ event.
   them (`srv/ntpsvc.h`). It is worked out when it is asked for.
 - `GET /status.json` is one object: `uptime_s`, `service`, `v92`,
   `ppp_compression` and `ppp_encryption` (the settings `service` of the port,
-  `v92`, `[ppp] deflate` or `mppc`, and whether a call may be encrypted,
+  `v92`, `[ppp] deflate`, `mppc` or `bsd`, and whether a call may be encrypted,
   `true` or `false`), `line`, `can_hang_up` (`true` while the line's
   call can be ended from the page: the Hang up button), `modulation` (`none`,
   `v90`, `v34`, `v32bis`, `v22bis`, `v22`, `v21`, `v92`, `bell103`,
@@ -1233,7 +1234,7 @@ event.
   The existing fields include
   `compression` (the modem's: V.42bis, V.44 or MNP 5 in use), `ppp` (`phase`,
   `peer_name`, `peer_ip`, `local_ip`, and for PPP compression in this call
-  `comp_tx` and `comp_rx`: `none`, `deflate`, `mppc`, `mppe` (encryption) or
+  `comp_tx` and `comp_rx`: `none`, `deflate`, `mppc`, `bsd`, `mppe` (encryption) or
   `mppc_mppe` (compressed, then encrypted) towards and from the
   caller, `comp_tx_in` / `comp_tx_out`: octets of IP given to the compressor
   and octets sent for them, `comp_rx_in` / `comp_rx_out`: octets received
@@ -1345,7 +1346,7 @@ field names are the config keys (`number`, `tones`, `rings`, `busy_chance`,
 `drop_mean`, `session_limit`, `idle_timeout`, `auth`, `max_downstream`,
 `max_upstream`, `v92`, `mppe`, `echo_interval`, `mru`, `admin_password`), plus the
 checkboxes `login_mschapv2`, `login_mschapv1`, `login_chap`, `login_pap`, `mppe_128`, `mppe_56`, `mppe_40`, `deflate`,
-`mppc`, `give_dns`, `vj`, `field_compression` and `mschap1_lm_ok` (1 or 0; with `ppp_form` = 1 those absent are off), `multilink`, `user0`..`user15`, `pass0`..`pass15`, `link0`..`link15` (1 or 2),
+`mppc`, `bsd`, `give_dns`, `vj`, `field_compression` and `mschap1_lm_ok` (1 or 0; with `ppp_form` = 1 those absent are off), `multilink`, `user0`..`user15`, `pass0`..`pass15`, `link0`..`link15` (1 or 2),
 `mod_v90`, `mod_v34`, `mod_v32bis`, `mod_v22bis`, `mod_v22`, `mod_v21` (1 or 0), `mods` (1: the
 `mod_` fields present are the whole set, as with the browser's checkboxes)
 and `admin_clear` (1: remove the admin password). The server decodes the

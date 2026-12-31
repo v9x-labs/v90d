@@ -24,7 +24,7 @@ the stock firmware stays in the box, one click away.
 - Can also offer the two pre-V.90 56k schemes to a modem that speaks one:
   x2 (U.S. Robotics, 1997) and K56flex (1996, experimental). Both are
   answering only, off by default, and share one call at a time; see "Modems".
-- PPP server with users and passwords, MPPC compression and optional
+- PPP server with users and passwords, Deflate, MPPC and BSD Compress, and optional
   Van Jacobson TCP/IP header compression (RFC 1144: Windows' "Use IP
   header compression", classic Mac OS, BinModem), which makes typing in a
   remote session much quicker at modem speeds;

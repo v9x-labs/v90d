@@ -25,7 +25,7 @@ void ppppage_init(const srv_t *const *ports, int n)
 static int comp_used(const ppp_counters_t *k, int rx)
 {
     const int alg = rx ? k->comp_rx : k->comp_tx;
-    return alg == PPP_COMP_DEFLATE || alg == PPP_COMP_MPPC || (alg == PPP_COMP_MPPE && (k->mppe_mppc & (rx ? 2 : 1)));
+    return alg == PPP_COMP_DEFLATE || alg == PPP_COMP_MPPC || alg == PPP_COMP_BSD || (alg == PPP_COMP_MPPE && (k->mppe_mppc & (rx ? 2 : 1)));
 }
 /* plain octets of IP, and the octets they took on the line */
 static void ratio(sbuf_t *b, int used, const char *fmt, uint32_t plain, uint32_t line)
@@ -391,10 +391,11 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
     "<p><b>Request</b> wants these settings<br><b>Ack</b> agrees to all<br><b>Nak</b> knows the option, wants this value instead<br><b>Reject</b> leave the option out</p>" \
     "<p><b>MTU</b> (MRU) largest packet its sender takes, 1500 unless asked otherwise<br><b>ACCM</b> control characters that are escaped, 0 = none<br>" \
     "<b>Auth</b> login method<br><b>Magic</b> random number that shows a looped line<br><b>PFC</b> protocol field 1 octet instead of 2<br>" \
-    "<b>ACFC</b> address and control fields left out</p>" \
+    "<b>ACFC</b> address and control fields left out<br><b>FCS</b> checksum of a frame, 16-bit unless asked otherwise</p>" \
     "<p><b>VJ</b> TCP/IP header compression, number of connections<br><b>MRRU</b> largest packet over multilink<br><b>Endpoint</b> which device it is, for multilink<br>" \
-    "<b>Deflate, MPPC</b> data compression<br><b>MPPE</b> encryption, key in bits</p>" \
-    "<p><b>Short sequence</b> shorter numbers of the multilink packets<br><b>LQR</b> reports of the link's quality</p>" \
+    "<b>Deflate, MPPC, BSD</b> data compression<br><b>MPPE</b> encryption, key in bits</p>" \
+    "<p><b>Short sequence</b> shorter numbers of the multilink packets<br><b>LQR</b> reports of the link's quality<br>" \
+    "<b>Padding</b> octets at the end of a frame that count themselves, how many at most<br><b>Compound frames</b> several packets in one frame</p>" \
     "<p>Passwords, challenges and keys are never kept. The Call Log keeps the last calls and their messages in memory: a restart empties it.</p></div></section></details>\n"
 
 /* the log as a page, or with text set as the file */

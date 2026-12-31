@@ -1,14 +1,16 @@
 /* Fuzz target: the PPP server's receive path from the modem (ppp_input_bytes),
- * and what it sends back, from six states of a session saved once at start:
+ * and what it sends back, from eight states of a session saved once at start:
  *
  *   0  just after carrier: LCP to be negotiated
  *   1  authenticating with MS-CHAPv2 (the challenge is out)
  *   2  up, PAP, VJ both ways, Deflate both ways
  *   3  up, VJ, MPPC both ways
  *   4  up, VJ, MPPE (128-bit stateless keys put in by hand, as test_ccp does)
- *   5  up, VJ, MPPC inside MPPE (128-bit, stateful)
+ *   5  up, VJ, MPPC inside MPPE (128-bit, stateful), self-describing padding
+ *   6  up, VJ, no compression; frames to the caller have the 32-bit FCS or none
+ *   7  as 6, and a pad in every frame (compound frames)
  *
- * The input: a state number (first octet, modulo 6), then records of
+ * The input: a state number (first octet, modulo 8), then records of
  * [kind][length, 2 octets big-endian][that many octets]:
  *   kind % 5 == 0  a frame: FF 03 and the octets (protocol first), framed
  *                  with a good FCS
@@ -27,7 +29,7 @@
 
 #define OUR_IP  PPP_IP4(10, 0, 0, 1)
 #define PEER_IP PPP_IP4(10, 0, 0, 2)
-#define STATES  6
+#define STATES  8
 
 static ppp_t S;
 static ppp_t snap[STATES];
@@ -147,14 +149,14 @@ static void start(const ppp_config_t *c, int mppe)
 }
 
 /* LCP both ways, PAP, IPCP with VJ both ways; then CCP with opts */
-static void up(const ppp_config_t *c, int mppe, const uint8_t *ccp, size_t ccp_n)
+static void up(const ppp_config_t *c, int mppe, const uint8_t *ccp, size_t ccp_n, int pad)
 {
-    static const uint8_t lcp[] = { 5, 6, 0x11, 0x22, 0x33, 0x44 };
+    static const uint8_t lcp[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 10, 3, 255 };
     static const uint8_t pap[] = { 5, 'a','l','i','c','e', 10, 'w','o','n','d','e','r','l','a','n','d' };
     static const uint8_t ip[] = { 3, 6, 10, 0, 0, 2, 2, 6, 0x00, 0x2d, 0x0f, 0x01 };
     start(c, mppe);
     ack_theirs(PPP_PROTO_LCP);
-    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, sizeof lcp);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, pad ? 9 : 6);
     push_cp(PPP_PROTO_PAP, 1, 1, pap, sizeof pap);
     pull();
     ack_theirs(PPP_PROTO_IPCP);
@@ -201,28 +203,38 @@ static void setup(void)
     snap[1] = S;
 
     base(&c, PPP_AUTH_PAP);
-    up(&c, 0, deflate, sizeof deflate);
+    up(&c, 0, deflate, sizeof deflate, 0);
     expect(2, PPP_COMP_DEFLATE, 1);
     snap[2] = S;
 
     base(&c, PPP_AUTH_PAP);
     c.comp = PPP_COMP_MPPC;
-    up(&c, 0, mppc, sizeof mppc);
+    up(&c, 0, mppc, sizeof mppc, 0);
     expect(3, PPP_COMP_MPPC, 1);
     snap[3] = S;
 
     base(&c, PPP_AUTH_PAP);
     c.comp = 0;
     c.encrypt = 1;
-    up(&c, 1, mppe, sizeof mppe);
+    up(&c, 1, mppe, sizeof mppe, 0);
     expect(4, PPP_COMP_MPPE, 1);
     snap[4] = S;
 
     base(&c, PPP_AUTH_PAP);
     c.comp = PPP_COMP_MPPC;
-    up(&c, 1, both, sizeof both);
+    up(&c, 1, both, sizeof both, 1);
     expect(5, PPP_COMP_MPPE, 1);
     snap[5] = S;
+
+    base(&c, PPP_AUTH_PAP);
+    c.comp = 0;
+    up(&c, 0, both, sizeof both, 0);
+    expect(6, PPP_COMP_NONE, 1);
+    S.pend_fcs = S.tx_fcs = S.acked_fcs = 5;    /* by hand: the peer here reads the 16-bit FCS only */
+    snap[6] = S;
+    S.pend_pad = S.tx_pad = 8;
+    S.pend_compound = S.tx_compound = S.acked_compound = 1;
+    snap[7] = S;
     ready = 1;
 }
 

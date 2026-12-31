@@ -75,10 +75,15 @@ static void test_text(void)
     T(1, LCP, 8, "Protocol-Reject!: CCP", 0x80, 0xfd, 1, 1, 0, 4);
     T(0, LCP, 5, "Terminate-Request: Windows error=742", 1, 2, 3, 4, 0, 0x3c, 0xcd, 0x74, 0, 0, 2, 0xe6);
     T(0, LCP, 12, "Identification: Text=5 octets", 1, 2, 3, 4, 'M', 'S', 'R', 'A', 'S');
+    T(0, LCP, 13, "Time-Remaining", 1, 2, 3, 4, 0, 0, 1, 44, 'b', 'y', 'e');
+    T(0, LCP, 1, "Request: Padding=8;Compound frames;Option 10=2 octets", 10, 3, 8, 15, 2, 10, 4, 1, 2);
+    T(1, IPCP, 3, "Nak~: IP addresses=10.64.64.2, 10.64.64.1", 1, 10, 10, 64, 64, 2, 10, 64, 64, 1);
+    T(0, LCP, 1, "Request: FCS=32-bit;FCS=32-bit/16-bit/none;FCS=16-bit/none;FCS=none", 9, 3, 4, 9, 3, 7, 9, 3, 3, 9, 3, 1);
+    T(1, LCP, 3, "Nak~: FCS=16-bit;FCS=type 8;Option 9=0 octets", 9, 3, 2, 9, 3, 8, 9, 2);
     T(0, CCP, 1, "Request: MPPC;MPPE=128/56/40 stateful", 18, 6, 0, 0, 0, 0xe1);
     T(1, CCP, 1, "Request: MPPE=128 stateless", 18, 6, 1, 0, 0, 0x40);
     T(1, CCP, 1, "Request: MPPE=none", 18, 6, 1, 0, 0, 0);
-    T(1, CCP, 4, "Reject!: Deflate=32768;Deflate draft=32768;BSD;MPPC", 26, 4, 0x78, 0, 24, 4, 0x78, 0, 21, 3, 0x2f, 18, 6, 0, 0, 0, 1);
+    T(1, CCP, 4, "Reject!: Deflate=32768;Deflate draft=32768;BSD=15 bits;MPPC", 26, 4, 0x78, 0, 24, 4, 0x78, 0, 21, 3, 0x2f, 18, 6, 0, 0, 0, 1);
     T(0, IPCP, 1, "Request: VJ=16;Client IP=0.0.0.0;DNS 1=192.0.2.1;DNS 2=0.0.0.0;WINS 1=0.0.0.0;WINS 2=0.0.0.0",
         2, 6, 0, 0x2d, 15, 1, 3, 6, 0, 0, 0, 0, 129, 6, 192, 0, 2, 1, 131, 6, 0, 0, 0, 0, 130, 6, 0, 0, 0, 0, 132, 6, 0, 0, 0, 0);
     T(0, IPCP, 1, "Request: VJ", 2, 4, 0, 0x2d);
@@ -94,6 +99,22 @@ static void test_text(void)
     add(1, 1, CCP, 15, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Ack"));
     add(1, 1, LCP, 2, 3, NULL, 0); CHECK(!strcmp(last(1), "Ack+"));
     add(1, 1, 0x8057, 1, 3, "abcdefgh", 8); CHECK(!strcmp(last(1), "Code 1"));
+}
+
+/* the rows of options that only a client asks for */
+static void test_rows(void)
+{
+    static const uint8_t lcp[] = { 15, 2, 10, 3, 8 }, ip[] = { 1, 10, 0, 0, 0, 0, 0, 0, 0, 0 }, ours[] = { 1, 10, 10, 0, 0, 2, 10, 0, 0, 1 };
+    ppplog_option_t o; unsigned at = 0; int seen = 0;
+    ppplog_init(spare);
+    add(1, 0, LCP, 1, 1, lcp, 2); add(1, 1, LCP, 4, 1, lcp, 2); add(1, 0, LCP, 1, 2, lcp + 2, 3); add(1, 1, LCP, 2, 2, lcp + 2, 3);
+    add(1, 0, IPCP, 1, 1, ip, 10); add(1, 1, IPCP, 3, 1, ours, 10); add(1, 0, IPCP, 1, 2, ours, 10); add(1, 1, IPCP, 2, 2, ours, 10);
+    while (ppplog_option(0, 1, &at, "", &o)) {
+        if (!strncmp(o.label, "Padding", 7)) { seen |= 1; CHECK_EQ_I(o.result, PPPLOG_GRANTED); CHECK(!strcmp(o.client, "8")); }
+        if (!strcmp(o.label, "Compound frames")) { seen |= 2; CHECK_EQ_I(o.result, PPPLOG_REFUSED); CHECK(!strcmp(o.note, "by server: only with padding")); }
+        if (!strncmp(o.label, "IP addresses", 12)) { seen |= 4; CHECK_EQ_I(o.result, PPPLOG_CHANGED); CHECK(!strcmp(o.client, "0.0.0.0, 0.0.0.0")); CHECK(!strcmp(o.note, "10.0.0.2, 10.0.0.1")); }
+    }
+    CHECK_EQ_I(seen, 7);
 }
 
 /* whatever the source hands over, no name or password is kept */
@@ -113,7 +134,7 @@ static void test_secrets(void)
     }
     add(2, 0, LCP, 12, 3, pw, sizeof pw - 1);
     memcpy(term, pw, sizeof pw - 1); add(2, 0, LCP, 5, 3, term, 12);
-    add(2, 0, LCP, 200, 3, pw, sizeof pw - 1);
+    add(2, 0, LCP, 200, 3, pw, sizeof pw - 1); add(2, 0, LCP, 13, 3, pw, sizeof pw - 1);
     add(2, 0, IPCP, 9, 3, pw, sizeof pw - 1); add(2, 0, CBCP, 9, 3, pw, sizeof pw - 1);
     add(2, 0, CCP, 14, 3, pw, sizeof pw - 1);
     {   /* the values of options that may hold text, and a list that breaks off */
@@ -242,6 +263,7 @@ int main(void)
 {
     ppplog_init(spare);
     test_text();
+    test_rows();
     test_secrets();
     test_broken();
     test_room();

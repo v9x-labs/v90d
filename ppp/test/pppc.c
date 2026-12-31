@@ -339,10 +339,12 @@ static void cc_reset(ppp_fsm_t *f)
 {
     pppc_t *c = (pppc_t *)f->ctx;
     int pppd = c->cfg.ccp == PPPC_CCP_PPPD;
-    c->cw26 = (uint8_t)(pppd && !c->cfg.ccp_draft_only);
-    c->cw24 = c->cw21 = (uint8_t)pppd;
+    c->cw26 = (uint8_t)(pppd && !c->cfg.ccp_draft_only && !c->cfg.ccp_bsd);
+    c->cw24 = (uint8_t)(pppd && !c->cfg.ccp_bsd);
+    c->cw21 = (uint8_t)pppd;
     c->cw18 = (uint8_t)!pppd;
     c->cw_w = (uint8_t)(c->cfg.ccp_wbits ? c->cfg.ccp_wbits : 15);
+    c->cw_b = (uint8_t)(c->cfg.ccp_bsd ? c->cfg.ccp_bsd : 15);
     /* MPPC, 40-bit and 128-bit encryption, stateless mode (RFC 3078 2.1) */
     c->cw_bits = c->cfg.ccp == PPPC_CCP_WINDOWS_MPPE ? 0x01000061u : 1u;
 }
@@ -354,7 +356,7 @@ static size_t cc_build(ppp_fsm_t *f, uint8_t *o, size_t max)
     (void)max;
     if (c->cw26) { o[n++] = 26; o[n++] = 4; o[n++] = (uint8_t)((c->cw_w - 8) << 4 | 8); o[n++] = 0; }
     if (c->cw24) { o[n++] = 24; o[n++] = 4; o[n++] = (uint8_t)((c->cw_w - 8) << 4 | 8); o[n++] = 0; }
-    if (c->cw21) { o[n++] = 21; o[n++] = 3; o[n++] = 0x2f; }       /* BSD-Compress, version 1, 15 bits */
+    if (c->cw21) { o[n++] = 21; o[n++] = 3; o[n++] = 0x20 | c->cw_b; }     /* BSD-Compress, version 1 */
     if (c->cw18) { o[n++] = 18; o[n++] = 6; wr32(o + n, c->cw_bits); n += 4; }
     return n;
 }
@@ -374,6 +376,8 @@ static int cc_rcr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen)) {
         if (pppd && (type == 26 || type == 24) && vlen == 2 && (val[0] & 15) == 8 && val[1] == 0 && !c->cp_opt) {
             c->cp_opt = type; c->cp_w = (uint8_t)((val[0] >> 4) + 8);
+        } else if (pppd && type == 21 && vlen == 1 && val[0] >= 0x29 && val[0] <= 0x2f && !c->cp_opt) {
+            c->cp_opt = type; c->cp_w = val[0] & 31;
         } else if (!pppd && type == 18 && vlen == 4 && rd32(val) == 1 && !c->cp_opt) {
             c->cp_opt = 18;
         } else {
@@ -393,6 +397,7 @@ static void cc_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
     const uint8_t *val;
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen)) {
         if ((type == 26 || type == 24) && vlen == 2) c->cw_w = (uint8_t)((val[0] >> 4) + 8);
+        if (type == 21 && vlen == 1) c->cw_b = val[0] & 31;
         if (type == 18 && vlen == 4) c->cw_bits = rd32(val);
     }
 }
@@ -414,15 +419,17 @@ static void cc_up(ppp_fsm_t *f)
 {
     pppc_t *c = (pppc_t *)f->ctx;
     c->ccp_ups++;
-    c->tx_alg = c->cp_opt == 18 ? PPPC_ALG_MPPC : c->cp_opt ? PPPC_ALG_DEFLATE : 0;
+    c->tx_alg = c->cp_opt == 18 ? PPPC_ALG_MPPC : c->cp_opt == 21 ? PPPC_ALG_BSD : c->cp_opt ? PPPC_ALG_DEFLATE : 0;
     /* several algorithms acked at once would leave open which one is meant;
      * like pppd, the first in the request counts */
-    c->rx_alg = c->cw26 || c->cw24 ? PPPC_ALG_DEFLATE : c->cw18 && c->cw_bits == 1 ? PPPC_ALG_MPPC : 0;
-    c->tx_w = c->cp_w; c->rx_w = c->cw_w;
+    c->rx_alg = c->cw26 || c->cw24 ? PPPC_ALG_DEFLATE : c->cw21 ? PPPC_ALG_BSD : c->cw18 && c->cw_bits == 1 ? PPPC_ALG_MPPC : 0;
+    c->tx_w = c->cp_w; c->rx_w = c->rx_alg == PPPC_ALG_BSD ? c->cw_b : c->cw_w;
     c->tx_seq = c->rx_seq = 0;
     c->rx_wait = 0;
     if (c->tx_alg == PPPC_ALG_DEFLATE) ppp_deflate_enc_init(&c->denc, c->cp_w, NULL);
     if (c->tx_alg == PPPC_ALG_MPPC) ppp_mppc_enc_init(&c->menc);
+    if (c->tx_alg == PPPC_ALG_BSD) ppp_bsd_init(&c->benc, c->benc_tab, c->tx_w);
+    if (c->rx_alg == PPPC_ALG_BSD) ppp_bsd_init(&c->bdec, c->bdec_tab, c->rx_w);
     if (c->rx_alg == PPPC_ALG_DEFLATE) ppp_deflate_dec_init(&c->ddec, c->ddec_win, c->cw_w);
     if (c->rx_alg == PPPC_ALG_MPPC) ppp_mppc_dec_init(&c->mdec);
 }
@@ -442,6 +449,7 @@ static int cc_ext(ppp_fsm_t *f, uint8_t code, uint8_t id, const uint8_t *d, size
         c->resets_rcvd++;
         if (c->cfg.ccp == 0 || c->ignore_reset_req || f->state != PPP_FSM_OPENED) return PPP_FSM_EXT_NONE;
         if (c->tx_alg == PPPC_ALG_DEFLATE) { ppp_deflate_enc_reset(&c->denc); c->tx_seq = 0; }
+        if (c->tx_alg == PPPC_ALG_BSD) { ppp_bsd_reset(&c->benc, c->benc_tab); c->tx_seq = 0; }
         if (c->tx_alg == PPPC_ALG_MPPC) ppp_mppc_enc_flush(&c->menc);
         /* what waits behind the frame in transmission is of no use to the
          * server now (a real stack's queue is its own affair; this one
@@ -452,8 +460,10 @@ static int cc_ext(ppp_fsm_t *f, uint8_t code, uint8_t id, const uint8_t *d, size
     }
     if (code == 15) {
         c->reset_acks_rcvd++;
-        if (c->rx_wait && id == c->rr_id && c->rx_alg == PPPC_ALG_DEFLATE) {
-            ppp_deflate_dec_reset(&c->ddec); c->rx_seq = 0; c->rx_wait = 0;
+        if (c->rx_wait && id == c->rr_id && c->rx_alg != PPPC_ALG_MPPC) {
+            if (c->rx_alg == PPPC_ALG_BSD) ppp_bsd_reset(&c->bdec, c->bdec_tab);
+            else ppp_deflate_dec_reset(&c->ddec);
+            c->rx_seq = 0; c->rx_wait = 0;
         }
         return PPP_FSM_EXT_NONE;
     }
@@ -511,9 +521,11 @@ static void cc_input(pppc_t *c, const uint8_t *info, size_t n)
     c->comp_rx_octets += n;
     hdr = (unsigned)info[0] << 8 | info[1];
     c->last_rx_hdr = (uint16_t)hdr;
-    if (c->rx_alg == PPPC_ALG_DEFLATE) {
+    if (c->rx_alg == PPPC_ALG_DEFLATE || c->rx_alg == PPPC_ALG_BSD) {
         if (c->rx_wait) { c->comp_rx_dropped++; return; }
-        r = hdr == c->rx_seq ? ppp_deflate_decompress(&c->ddec, info + 2, n - 2, out, sizeof out) : -1;
+        r = hdr != c->rx_seq ? -1 : c->rx_alg == PPPC_ALG_BSD
+            ? ppp_bsd_decompress(&c->bdec, c->bdec_tab, info + 2, n - 2, out, sizeof out)
+            : ppp_deflate_decompress(&c->ddec, info + 2, n - 2, out, sizeof out);
         if (r < 1) { cc_error(c); return; }
         c->rx_seq++;
     } else if (c->rx_alg == PPPC_ALG_MPPC) {
@@ -655,10 +667,11 @@ static void c_handle(pppc_t *c)
     } else if (proto == P_COMP) {
         if (c->ccp.state == PPP_FSM_OPENED && c->rx_alg) cc_input(c, info, n);
     } else if (proto == P_IP) {
-        /* RFC 1979 section 2: a packet sent as it was still counts */
-        if (c->rx_alg == PPPC_ALG_DEFLATE && !c->rx_wait) {
+        /* RFC 1979 section 2 and RFC 1977: a packet sent as it was still counts */
+        if ((c->rx_alg == PPPC_ALG_DEFLATE || c->rx_alg == PPPC_ALG_BSD) && !c->rx_wait) {
             static const uint8_t pf[1] = { 0x21 };
-            ppp_deflate_dec_add(&c->ddec, pf, 1, info, n);
+            if (c->rx_alg == PPPC_ALG_BSD) ppp_bsd_compress(&c->bdec, c->bdec_tab, pf, 1, info, n, NULL, 0);
+            else ppp_deflate_dec_add(&c->ddec, pf, 1, info, n);
             c->rx_seq++;
         }
         if (c->rx_alg) c->native_rx++;
@@ -689,7 +702,7 @@ void pppc_tick(pppc_t *c, uint32_t ms)
     ppp_fsm_tick(&c->ccp, ms);
     /* RFC 1962 3.1: a Reset-Request that brought nothing is sent again */
     if (c->rx_wait && c->ccp.state == PPP_FSM_OPENED && (c->rr_ms += ms) >= (c->cfg.ccp_reset_ms ? c->cfg.ccp_reset_ms : c->ccp.restart_ms) &&
-        c->rx_alg == PPPC_ALG_DEFLATE)
+        c->rx_alg != PPPC_ALG_MPPC)
         cc_reset_req(c);
     /* repeat our credentials until the server answers */
     if (c->lcp.state == PPP_FSM_OPENED && c->auth && !c->auth_ok && !c->auth_failed) {
@@ -715,11 +728,12 @@ int pppc_send_ip(pppc_t *c, const uint8_t *pkt, size_t len)
 
     if (!c->ip_up || len > c->peer_mru)
         return -1;
-    if (c->tx_alg == PPPC_ALG_DEFLATE) {
+    if (c->tx_alg == PPPC_ALG_DEFLATE || c->tx_alg == PPPC_ALG_BSD) {
         static const uint8_t pf[1] = { 0x21 };
         h[0] = (uint8_t)(c->tx_seq >> 8); h[1] = (uint8_t)c->tx_seq;
         c->tx_seq++;
-        cn = ppp_deflate_compress(&c->denc, pf, 1, pkt, len, out, len > 3 ? len - 3 : 0);
+        cn = c->tx_alg == PPPC_ALG_BSD ? ppp_bsd_compress(&c->benc, c->benc_tab, pf, 1, pkt, len, out, len > 3 ? len - 3 : 0)
+                                       : ppp_deflate_compress(&c->denc, pf, 1, pkt, len, out, len > 3 ? len - 3 : 0);
         if (c->skip_tx > 0) { c->skip_tx--; return 0; }
         if (cn) { c->comp_tx++; c_frame(c, P_COMP, h, 2, out, cn, NULL, 0); }
         else { c->native_tx++; c_frame(c, P_IP, NULL, 0, pkt, len, NULL, 0); }

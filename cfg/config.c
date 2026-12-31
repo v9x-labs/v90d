@@ -92,7 +92,7 @@ const cfg_key_t cfg_keys[] = {
     INT(S_PPP, "echo_interval", echo_interval, 0, 3600),
     ENUM(S_PPP, "mppe", mppe, E_MPPE),
     LIST(S_PPP, "mppe_bits", mppe_bits, E_MPPE_BITS),
-    ONOFF(S_PPP, "deflate", deflate), ONOFF(S_PPP, "mppc", mppc),
+    ONOFF(S_PPP, "deflate", deflate), ONOFF(S_PPP, "mppc", mppc), ONOFF(S_PPP, "bsd", bsd),
     ONOFF(S_PPP, "give_dns", give_dns), ONOFF(S_PPP, "vj", vj), ONOFF(S_PPP, "field_compression", field_compression),
     ONOFF(S_PPP, "mschap1_lm_ok", mschap1_lm_ok),
     ONOFF(S_PPP, "multilink", multilink),
@@ -276,6 +276,7 @@ void cfg_default(cfg_t *c)
     c->mppe_bits     = CFG_MPPE_128 | CFG_MPPE_56 | CFG_MPPE_40;
     c->deflate       = 1;
     c->mppc          = 1;
+    c->bsd           = 1;
     c->give_dns      = 1;
     c->vj            = 1;
     c->field_compression = 1;
@@ -1800,7 +1801,10 @@ int cfg_parse(cfg_t *c, const char *name, const char *text, size_t len,
     if (px.line_of[K_COMPRESSION] && !px.old_comp) {
         if (!px.line_of[K_DEFLATE]) c->deflate = 0;
         if (!px.line_of[K_MPPC]) c->mppc = 0;
+        if (!px.line_of[K_BSD]) c->bsd = 0;
     }
+    /* a file with the other two off and no word of this one wants none */
+    if (!px.line_of[K_BSD] && !c->deflate && !c->mppc) c->bsd = 0;
     port_take(&c->port2, &px.two);
     if (validate(c, msg, &k1, &k2)) {
         lineno = px.line_of[k1];

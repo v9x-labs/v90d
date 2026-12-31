@@ -4,9 +4,10 @@
  * (RFC 1661), PAP (RFC 1334) and CHAP-MD5 (RFC 1994) as authenticator,
  * IPCP (RFC 1332) with the DNS options of RFC 1877. We assign the peer its
  * IP address. Van Jacobson TCP/IP header compression (RFC 1144) each way.
- * Packet compression: CCP (RFC 1962) with PPP Deflate (RFC 1979) and MPPC
- * (RFC 2118), each direction negotiated on its own; and encryption, MPPE
- * (RFC 3078), with or without MPPC inside it. See README.md.
+ * Packet compression: CCP (RFC 1962) with PPP Deflate (RFC 1979), MPPC
+ * (RFC 2118) and BSD Compress (RFC 1977), each direction negotiated on its
+ * own; and encryption, MPPE (RFC 3078), with or without MPPC inside it. See
+ * README.md.
  *
  * Portable C99, no floating point, no allocation, no OS calls.
  * All state lives in a caller-provided ppp_t. The library is not
@@ -42,6 +43,7 @@
 #include "ppp_hdlc.h"
 #include "ppp_deflate.h"
 #include "ppp_mppc.h"
+#include "ppp_bsd.h"
 #include "ppp_crypto.h"
 #include "ppp_mppe.h"
 #include "ppp_vj.h"
@@ -201,12 +203,14 @@ typedef struct {
 #define PPP_LOGIN_NO_ANSWER 3  /* no answer from there: the user table decides */
 
 /* packet compression algorithms; ppp_config_t.comp is a mask of the ones
- * allowed. Where the peer offers both, Deflate is used. */
+ * allowed. Where the peer offers several, Deflate is used before MPPC, and
+ * MPPC before BSD Compress. */
 #define PPP_COMP_NONE     0u
 #define PPP_COMP_DEFLATE  1u   /* RFC 1979 */
 #define PPP_COMP_MPPC     2u   /* RFC 2118 */
 #define PPP_COMP_MPPE     4u   /* RFC 3078 encryption; not a cfg.comp bit, a
                                   marker for the data path and status */
+#define PPP_COMP_BSD      8u   /* RFC 1977 */
 /* Octets per millisecond the compressor is given at the most when
  * ppp_config_t.comp_rate is 0. It bounds the processor time compression
  * can take: ppp_send_ip answers PPP_ERR_FULL while the allowance is used
@@ -265,7 +269,7 @@ typedef struct {
     uint8_t  max_failure;      /* 0 = 5 */
     /* --- packet compression (CCP) --- */
     unsigned comp;             /* PPP_COMP_* mask; 0 = CCP is not spoken
-                                  (Protocol-Reject). Default: both */
+                                  (Protocol-Reject). Default: all */
     uint8_t  encrypt;          /* 0 (default): MPPE on request -- a caller
                                   that asks for it in CCP, after an MS-CHAPv2
                                   login, gets it, and then nothing goes in
@@ -412,7 +416,8 @@ typedef struct {
      * session (PPP_COMP_*): they stay when CCP or the link goes down, so
      * that the figures can be read after the call. */
     uint8_t  comp_tx, comp_rx;          /* towards / from the peer */
-    uint8_t  comp_tx_wbits, comp_rx_wbits;   /* Deflate window, 0 for MPPC */
+    uint8_t  comp_tx_wbits, comp_rx_wbits;   /* Deflate window or BSD Compress code
+                                                size in bits, 0 for MPPC */
     uint32_t comp_tx_in;       /* octets of the IP packets given to the compressor */
     uint32_t comp_tx_out;      /* octets sent for them (information fields) */
     uint32_t comp_tx_native;   /* of those packets, sent uncompressed: no gain */
@@ -518,6 +523,7 @@ typedef struct {
     uint8_t  w_addr, ipcp_closing, addr_naks;
     uint8_t  w_vj;             /* VJ asked for in our next IPCP request */
     uint8_t  pend_vj_slots, pend_vj_cid;   /* the peer's VJ option we Acked (0 slots: none) */
+    uint8_t  pend_addr;        /* the peer's request has the IP-Address option */
     ppp_vj_t vj;               /* the header compression state, both ways */
     uint8_t  vjbuf[PPP_MAX_MRU];
     uint8_t  mssbuf[PPP_MAX_MRU];   /* a SYN being clamped (ppp_mss_clamp) */
@@ -563,7 +569,8 @@ typedef struct {
     uint32_t enc_wait_ms;      /* with encryption required: time in the network
                                   phase without MPPE up; the link ends when it
                                   passes CCP's whole retry span */
-    uint16_t tx_seq, rx_seq;   /* Deflate sequence number / MPPC coherency count */
+    uint16_t tx_seq, rx_seq;   /* sequence number of Deflate and BSD Compress /
+                                  MPPC coherency count */
     uint8_t  rx_wait;          /* out of step: waiting for the peer to start afresh */
     uint8_t  rr_id, rr_tries;
     uint32_t rr_timer;
@@ -573,7 +580,11 @@ typedef struct {
 
     /* compressor (transmit) and decompressor (receive) of the algorithm
      * agreed for each direction, and one packet's worth of work area each */
-    union { ppp_deflate_enc_t d; ppp_mppc_enc_t m; } cenc;
+    union {
+        ppp_deflate_enc_t d;
+        ppp_mppc_enc_t m;
+        struct { ppp_bsd_t s; uint16_t tab[PPP_BSD_TAB(PPP_BSD_TX_BITS)]; } b;
+    } cenc;
     union {
         struct {
             ppp_deflate_dec_t s;
@@ -581,6 +592,7 @@ typedef struct {
                                                     CCP comes up */
         } d;
         ppp_mppc_dec_t m;
+        struct { ppp_bsd_t s; uint16_t tab[PPP_BSD_TAB(PPP_BSD_RX_BITS)]; } b;
     } cdec;
     uint8_t  cbuf_tx[PPP_MAX_MRU + 8], cbuf_rx[PPP_MAX_MRU + 8];
     ppp_mp_t mp;
@@ -607,15 +619,22 @@ struct ppp {
     /* LCP: what the peer's last acceptable request asked for */
     uint16_t pend_mru;
     uint32_t pend_accm, pend_magic;
-    uint8_t  pend_pfc, pend_acfc;
+    uint8_t  pend_pfc, pend_acfc, pend_fcs;
+    uint8_t  pend_pad;         /* its Maximum of Self-Describing-Padding, 0 = not asked for */
+    uint8_t  pend_compound;
     uint8_t  loop_count;
     uint32_t lcp_wait_ms;      /* both MS-CHAP versions allowed: our first LCP
                                   request waits this much longer for the
                                   caller's, which says whether it is Windows 98 */
     /* LCP: in force while Opened */
-    uint16_t peer_mru;
+    uint16_t peer_mru;         /* one less than it asked for where a pad may be added */
     uint32_t tx_accm, peer_magic;
     uint8_t  tx_pfc, tx_acfc, rx_pfc, rx_acfc;
+    uint8_t  tx_pad, tx_compound;  /* pend_pad and pend_compound in force */
+    uint8_t  tx_fcs;           /* the checksums the peer takes (option 9), 0 = the 16-bit one */
+    uint8_t  acked_compound;   /* pend_compound as acked_fcs */
+    uint8_t  acked_fcs;        /* tx_fcs as we Acked it last, until the peer negotiates or
+                                  terminates again: it may be Opened with it when we are not */
     /* multilink: asked for in our request; in the peer's; in force */
     uint16_t w_mrru;           /* our MRRU, 0 = multilink not asked for */
     uint8_t  w_short, w_disc, mrru_naks;

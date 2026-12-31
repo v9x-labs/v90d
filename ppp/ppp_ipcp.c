@@ -84,8 +84,20 @@ static int ipcp_judge(ppp_fsm_t *f, uint8_t type, const uint8_t *val, size_t vle
         b->pend_vj_slots = (uint8_t)(vlen == 4 ? (val[2] >= PPP_VJ_SLOTS ? PPP_VJ_SLOTS : val[2] + 1) : PPP_VJ_SLOTS);
         b->pend_vj_cid = (uint8_t)(vlen == 4 ? val[3] != 0 : 1);
         return PPP_CONF_ACK;
+    case IPCP_OPT_ADDRS:
+        /* The older form, the peer's address and then ours, a 0 asking for
+         * one (RFC 1172 5.1). IP-Address is preferred to it (RFC 1332 3.1). */
+        if (vlen != 8 || b->pend_addr || !b->cfg.peer_ip || !b->our_ip)
+            return PPP_CONF_REJ;
+        if (get32(val) == b->cfg.peer_ip && get32(val + 4) == b->our_ip) {
+            b->pend_peer_ip = b->cfg.peer_ip;
+            return PPP_CONF_ACK;
+        }
+        put32(sugg, b->cfg.peer_ip);
+        put32(sugg + 4, b->our_ip);
+        *slen = 8;
+        return PPP_CONF_NAK;
     default:
-        /* the deprecated IP-Addresses option is not supported */
         return PPP_CONF_REJ;
     }
 }
@@ -97,16 +109,17 @@ static int ipcp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
     size_t pos = 0, vlen;
     uint8_t type;
     const uint8_t *val;
-    int has_addr = 0, r;
+    int r;
 
     b->pend_peer_ip = 0;
+    b->pend_addr = 0;
     b->pend_vj_slots = 0;
     b->pend_vj_cid = 0;
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen))
         if (type == IPCP_OPT_ADDR)
-            has_addr = 1;
+            b->pend_addr = 1;
     r = negotiate(f, ipcp_judge, opts, len, out, max, outlen);
-    if (r == PPP_CONF_ACK && !has_addr && b->cfg.peer_ip != 0) {
+    if (r == PPP_CONF_ACK && !b->pend_addr && !b->pend_peer_ip && b->cfg.peer_ip != 0) {
         /* RFC 1332 3.3: the peer did not ask for an address; a Nak may
          * add the option to tell it which one to use */
         if (f->failures < f->max_failure && max >= 6) {

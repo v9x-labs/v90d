@@ -1,8 +1,8 @@
 /* CCP (RFC 1962) and the compressed data path, session level: the server
  * is driven by a scripted peer with hand-built frames, and what it sends
  * is checked octet by octet. The peer's side of the data is done with the
- * coders of ppp_deflate.c and ppp_mppc.c, which test_deflate, test_mppc
- * and zlib_check.py verify on their own. */
+ * coders of ppp_deflate.c, ppp_mppc.c and ppp_bsd.c, which test_deflate,
+ * test_mppc, test_bsd and zlib_check.py verify on their own. */
 #include <string.h>
 #include "test.h"
 #include "ppp.h"
@@ -58,6 +58,21 @@ static size_t wire_n;
 static frame_t scr;                 /* the server's latest CCP Configure-Request */
 static int scr_new;
 
+static uint8_t peer_pad;            /* the peer asks for Self-Describing-Padding with this maximum */
+static unsigned pads, plain_ends;   /* compressed frames with one pad octet, and with none */
+
+/* As RFC 1570 2.2 has a receiver do it: the last octet says how many are
+ * padding, 1, 2, 3 and so on. We never need more than one. */
+static void unpad(frame_t *f)
+{
+    uint8_t v = f->n ? f->d[f->n - 1] : 0;
+    CHECK(f->n <= S.pend_mru);
+    if (v < 1 || v > peer_pad) { plain_ends++; return; }
+    CHECK_EQ_I(v, 1);
+    pads++;
+    f->n--;
+}
+
 static void pull(void)
 {
     n_out = 0;
@@ -69,6 +84,7 @@ static void pull(void)
             if (ppp_hdlc_parse(dec.buf, dec.len, 1, 1, &f->proto, &off) == 0) {
                 f->n = dec.len - off;
                 memcpy(f->d, dec.buf + off, f->n);
+                if (peer_pad && f->proto == P_COMP) unpad(f);
                 if (f->proto == P_CCP && f->d[0] == PPP_CONF_REQ) {
                     scr = *f;
                     scr_new = 1;
@@ -159,7 +175,8 @@ static void up_mru(const ppp_config_t *c, unsigned mru)
 {
     static const uint8_t pap[] = { 5, 'a','l','i','c','e', 10, 'w','o','n','d','e','r','l','a','n','d' };
     static const uint8_t ip[] = { 3, 6, 10, 0, 0, 2, 2, 6, 0x00, 0x2d, 0x0f, 0x01 };
-    uint8_t lcp[10] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 1, 4, 0, 0 };
+    uint8_t lcp[13] = { 5, 6, 0x11, 0x22, 0x33, 0x44 };
+    size_t n = 6;
     frame_t *cr;
 
     ppp_init(&S, c);
@@ -182,8 +199,9 @@ static void up_mru(const ppp_config_t *c, unsigned mru)
     CHECK(cr != NULL);
     if (!cr) return;
     push_cp(PPP_PROTO_LCP, PPP_CONF_ACK, cr->d[1], cr->d + 4, cr->n - 4);
-    lcp[8] = (uint8_t)(mru >> 8); lcp[9] = (uint8_t)mru;
-    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, mru ? 10 : 6);
+    if (mru) { lcp[n++] = 1; lcp[n++] = 4; lcp[n++] = (uint8_t)(mru >> 8); lcp[n++] = (uint8_t)mru; }
+    if (peer_pad) { lcp[n++] = 10; lcp[n++] = 3; lcp[n++] = peer_pad; }
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp, n);
     push_cp(PPP_PROTO_PAP, 1, 1, pap, sizeof pap);
     pull();
     if (ends_at_login) { CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED); CHECK(!status()->ip_up); return; }
@@ -207,6 +225,7 @@ static void up(const ppp_config_t *c) { up_mru(c, 0); }
 /* the window the server asks for by default: what its decompressor holds */
 #define RXW     PPP_DEFLATE_RX_MAX_WBITS
 #define OBSD    21, 3, 0x2f
+#define O21(b)  21, 3, (uint8_t)(0x20 | (b))
 #define OMPPC   18, 6, 0, 0, 0, 1
 #define OMPPE   18, 6, 0x01, 0, 0, 0x61   /* MPPC, 40 and 128 bit keys, stateless */
 
@@ -230,6 +249,7 @@ typedef struct {
 } case_t;
 
 #define BOTH (PPP_COMP_DEFLATE | PPP_COMP_MPPC)
+#define ALL  (BOTH | PPP_COMP_BSD)
 
 static const case_t cases[] = {
     { "pppd: deflate 15, deflate-draft 15, bsd", BOTH, 0, {
@@ -361,6 +381,38 @@ static const case_t cases[] = {
         { 'P', 10, { O26(15), OMPPC }, PPP_CONF_REJ, 4, { O26(15) } },
         { 'P', 6, { OMPPC }, PPP_CONF_ACK, 6, { OMPPC } },
       }, PPP_COMP_MPPC, PPP_COMP_MPPC, 0, 0, 1 },
+    { "BSD Compress alone, as pppd asks without Deflate: 15 bits down to 14", ALL, 0, {
+        { 'P', 3, { O21(15) }, PPP_CONF_NAK, 3, { O21(14) } },
+        { 'P', 3, { O21(14) }, PPP_CONF_ACK, 3, { O21(14) } },
+        { 'S', 4, { O26(RXW) }, PPP_CONF_REJ, 4, { O26(RXW) } },
+        { 'S', 4, { O24(RXW) }, PPP_CONF_REJ, 4, { O24(RXW) } },
+        { 'S', 6, { OMPPC }, PPP_CONF_REJ, 6, { OMPPC } },
+        { 'S', 3, { O21(10) }, PPP_CONF_ACK, 0, { 0 } },
+      }, PPP_COMP_BSD, PPP_COMP_BSD, 14, 10, 1 },
+    { "BSD Compress: a smaller code size either way", ALL, 0, {
+        { 'P', 3, { O21(9) }, PPP_CONF_ACK, 3, { O21(9) } },
+        { 'S', 4, { O26(RXW) }, PPP_CONF_NAK, 3, { O21(12) } },
+        { 'S', 4, { O24(RXW) }, PPP_CONF_NAK, 3, { O21(12) } },
+        { 'S', 6, { OMPPC }, PPP_CONF_NAK, 3, { O21(12) } },
+        { 'S', 3, { O21(10) }, PPP_CONF_NAK, 3, { O21(9) } },
+        { 'S', 3, { O21(9) }, PPP_CONF_ACK, 0, { 0 } },
+      }, PPP_COMP_BSD, PPP_COMP_BSD, 9, 9, 1 },
+    { "BSD Compress: not valid, and a Nak for more than we have", PPP_COMP_BSD, 0, {
+        { 'P', 3, { 21, 3, 0x28 }, PPP_CONF_NAK, 3, { O21(14) } },      /* 8 bits */
+        { 'P', 3, { 21, 3, 0x4c }, PPP_CONF_NAK, 3, { O21(14) } },      /* version 2 */
+        { 'P', 4, { 21, 4, 0x2c, 0 }, PPP_CONF_NAK, 3, { O21(14) } },
+        { 'P', 2, { 21, 2 }, PPP_CONF_NAK, 3, { O21(14) } },
+        { 'P', 3, { O21(16) }, PPP_CONF_NAK, 3, { O21(14) } },
+        { 'S', 3, { O21(10) }, PPP_CONF_NAK, 3, { O21(12) } },
+        { 'S', 0, { 0 }, PPP_CONF_ACK, 0, { 0 } },
+        { 'P', 3, { O21(12) }, PPP_CONF_ACK, 3, { O21(12) } },
+      }, PPP_COMP_BSD, PPP_COMP_NONE, 12, 0, 1 },
+    { "BSD Compress after the others", ALL, 0, {
+        { 'P', 9, { O21(12), OMPPC }, PPP_CONF_REJ, 3, { O21(12) } },
+        { 'P', 7, { O21(12), O24(15) }, PPP_CONF_REJ, 3, { O21(12) } },
+        { 'P', 4, { O24(15) }, PPP_CONF_ACK, 4, { O24(15) } },
+        { 'S', 4, { O26(RXW) }, PPP_CONF_ACK, 0, { 0 } },
+      }, PPP_COMP_DEFLATE, PPP_COMP_DEFLATE, 15, RXW, 1 },
 };
 
 static int same(const frame_t *f, const uint8_t *o, size_t n)
@@ -406,8 +458,8 @@ static void run_case(const case_t *c)
     CHECK_EQ_I(status()->ccp_state == PPP_FSM_OPENED, c->opened);
     CHECK_EQ_I(status()->comp_tx, c->opened ? c->tx : 0);
     CHECK_EQ_I(status()->comp_rx, c->opened ? c->rx : 0);
-    if (c->opened && c->tx == PPP_COMP_DEFLATE) CHECK_EQ_I(status()->counters.comp_tx_wbits, c->tx_w);
-    if (c->opened && c->rx == PPP_COMP_DEFLATE) CHECK_EQ_I(status()->counters.comp_rx_wbits, c->rx_w);
+    if (c->opened && c->tx != PPP_COMP_MPPC && c->tx) CHECK_EQ_I(status()->counters.comp_tx_wbits, c->tx_w);
+    if (c->opened && c->rx != PPP_COMP_MPPC && c->rx) CHECK_EQ_I(status()->counters.comp_rx_wbits, c->rx_w);
     CHECK_EQ_I(status()->ip_up, 1);
     if (bad) printf("  case \"%s\": step %d\n", c->name, bad % 10);
 }
@@ -497,6 +549,8 @@ static int peer_recv_deflate(const frame_t *f)
     memcpy(dbuf, cbuf + 1, (size_t)r - 1);
     return r - 1;
 }
+
+static void up_login(int must, unsigned lens);
 
 static void tick(uint32_t ms)
 {
@@ -610,6 +664,153 @@ static void test_deflate_data(void)
         push2(P_COMP, h, 2, cbuf, cn);
         CHECK(ip_len == 700 && memcmp(ip_got, pkt, 700) == 0);
     }
+}
+
+/* ---- BSD Compress (RFC 1977) ---- */
+static ppp_bsd_t pbenc, pbdec;
+static uint16_t pbenc_tab[PPP_BSD_TAB(16)], pbdec_tab[PPP_BSD_TAB(16)];
+
+static void bsd_open(int to, int from)
+{
+    const uint8_t ask[] = { O21(to) }, nak[] = { O21(from) };
+    ppp_config_t cfg;
+
+    base_cfg(&cfg);
+    cfg.comp = PPP_COMP_BSD;
+    up(&cfg);
+    CHECK(scr_new && scr.n == 7 && scr.d[4] == 21);
+    if (from != PPP_BSD_RX_BITS) { push_cp(P_CCP, PPP_CONF_NAK, scr.d[1], nak, 3); pull(); }
+    push_cp(P_CCP, PPP_CONF_ACK, scr.d[1], scr.d + 4, scr.n - 4);
+    push_cp(P_CCP, PPP_CONF_REQ, 7, ask, 3);
+    pull();
+    scr_new = 0;
+    CHECK_EQ_I(status()->comp_tx, PPP_COMP_BSD); CHECK_EQ_I(status()->comp_rx, PPP_COMP_BSD);
+    CHECK_EQ_I(status()->counters.comp_tx_wbits, to); CHECK_EQ_I(status()->counters.comp_rx_wbits, from);
+    ppp_bsd_init(&pbenc, pbenc_tab, from);
+    ppp_bsd_init(&pbdec, pbdec_tab, to);
+    ptx_seq = prx_seq = 0;
+}
+
+static void peer_send_bsd(const uint8_t *pkt, size_t n, int lose)
+{
+    static const uint8_t pf[1] = { 0x21 };
+    uint8_t h[2] = { (uint8_t)(ptx_seq >> 8), (uint8_t)ptx_seq };
+    size_t cn = ppp_bsd_compress(&pbenc, pbenc_tab, pf, 1, pkt, n, cbuf, n > 3 ? n - 3 : 0);
+
+    ptx_seq++;
+    if (lose) return;
+    if (cn) push2(P_COMP, h, 2, cbuf, cn);
+    else push(PPP_PROTO_IP, pkt, n);
+}
+
+static int peer_recv_bsd(const frame_t *f)
+{
+    static const uint8_t pf[1] = { 0x21 };
+    int r;
+
+    if (f->proto == PPP_PROTO_IP) {
+        ppp_bsd_compress(&pbdec, pbdec_tab, pf, 1, f->d, f->n, NULL, 0);
+        prx_seq++;
+        memcpy(dbuf, f->d, f->n);
+        return (int)f->n;
+    }
+    if (f->proto != P_COMP || f->n < 3 || (((unsigned)f->d[0] << 8) | f->d[1]) != prx_seq) return -1;
+    r = ppp_bsd_decompress(&pbdec, pbdec_tab, f->d + 2, f->n - 2, cbuf, sizeof cbuf);
+    if (r < 1 || cbuf[0] != 0x21) return -1;        /* one octet (RFC 1977 2.1) */
+    prx_seq++;
+    memcpy(dbuf, cbuf + 1, (size_t)r - 1);
+    return r - 1;
+}
+
+static void test_bsd(void)
+{
+    static uint8_t pkt[1500];
+    static const int size[][2] = { { 9, 9 }, { 12, 10 }, { 14, 10 } };
+    gen_t g;
+    frame_t *f;
+    uint8_t id;
+    int i, k;
+
+    /* both ways over text, noise and text again: packets in their native
+     * form count on both sides, and the dictionaries are cleared together */
+    for (k = 0; k < 3; k++) {
+        unsigned long native = 0;
+        bsd_open(size[k][0], size[k][1]);
+        gen_init(&g, 91 + (uint32_t)k);
+        for (i = 0; i < 600; i++) {
+            const int kind = i / 50 % 3 == 1 ? GEN_RANDOM : GEN_HTML;
+            const size_t n = i % 7 == 0 ? 1500 : 40 + (size_t)(gen_next(&g) % 1400);
+            mk(&g, kind, pkt, n);
+            f = server_send(pkt, n);
+            if (!f) break;
+            native += f->proto == PPP_PROTO_IP;
+            CHECK(f->proto == PPP_PROTO_IP || f->n < n);
+            CHECK(peer_recv_bsd(f) == (int)n && memcmp(dbuf, pkt, n) == 0);
+            mk(&g, kind, pkt, n);
+            ip_len = 0;
+            peer_send_bsd(pkt, n, 0);
+            CHECK(ip_len == n && memcmp(ip_got, pkt, n) == 0);
+        }
+        CHECK_EQ_I(ip_count, 600);
+        CHECK(native >= 100); CHECK_EQ_I(status()->counters.comp_tx_native, native);
+        CHECK_EQ_I(status()->counters.comp_rx_errors, 0);
+        CHECK(pbenc.clears > 0 && pbdec.clears > 0);
+    }
+
+    /* one lost packet: Reset-Request, all that comes is discarded, also
+     * when it is asked again; then number 0 and an empty dictionary */
+    mk(&g, GEN_HTML, pkt, 800); peer_send_bsd(pkt, 800, 1);
+    mk(&g, GEN_HTML, pkt, 800); peer_send_bsd(pkt, 800, 0);
+    pull();
+    f = find(P_CCP, RESET_REQ);
+    CHECK(f && f->n == 4);
+    id = f ? f->d[1] : 0;
+    k = ip_count;
+    mk(&g, GEN_HTML, pkt, 800); peer_send_bsd(pkt, 800, 0);
+    pull();
+    CHECK_EQ_I(n_out, 0); CHECK_EQ_I(ip_count, k);
+    tick(3100); pull();
+    f = find(P_CCP, RESET_REQ);
+    CHECK(f && f->d[1] == id);
+    push_cp(P_CCP, RESET_ACK, (uint8_t)(id + 1), NULL, 0);
+    peer_send_bsd(pkt, 800, 0);
+    CHECK_EQ_I(ip_count, k);
+    ppp_bsd_reset(&pbenc, pbenc_tab); ptx_seq = 0;
+    push_cp(P_CCP, RESET_ACK, id, NULL, 0);
+    for (i = 0; i < 5; i++) {
+        mk(&g, GEN_HTML, pkt, 800); ip_len = 0;
+        peer_send_bsd(pkt, 800, 0);
+        CHECK(ip_len == 800 && memcmp(ip_got, pkt, 800) == 0);
+    }
+    /* a damaged one with the right number */
+    {
+        uint8_t junk[20];
+        bsd_open(14, 10);
+        memset(junk, 0xff, sizeof junk);        /* code 511: not in an empty dictionary */
+        junk[0] = junk[1] = 0;
+        push(P_COMP, junk, sizeof junk);
+        pull();
+        f = find(P_CCP, RESET_REQ);
+        CHECK(f && f->n == 4);
+        if (f) push_cp(P_CCP, RESET_ACK, f->d[1], NULL, 0);
+        ip_len = 0;
+        peer_send_bsd(pkt, 800, 0);
+        CHECK_EQ_I(ip_len, 800);
+    }
+    /* the other direction: every Reset-Request is answered */
+    push_cp(P_CCP, RESET_REQ, 0x5a, NULL, 0);
+    push_cp(P_CCP, RESET_REQ, 0x5a, NULL, 0);
+    pull();
+    CHECK_EQ_I(count(P_CCP), 2);
+    f = find(P_CCP, RESET_ACK);
+    CHECK(f && f->d[1] == 0x5a && f->n == 4);
+    ppp_bsd_reset(&pbdec, pbdec_tab); prx_seq = 0;
+    for (i = 0; i < 4; i++) {
+        mk(&g, GEN_TEXT, pkt, 700);
+        f = server_send(pkt, 700);
+        CHECK(f && peer_recv_bsd(f) == 700 && memcmp(dbuf, pkt, 700) == 0);
+    }
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
 }
 
 /* ---- what goes compressed and what does not ---- */
@@ -1507,21 +1708,92 @@ static void test_comp_queue(void)
     CHECK_EQ_I(sent, 5);
 }
 
+/* CCP packets of the server with this code in ms, looked at every second */
+static int ccp_sent(uint8_t code, uint32_t ms)
+{
+    int k = 0;
+    for (uint32_t t = 0; t < ms; t += 1000) {
+        tick(1000);
+        pull();
+        for (int i = 0; i < n_out; i++) k += out[i].proto == P_CCP && out[i].d[0] == code;
+    }
+    return k;
+}
+
+/* Windows without MPPC on our side: it rejects Deflate and ends CCP before it
+ * was Opened. Our side ends as well, and a later request starts CCP anew. */
+static void test_ended_early(void)
+{
+    static const uint8_t m[] = { OMPPC }, d[] = { O26(15) }, cut[] = { 5, 9, 0, 9 };
+    static uint8_t pkt[600];
+    ppp_config_t cfg;
+    frame_t *f;
+    int acked;
+
+    for (acked = 0; acked < 2; acked++) {
+        base_cfg(&cfg);
+        cfg.comp = PPP_COMP_DEFLATE;
+        up(&cfg);
+        CHECK(scr_new);
+        push_cp(P_CCP, PPP_CONF_REQ, 1, m, sizeof m); pull();
+        CHECK(find(P_CCP, PPP_CONF_REJ) != NULL);
+        push_cp(P_CCP, PPP_CONF_REJ, scr.d[1], scr.d + 4, scr.n - 4); pull();
+        CHECK(find(P_CCP, PPP_CONF_REQ) != NULL);
+        push(P_CCP, cut, sizeof cut); pull();               /* its Length is more than there is */
+        CHECK_EQ_I(count(P_CCP), 0);
+        push_cp(P_CCP, PPP_TERM_REQ, 9, NULL, 0); pull();
+        CHECK((f = find(P_CCP, PPP_TERM_ACK)) != NULL && f->d[1] == 9);
+        CHECK((f = find(P_CCP, PPP_TERM_REQ)) != NULL);
+        CHECK(!find(P_CCP, PPP_CONF_REQ));
+        if (acked) {
+            if (f) push_cp(P_CCP, PPP_TERM_ACK, f->d[1], NULL, 0);
+            scr_new = 0;
+            tick(40000); pull();
+            CHECK_EQ_I(count(P_CCP), 0);
+        } else {
+            scr_new = 0;
+            CHECK_EQ_I(ccp_sent(PPP_TERM_REQ, 40000), 1);   /* Max-Terminate is 2 */
+        }
+        CHECK(!scr_new);
+        CHECK_EQ_I(status()->ip_up, 1);
+        CHECK((f = server_send(pkt, 600)) != NULL && f->proto == PPP_PROTO_IP);
+        push_cp(P_CCP, PPP_CONF_REQ, 10, d, sizeof d); pull();
+        CHECK(find(P_CCP, PPP_CONF_ACK) != NULL);
+        CHECK(scr_new);
+        push_cp(P_CCP, PPP_CONF_ACK, scr.d[1], scr.d + 4, scr.n - 4); pull();
+        CHECK_EQ_I(status()->comp_tx, PPP_COMP_DEFLATE);
+    }
+
+    /* encryption required: the request goes on, and the link ends without it */
+    up_login(2, 0);
+    push_cp(P_CCP, PPP_TERM_REQ, 9, NULL, 0); pull();
+    CHECK(!find(P_CCP, PPP_TERM_REQ));
+    CHECK(ccp_sent(PPP_CONF_REQ, 7000) > 0);
+    tick(40000);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+}
+
 /* ---- the peer's MRU (RFC 1661 6.1) holds for compressed packets too ---- */
 static void test_mru(void)
 {
     static uint8_t pkt[1500];
     gen_t g;
     frame_t *f;
+    static const uint8_t pad[] = { 0, 1, 8, 255 };
     int alg, i, r, native = 0;
+    unsigned k;
 
-    for (alg = PPP_COMP_DEFLATE; alg <= (int)PPP_COMP_MPPC; alg++) {
+    for (k = 0; k < 2 * sizeof pad; k++) {
+        size_t most = k < 2 ? 296 : 295;    /* room for the pad octet */
+        alg = k & 1 ? PPP_COMP_MPPC : PPP_COMP_DEFLATE;
+        peer_pad = pad[k / 2];
+        pads = plain_ends = 0;
         ccp_open((unsigned)alg, 15, 296);
         mppc_wait = 0;
-        gen_init(&g, 600 + (uint32_t)alg);
-        CHECK_EQ_I(ppp_send_ip(&S, pkt, 297), PPP_ERR_SIZE);
+        gen_init(&g, 600 + k);
+        CHECK_EQ_I(ppp_send_ip(&S, pkt, most + 1), PPP_ERR_SIZE);
         for (i = 0; i < 400; i++) {
-            size_t n = i % 3 ? 296 : 280 + (size_t)(gen_next(&g) % 17);
+            size_t n = i % 3 ? most : most - (size_t)(gen_next(&g) % 17);
             mk(&g, i % 4 == 3 ? GEN_RANDOM : i % 4 == 2 ? GEN_BINARY : GEN_HTML, pkt, n);
             f = server_send(pkt, n);
             if (!f) break;
@@ -1532,7 +1804,9 @@ static void test_mru(void)
             CHECK(r == (int)n && memcmp(dbuf, pkt, n) == 0);
         }
         CHECK(native > 50);
+        if (peer_pad > 1) CHECK(pads > 0 && plain_ends > 0);
     }
+    peer_pad = 0;
 }
 
 /* ---- the bound on the work per unit of time ---- */
@@ -4048,11 +4322,13 @@ int main(void)
     test_both_garbage();
     test_step_receiver();
     test_deflate_data();
+    test_bsd();
     test_only_ip_is_compressed();
     test_deflate_reset();
     test_deflate_window();
     test_reset_queue();
     test_down_up();
+    test_ended_early();
     test_mppc_data();
     test_mppc_reset_idle();
     test_comp_queue();

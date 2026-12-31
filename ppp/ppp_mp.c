@@ -279,7 +279,7 @@ static size_t mp_queued(const ppp_t *l)
 }
 
 /* Whether this link can take a packet of n octets now, at the worst with
- * every one escaped, and the headers, FCS and flag of its fragments. */
+ * every one escaped, and the headers, FCS, pad and flag of its fragments. */
 static int mp_usable(const ppp_bundle_t *b, const ppp_t *l, size_t n, size_t reserve)
 {
     /* RFC 1990 section 6: a fragment goes out on the first link before any
@@ -288,7 +288,7 @@ static int mp_usable(const ppp_bundle_t *b, const ppp_t *l, size_t n, size_t res
         return 0;
     if (b->tx_alg != PPP_COMP_NONE && l->comp_queue && mp_queued(l) > l->comp_queue)
         return 0;
-    return mp_queued(l) + 2 * (n + 10 * (n / mp_most(l) + 1)) + 2 + reserve <= PPP_TX_BUF;
+    return mp_queued(l) + 2 * (n + (11 + fcs_more(l)) * (n / mp_most(l) + 1)) + 2 + reserve <= PPP_TX_BUF;
 }
 
 int mp_room(const ppp_bundle_t *b, size_t n)

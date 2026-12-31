@@ -323,6 +323,12 @@ static void test_values(void)
     CHECK(has(html, "<tr><th>PPP compression</th><td>on</td></tr>"));
     CHECK(has(html, "<tr><th>Compressed to caller</th><td>Deflate: 322830 octets sent as 93219 (3.4 to 1)</td></tr>"));
     CHECK(has(html, "<tr><th>Compressed from caller</th><td>MPPC: 2449 octets received as 1000 (2.4 to 1)</td></tr>"));
+    s.ppp_comp_tx = s.ppp_comp_rx = ST_COMP_BSD;
+    CHECK(status_render_json(&s, json, sizeof json) > 0);
+    CHECK(json_ok(json));
+    CHECK(has(json, "\"comp_tx\":\"bsd\",\"comp_rx\":\"bsd\","));
+    CHECK(status_render_html(&s, html, sizeof html) > 0);
+    CHECK(has(html, "<tr><th>Compressed to caller</th><td>BSD Compress: 322830 octets sent as 93219 (3.4 to 1)</td></tr>"));
     /* agreed and nothing through it yet: no ratio to show */
     s.comp_tx_in = s.comp_tx_out = 0; s.ppp_comp_tx = 77;
     CHECK(status_render_html(&s, html, sizeof html) > 0);

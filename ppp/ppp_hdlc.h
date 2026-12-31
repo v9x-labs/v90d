@@ -14,6 +14,8 @@
 #define PPP_ESCAPE    0x7d
 #define PPP_FCS_INIT  0xffffu   /* initial FCS value */
 #define PPP_FCS_GOOD  0xf0b8u   /* FCS after running over data plus FCS */
+#define PPP_FCS32_INIT  0xffffffffu
+#define PPP_FCS32_GOOD  0xdebb20e3u
 
 #define PPP_MAX_MRU   1500
 /* The largest decoded frame: 2 octets address and control, 2 protocol, the
@@ -25,6 +27,9 @@
 /* Run the FCS-16 over n octets, continuing from fcs (start: PPP_FCS_INIT).
  * The transmitted FCS is the ones complement, least significant octet first. */
 uint16_t ppp_fcs16(uint16_t fcs, const uint8_t *p, size_t n);
+
+/* The FCS-32 (RFC 1662 C.3) in the same way, from PPP_FCS32_INIT. */
+uint32_t ppp_fcs32(uint32_t fcs, const uint8_t *p, size_t n);
 
 /* Encode one frame. The frame content is the concatenation of a[0..alen)
  * and b[0..blen) (either may be empty); the FCS is computed and appended.
@@ -58,6 +63,9 @@ void ppp_hdlc_tx_begin(ppp_hdlc_tx_t *tx, uint8_t *out, size_t max,
                        uint32_t accm, int open_flag);
 void ppp_hdlc_tx_add(ppp_hdlc_tx_t *tx, const uint8_t *p, size_t n);
 size_t ppp_hdlc_tx_end(ppp_hdlc_tx_t *tx);
+/* The same with the FCS field given: n octets as they go on the line, 0 for
+ * a frame without one. */
+size_t ppp_hdlc_tx_end_with(ppp_hdlc_tx_t *tx, const uint8_t *fcs, size_t n);
 
 typedef struct {
     /* configuration; may be changed between frames */

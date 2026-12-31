@@ -583,7 +583,7 @@ int main(int argc, char **argv)
     run_ms(4000);                                       /* the last seconds of a call are not in its figures */
 
     /* 3. the settings form during the call: accepted, written once the line is free */
-    body = "number=42&busy_chance=0&service=archive&deflate=0&mppc=0";
+    body = "number=42&busy_chance=0&service=archive&deflate=0&mppc=0&bsd=0";
     snprintf(post, sizeof post, "POST /settings HTTP/1.0\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
              (int)strlen(body), body);
     CHECK(http(post, resp, sizeof resp) > 0);
@@ -645,7 +645,7 @@ int main(int argc, char **argv)
      * our socket), and the answer goes back as if that server had given it */
     CHECK(file_has(conf, "service = archive"));
     CHECK(file_has(conf, "v92 = on"));
-    CHECK(file_has(conf, "deflate = off") && file_has(conf, "mppc = off"));
+    CHECK(file_has(conf, "deflate = off") && file_has(conf, "mppc = off") && file_has(conf, "bsd = off"));
     CHECK(http("GET /status.json HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     CHECK(strstr(resp, "\"service\":\"archive\"") != NULL);
     CHECK(strstr(resp, "\"v92\":true") != NULL);

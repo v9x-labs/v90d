@@ -27,6 +27,23 @@ uint16_t ppp_fcs16(uint16_t fcs, const uint8_t *p, size_t n)
     return (uint16_t)f;
 }
 
+/* FCS-32, polynomial 0x04c11db7, least significant bit first (reflected
+ * constant 0xedb88320), four bits at a time */
+uint32_t ppp_fcs32(uint32_t fcs, const uint8_t *p, size_t n)
+{
+    static const uint32_t t[16] = {
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c
+    };
+
+    while (n--) {
+        fcs ^= *p++;
+        fcs = (fcs >> 4) ^ t[fcs & 15];
+        fcs = (fcs >> 4) ^ t[fcs & 15];
+    }
+    return fcs;
+}
+
 /* flag or escape */
 static inline int is_special(uint8_t b)
 {
@@ -106,6 +123,13 @@ size_t ppp_hdlc_tx_end(ppp_hdlc_tx_t *tx)
 {
     size_t n = tx_finish(tx);
     return n <= tx->max ? n : 0;
+}
+
+size_t ppp_hdlc_tx_end_with(ppp_hdlc_tx_t *tx, const uint8_t *fcs, size_t n)
+{
+    ppp_hdlc_tx_add(tx, fcs, n);
+    tx_put(tx, PPP_FLAG);
+    return tx->n <= tx->max ? tx->n : 0;
 }
 
 size_t ppp_hdlc_encoded_size(const uint8_t *a, size_t alen,

@@ -13,6 +13,12 @@
 #define LCP_OPT_MAGIC    5
 #define LCP_OPT_PFC      7
 #define LCP_OPT_ACFC     8
+#define LCP_OPT_FCS      9   /* FCS-Alternatives (RFC 1570 2.1), and its bits: */
+#define FCS_NULL         1u
+#define FCS_16           2u
+#define FCS_32           4u
+#define LCP_OPT_PAD      10  /* Self-Describing-Padding (RFC 1570 2.2) */
+#define LCP_OPT_COMPOUND 15  /* Compound-Frames (RFC 1570 2.4) */
 #define LCP_OPT_MRRU     17  /* Multilink's MRU (RFC 1990 5.1.1) */
 #define LCP_OPT_SHORT    18  /* 12-bit sequence numbers (RFC 1990 5.1.2) */
 #define LCP_OPT_DISC     19  /* Endpoint Discriminator (RFC 1990 5.1.3) */
@@ -24,6 +30,7 @@
 #define LCP_IDENT        12  /* Identification (RFC 1570 1.1) */
 #define LCP_TIME_LEFT    13  /* Time-Remaining (RFC 1570 1.2) */
 /* IPCP options (RFC 1332 section 3, RFC 1877 section 1) */
+#define IPCP_OPT_ADDRS   1   /* IP-Addresses, both in one (RFC 1172 5.1) */
 #define IPCP_OPT_COMP    2   /* IP-Compression-Protocol (RFC 1332 3.2) */
 #define IPCP_OPT_ADDR    3
 #define IPCP_OPT_DNS1    129
@@ -43,15 +50,19 @@
 #define CHAP_ALG_MSCHAP2 0x81
 
 /* CCP codes beyond the common seven (RFC 1962 section 3) and the options
- * we know (RFC 1962 section 4, RFC 2118 section 2, RFC 1979 section 3; 24
- * is the number PPP Deflate had in its draft, still offered by pppd) */
+ * we know (RFC 1962 section 4, RFC 2118 section 2, RFC 1979 section 3, RFC
+ * 1977 section 3; 24 is the number PPP Deflate had in its draft, still
+ * offered by pppd) */
 #define CCP_RESET_REQ    14
 #define CCP_RESET_ACK    15
 #define CCP_OPT_MPPC     18
+#define CCP_OPT_BSD      21
 #define CCP_OPT_DEFLATE_DRAFT 24
 #define CCP_OPT_DEFLATE  26
 #define DEFLATE_METHOD   8   /* RFC 1979 section 3 */
 #define MPPC_BIT         1u  /* RFC 2118 section 2 */
+#define BSD_VERSION      0x20u   /* RFC 1977 section 3: version 1 in the upper three
+                                    bits, the code size in the others */
 /* RFC 3078 MPPE bits in the same option 18. We offer and accept one key
  * length, in either mode: 128-bit, or for a peer that has only shorter
  * keys the strongest of 56 and 40 it has (Windows 9x/ME without the
@@ -71,6 +82,19 @@
 static inline uint16_t get16(const uint8_t *p)
 {
     return (uint16_t)(((unsigned)p[0] << 8) | p[1]);
+}
+
+/* With the peer's FCS-Alternatives in opts (0: none), the control and login
+ * packets towards it have the 32-bit FCS: it does not take the 16-bit one. */
+static inline int fcs_is_32(unsigned opts)
+{
+    return (opts & (FCS_16 | FCS_32)) == FCS_32;
+}
+
+/* octets that the FCS field may have on this link beyond the usual two */
+static inline size_t fcs_more(const ppp_t *p)
+{
+    return fcs_is_32(p->tx_fcs) ? 2 : 0;
 }
 
 /* encryption required: by the settings, or by this login */
@@ -181,6 +205,7 @@ void ccp_tick(ppp_bundle_t *b, uint32_t ms);
 extern const ppp_fsm_ops_t ccp_ops;
 void ccp_start(ppp_bundle_t *b);
 int ccp_repeated(ppp_bundle_t *b, const uint8_t *info, size_t n);
+int ccp_ended(const ppp_bundle_t *b, const uint8_t *info, size_t n);
 void ccp_prescan(ppp_bundle_t *b, const uint8_t *info, size_t n);
 
 /* ppp_data.c */

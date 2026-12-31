@@ -1,5 +1,5 @@
-/* CCP (RFC 1962) with Deflate (RFC 1979), MPPC (RFC 2118) and MPPE
- * (RFC 3078) negotiation, and the reset exchange. */
+/* CCP (RFC 1962) with Deflate (RFC 1979), MPPC (RFC 2118), BSD Compress
+ * (RFC 1977) and MPPE (RFC 3078) negotiation, and the reset exchange. */
 #include "ppp_int.h"
 
 /* ---------------------------------------------------------------- */
@@ -12,17 +12,17 @@
  * out different, or one of them empty.
  *
  * Our request carries one algorithm at a time: PPP Deflate, then the same
- * under its draft number, then MPPC, each dropped when the peer rejects
- * it; in the end an empty request (nothing compressed towards us). That
+ * under its draft number, then MPPC, then BSD Compress, each dropped when
+ * the peer rejects it; in the end an empty request (nothing compressed towards us). That
  * way an Ack never leaves open which algorithm the peer will use.
  *
  * Of the peer's request we take one option: Deflate before Deflate under
- * the draft number before MPPC. Everything else in it is rejected, so the
+ * the draft number before MPPC before BSD Compress. Everything else in it is rejected, so the
  * peer comes back with that one alone and gets its Ack. */
 
 static unsigned comp_of(unsigned opt)
 {
-    return opt == CCP_OPT_MPPC ? PPP_COMP_MPPC : opt ? PPP_COMP_DEFLATE : PPP_COMP_NONE;
+    return opt == CCP_OPT_MPPC ? PPP_COMP_MPPC : opt == CCP_OPT_BSD ? PPP_COMP_BSD : opt ? PPP_COMP_DEFLATE : PPP_COMP_NONE;
 }
 
 /* MPPE key lengths, strongest first: the strength of a key bit, and the
@@ -149,14 +149,14 @@ int mppe_hold(const ppp_bundle_t *b)
 
 unsigned cw_bit(unsigned opt)
 {
-    return opt == CCP_OPT_DEFLATE ? 1u : opt == CCP_OPT_DEFLATE_DRAFT ? 2u : 4u;
+    return opt == CCP_OPT_DEFLATE ? 1u : opt == CCP_OPT_DEFLATE_DRAFT ? 2u : opt == CCP_OPT_MPPC ? 4u : 8u;
 }
 
 /* the next algorithm to ask the peer for, 0 when none is left */
 static void ccp_pick(ppp_bundle_t *b)
 {
-    static const uint8_t order[3] = { CCP_OPT_DEFLATE, CCP_OPT_DEFLATE_DRAFT, CCP_OPT_MPPC };
-    int i;
+    static const uint8_t order[] = { CCP_OPT_DEFLATE, CCP_OPT_DEFLATE_DRAFT, CCP_OPT_MPPC, CCP_OPT_BSD };
+    unsigned i;
 
     b->cw_opt = 0;
     b->cw_naks = 0;
@@ -170,13 +170,15 @@ static void ccp_pick(ppp_bundle_t *b)
         b->cw_opt = CCP_OPT_MPPC;
         return;
     }
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < sizeof order; i++) {
         unsigned opt = order[i];
         int want = (comp_allowed(b) & comp_of(opt)) != 0;
         if (mppe_want(b))
             want = 0;               /* MPPE or nothing */
         if (want && !(b->cw_tried & cw_bit(opt))) {
             b->cw_opt = opt;
+            if (opt == CCP_OPT_BSD)
+                b->cw_wbits = PPP_BSD_RX_BITS;
             return;
         }
     }
@@ -218,6 +220,12 @@ static size_t ccp_build_cr(ppp_fsm_t *f, uint8_t *o, size_t max)
         put32(o + 2, b->cw_mppe ? (b->mppe_key | (b->cw_mppe_h ? MPPE_BIT_H : 0) | (b->cw_mppc ? MPPC_BIT : 0))
                                 : MPPC_BIT);
         return 6;
+    }
+    if (b->cw_opt == CCP_OPT_BSD) {
+        o[0] = CCP_OPT_BSD;
+        o[1] = 3;
+        o[2] = (uint8_t)(BSD_VERSION | b->cw_wbits);
+        return 3;
     }
     if (b->cw_opt) {
         /* RFC 1979 section 3: window (log2 - 8) and method in one octet,
@@ -308,6 +316,19 @@ static int ccp_judge(ppp_fsm_t *f, uint8_t type, const uint8_t *val, size_t vlen
         *slen = 4;
         return PPP_CONF_NAK;
     }
+    if (type == CCP_OPT_BSD) {
+        /* RFC 1977 section 3: both ends use the code size agreed exactly,
+         * so a larger one than we have tables for is Nak'd toward ours */
+        const unsigned bits = vlen == 1 ? val[0] ^ BSD_VERSION : 0;
+        if (bits >= PPP_BSD_MIN_BITS && bits <= PPP_BSD_TX_BITS) {
+            b->cpend_opt = type;
+            b->cpend_wbits = (uint8_t)bits;
+            return PPP_CONF_ACK;
+        }
+        sugg[0] = BSD_VERSION | PPP_BSD_TX_BITS;
+        *slen = 1;
+        return PPP_CONF_NAK;
+    }
     /* PPP Deflate. The window is the most the peer's decompressor holds;
      * we may use less (RFC 1979 section 3), so any valid size is fine. */
     if (vlen == 2 && (val[0] & 0x0f) == DEFLATE_METHOD && val[1] == 0 &&
@@ -340,11 +361,12 @@ static int ccp_recv_cr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
     while (ppp_fsm_next_option(opts, len, &pos, &type, &val, &vlen)) {
         int r = 0;
 
-        if (type == CCP_OPT_DEFLATE && (comp_allowed(b) & PPP_COMP_DEFLATE)) r = 3;
-        else if (type == CCP_OPT_DEFLATE_DRAFT && (comp_allowed(b) & PPP_COMP_DEFLATE)) r = 2;
-        else if (type == CCP_OPT_MPPC && vlen == 4 && mppe_asks(b, get32(val))) r = 4;  /* encryption first */
+        if (type == CCP_OPT_DEFLATE && (comp_allowed(b) & PPP_COMP_DEFLATE)) r = 4;
+        else if (type == CCP_OPT_DEFLATE_DRAFT && (comp_allowed(b) & PPP_COMP_DEFLATE)) r = 3;
+        else if (type == CCP_OPT_MPPC && vlen == 4 && mppe_asks(b, get32(val))) r = 5;  /* encryption first */
         else if (type == CCP_OPT_MPPC && vlen == 4 &&
-                 ((comp_allowed(b) & PPP_COMP_MPPC) || mppe_want(b))) r = 1;
+                 ((comp_allowed(b) & PPP_COMP_MPPC) || mppe_want(b))) r = 2;
+        else if (type == CCP_OPT_BSD && (comp_allowed(b) & PPP_COMP_BSD)) r = 1;
         if (r > rank) {
             rank = r;
             b->cchosen = type;
@@ -387,14 +409,20 @@ static void ccp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
                 ccp_drop_wish(b);
             continue;
         }
-        if (type != CCP_OPT_MPPC && vlen == 2 && (val[0] & 0x0f) == DEFLATE_METHOD &&
+        if (type == CCP_OPT_BSD && vlen == 1 && (val[0] ^ BSD_VERSION) >= PPP_BSD_MIN_BITS &&
+            (val[0] ^ BSD_VERSION) <= PPP_BSD_RX_BITS) {
+            /* the peer compresses with shorter codes than we asked for */
+            b->cw_wbits = val[0] ^ BSD_VERSION;
+            if (++b->cw_naks > CW_NAK_LIMIT)
+                ccp_drop_wish(b);
+        } else if (type != CCP_OPT_MPPC && type != CCP_OPT_BSD && vlen == 2 && (val[0] & 0x0f) == DEFLATE_METHOD &&
             val[1] == 0 && (val[0] >> 4) + 8 <= b->cw_wbits) {
             /* the peer compresses with a smaller window than we offered */
             b->cw_wbits = (uint8_t)((val[0] >> 4) + 8);
             if (++b->cw_naks > CW_NAK_LIMIT)
                 ccp_drop_wish(b);
         } else {
-            /* a larger window than we have, another method, or MPPC with
+            /* a larger window or code size than we have, another method, or MPPC with
              * bits we do not do: not with us */
             ccp_drop_wish(b);
         }
@@ -532,7 +560,8 @@ static void ccp_up(ppp_fsm_t *f)
     }
     b->tx_alg = (uint8_t)comp_of(b->cpend_opt);
     b->rx_alg = (uint8_t)comp_of(b->cw_opt);
-    /* RFC 1979 2.1 / RFC 2118 3.1: both counts start at 0 with an empty history */
+    /* RFC 1979 2.1, RFC 1977 2.1, RFC 2118 3.1: both counts start at 0 with
+     * an empty history */
     b->tx_seq = b->rx_seq = 0;
     b->rx_wait = 0;
     b->comp_credit = PPP_MAX_MRU;
@@ -543,6 +572,9 @@ static void ccp_up(ppp_fsm_t *f)
     } else if (b->tx_alg == PPP_COMP_MPPC) {
         ppp_mppc_enc_init(&b->cenc.m);
         b->cnt.comp_tx_wbits = 0;
+    } else if (b->tx_alg == PPP_COMP_BSD) {
+        ppp_bsd_init(&b->cenc.b.s, b->cenc.b.tab, b->cpend_wbits);
+        b->cnt.comp_tx_wbits = b->cpend_wbits;
     }
     if (b->rx_alg == PPP_COMP_DEFLATE) {
         ppp_deflate_dec_init(&b->cdec.d.s, b->cdec.d.win, b->cw_wbits);
@@ -550,6 +582,9 @@ static void ccp_up(ppp_fsm_t *f)
     } else if (b->rx_alg == PPP_COMP_MPPC) {
         ppp_mppc_dec_init(&b->cdec.m);
         b->cnt.comp_rx_wbits = 0;
+    } else if (b->rx_alg == PPP_COMP_BSD) {
+        ppp_bsd_init(&b->cdec.b.s, b->cdec.b.tab, b->cw_wbits);
+        b->cnt.comp_rx_wbits = b->cw_wbits;
     }
     if (b->tx_alg) b->cnt.comp_tx = b->tx_alg;
     if (b->rx_alg) b->cnt.comp_rx = b->rx_alg;
@@ -680,7 +715,7 @@ void ccp_tick(ppp_bundle_t *b, uint32_t ms)
      * with nothing to send is not a peer that did not hear us: there the
      * request is repeated only when a packet shows that it is needed
      * (comp_input). */
-    if (b->rx_alg == PPP_COMP_DEFLATE)
+    if (b->rx_alg == PPP_COMP_DEFLATE || b->rx_alg == PPP_COMP_BSD)
         comp_reset_again(b);
 }
 
@@ -716,6 +751,10 @@ static int ccp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
             /* RFC 1979 section 2: history cleared, sequence number 0 */
             ppp_deflate_enc_reset(&b->cenc.d);
             b->tx_seq = 0;
+        } else if (b->tx_alg == PPP_COMP_BSD) {
+            /* RFC 1977 section 2: dictionary cleared, sequence number 0 */
+            ppp_bsd_reset(&b->cenc.b.s, b->cenc.b.tab);
+            b->tx_seq = 0;
         } else if (b->tx_alg == PPP_COMP_MPPC) {
             /* RFC 2118 4.3: history flushed, FLUSHED on the next packet;
              * the coherency count goes on */
@@ -732,8 +771,11 @@ static int ccp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
          * MPPC does not use it: there the FLUSHED bit of a packet says
          * where the peer started afresh (RFC 2118 4.3). */
         if (f->state == PPP_FSM_OPENED && b->rx_wait && id == b->rr_id &&
-            b->rx_alg == PPP_COMP_DEFLATE) {
-            ppp_deflate_dec_reset(&b->cdec.d.s);
+            (b->rx_alg == PPP_COMP_DEFLATE || b->rx_alg == PPP_COMP_BSD)) {
+            if (b->rx_alg == PPP_COMP_BSD)
+                ppp_bsd_reset(&b->cdec.b.s, b->cdec.b.tab);
+            else
+                ppp_deflate_dec_reset(&b->cdec.d.s);
             b->rx_seq = 0;
             b->rx_wait = 0;
         }
@@ -769,6 +811,15 @@ int ccp_repeated(ppp_bundle_t *b, const uint8_t *info, size_t n)
         return 0;
     b->ccp.ops->send(&b->ccp, PPP_CONF_ACK, info[1], info + 4, 6, NULL, 0);
     return 1;
+}
+
+/* 1: this packet is the peer's Terminate-Request while CCP was still being
+ * negotiated, and the connection may go on without CCP */
+int ccp_ended(const ppp_bundle_t *b, const uint8_t *info, size_t n)
+{
+    size_t len = n < 4 ? 0 : (size_t)info[2] << 8 | info[3];
+
+    return len >= 4 && len <= n && info[0] == PPP_TERM_REQ && b->ccp.state == PPP_FSM_REQ_SENT && !mppe_hold(b);
 }
 
 /* While CCP waits for the caller (encryption on request): what its first

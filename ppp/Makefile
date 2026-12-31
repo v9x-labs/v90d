@@ -10,17 +10,17 @@ ARM_CC  ?= $(wildcard $(CURDIR)/../toolchain/*/bin/arm-linux-gcc)
 QEMU    ?= qemu-arm-static
 
 INC     := -I. -I../test
-LIB_SRC := ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c
-LIB_HDR := ppp_md5.h ppp_crypto.h ppp_hdlc.h ppp_fsm.h ppp_deflate.h ppp_mppc.h ppp_mppe.h ppp_vj.h ppp.h ppp_int.h
+LIB_SRC := ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_bsd.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c
+LIB_HDR := ppp_md5.h ppp_crypto.h ppp_hdlc.h ppp_fsm.h ppp_deflate.h ppp_mppc.h ppp_bsd.h ppp_mppe.h ppp_vj.h ppp.h ppp_int.h
 SUP_SRC := test/pppc.c
-SUP_HDR := test/pppc.h test/gen.h test/far_mppx.h ../test/test.h
-TESTS   := test_md5 test_crypto test_hdlc test_fsm test_ppp test_e2e test_deflate test_mppc test_ccp test_mppe test_vj test_mp
+SUP_HDR := test/pppc.h test/gen.h test/far_mppx.h test/any_fcs.h ../test/test.h
+TESTS   := test_md5 test_crypto test_hdlc test_fsm test_ppp test_e2e test_deflate test_mppc test_bsd test_ccp test_mppe test_vj test_mp
 
 # under qemu the long sequences of test_deflate and test_mppc are cut short
 # (ARM_ARGS= for all of them; the other tests take no arguments)
 ARM_ARGS ?= quick
-COMP_SRC := ppp_deflate.c ppp_mppc.c
-COMP_HDR := ppp_deflate.h ppp_mppc.h test/gen.h
+COMP_SRC := ppp_deflate.c ppp_mppc.c ppp_bsd.c
+COMP_HDR := ppp_deflate.h ppp_mppc.h ppp_bsd.h test/gen.h
 
 .PHONY: all test quick test-arm test-interop bench clean
 all: test
@@ -143,11 +143,12 @@ clean:
 	rm -rf $(BUILD) build-asan
 
 # ---- fuzz targets (fuzz/, test/fuzz.mk): make fuzz [FUZZ_SECONDS=60], make fuzz-smoke
-FUZZ_TARGETS        := fz_session fz_deflate fz_mppc fz_vj fz_mppe
+FUZZ_TARGETS        := fz_session fz_deflate fz_mppc fz_bsd fz_vj fz_mppe
 FUZZ_SRC_fz_session := $(LIB_SRC)
 FUZZ_SRC_fz_deflate := ppp_deflate.c
 FUZZ_SRC_fz_mppc    := ppp_mppc.c
-FUZZ_SRC_fz_vj      := ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c
+FUZZ_SRC_fz_bsd     := ppp_bsd.c
+FUZZ_SRC_fz_vj      := ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_bsd.c ppp_mppe.c
 FUZZ_SRC_fz_mppe    := ppp_mppe.c ppp_crypto.c ppp_md5.c
 FUZZ_MAX_fz_session := 8192
 include ../test/fuzz.mk

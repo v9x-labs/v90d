@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "test.h"
+#include "any_fcs.h"
 #include "ppp.h"
 #include "gen.h"
 #include "far_mppx.h"
@@ -34,10 +35,16 @@ typedef struct { uint16_t proto; size_t n; uint8_t d[1600]; } frame_t;
 static frame_t out[MAXF];       /* what a link has sent, without its fragments */
 static int n_out;
 static ppp_hdlc_rx_t dec[2];
+static any_rx_t any[2];
+static uint8_t alt[2];         /* option 9 of each link, 0 = not asked for */
+static int fcs_got[2][3];      /* frames with 0, 2 and 4 octets of FCS */
 static int rx_short[2], tx_short[2];
 static uint32_t rx_any[2], rx_last[2];      /* fragments seen on the link, the last number */
 static uint32_t rx_octets[2];
 static uint32_t c_seq;          /* the client's next number */
+static uint8_t pad;             /* it asks for Self-Describing-Padding with this maximum */
+static uint8_t compound;        /* and for Compound-Frames */
+static unsigned pads;           /* frames that came with one */
 
 /* fragments kept by number until their packet is whole */
 #define KEEP 4096
@@ -53,6 +60,7 @@ static unsigned z_tx_seq, z_rx_seq;
 
 /* packet k: 24 octets and more, all made from k; two in three shrink when
  * the test compresses */
+static int escaped;             /* its octets are all escaped */
 static size_t mkp(uint32_t k, uint8_t *p)
 {
     gen_t g = { k * 2654435761u + 1 };
@@ -61,6 +69,8 @@ static size_t mkp(uint32_t k, uint8_t *p)
     if (k % 5 == 0) n = 1496;
     if (k % 5 == 1) n = 24 + k % 40;
     for (i = 0; i < n; i++) p[i] = (uint8_t)(gen_u32(&g) >> 9 & (inject >= 2 && k % 3 ? 3 : 255));
+    if (escaped)
+        for (i = 0; i < n; i++) p[i] = (uint8_t)(p[i] & 0x1f);
     p[0] = 0x45; p[9] = 17;
     p[4] = (uint8_t)(k >> 24); p[5] = (uint8_t)(k >> 16); p[6] = (uint8_t)(k >> 8); p[7] = (uint8_t)k;
     return n;
@@ -152,10 +162,27 @@ static void pull(int i, size_t max)
     rx_octets[i] += (uint32_t)n;
     for (k = 0; k < n; k++) {
         frame_t f;
-        if (!ppp_hdlc_rx_byte(&dec[i], w[k]) || ppp_hdlc_parse(dec[i].buf, dec[i].len, 1, 1, &f.proto, &off) != 0)
-            continue;
-        f.n = dec[i].len - off;
-        memcpy(f.d, dec[i].buf + off, f.n);
+        const uint8_t *b = alt[i] ? any[i].buf : dec[i].buf;
+        size_t len;
+        if (alt[i]) {
+            int kind = any_rx_byte(&any[i], w[k]);
+            if (kind < 0) continue;
+            fcs_got[i][kind / 2]++;
+            len = any[i].len;
+        } else {
+            if (!ppp_hdlc_rx_byte(&dec[i], w[k])) continue;
+            fcs_got[i][1]++;
+            len = dec[i].len;
+        }
+        if (ppp_hdlc_parse(b, len, 1, 1, &f.proto, &off) != 0) continue;
+        f.n = len - off;
+        memcpy(f.d, b + off, f.n);
+        if (pad && (f.proto == PPP_PROTO_MP || f.proto == PPP_PROTO_COMP || (alt[i] && compound && S[i].tx_compound))) {
+            uint8_t v = f.d[f.n - 1];
+            CHECK(f.n <= S[i].pend_mru);
+            if (alt[i] && compound) CHECK_EQ_I(v, 1);
+            if (v && v <= pad) { CHECK_EQ_I(v, 1); f.n--; pads++; }
+        }
         if (f.proto == PPP_PROTO_MP) c_fragment(i, f.d, f.n);
         else if (f.proto < 0x4000) { size_t l = f.n; memmove(f.d + 2, f.d, l); f.d[0] = (uint8_t)(f.proto >> 8); f.d[1] = (uint8_t)f.proto; c_packet(f.d, l + 2); }
         else if (n_out < MAXF) out[n_out++] = f;
@@ -242,7 +269,7 @@ static void defaults(void)
     cfg.other_link = other;
     cfg.took_over = on_over;
     cfg.mp_get = mem_get; cfg.mp_put = mem_put; mem_none = 0;
-    max_links = 2; inject = crypt = 0;
+    max_links = 2; inject = crypt = 0; pad = compound = 0;
     peer = (peer_t){ 1500, 0, 0, { 3, 2, 0, 0, 0, 0, 1 }, 7, "alice", 0 };
 }
 
@@ -283,7 +310,10 @@ static void lcp(int i)
     push_cp(i, P_LCP, PPP_CONF_ACK, f->d[1], f->d + 4, f->n - 4);
     if (peer.mru) { o[n++] = 1; o[n++] = 4; o[n++] = (uint8_t)(peer.mru >> 8); o[n++] = (uint8_t)peer.mru; }
     if (peer.mrru) { o[n++] = 17; o[n++] = 4; o[n++] = (uint8_t)(peer.mrru >> 8); o[n++] = (uint8_t)peer.mrru; }
+    if (alt[i]) { o[n++] = 9; o[n++] = 3; o[n++] = alt[i]; }
     if (peer.shortseq) { o[n++] = 18; o[n++] = 2; }
+    if (pad) { o[n++] = 10; o[n++] = 3; o[n++] = pad; }
+    if (compound) { o[n++] = 15; o[n++] = 2; }
     rx_short[i] = peer.shortseq;
     if (peer.disc_n) { o[n++] = 19; o[n++] = (uint8_t)(peer.disc_n + 2); memcpy(o + n, peer.disc, peer.disc_n); n += peer.disc_n; }
     push_cp(i, P_LCP, PPP_CONF_REQ, 1, o, n);
@@ -582,6 +612,36 @@ static void test_down(void)
     }
 }
 
+/* the client takes pads off fragments and compressed packets */
+static void test_pad(void)
+{
+    static const struct { uint8_t pad; int enc, sh; unsigned mru; } t[] = {
+        { 1, 0, 0, 0 }, { 8, 0, 1, 300 }, { 255, 1, 0, 0 }, { 8, 2, 1, 128 }, { 255, 3, 0, 300 }, { 255, 0, 1, 576 } };
+    static uint8_t p[1600];
+    unsigned k;
+
+    for (k = 0; k < sizeof t / sizeof t[0]; k++) {
+        uint32_t id = 1;
+        int sent = 0;
+        defaults();
+        with(t[k].enc); peer.shortseq = t[k].sh; peer.mru = t[k].mru; pad = t[k].pad; pads = 0;
+        pair();
+        down(&id, 400, 6, 4);
+        CHECK_EQ_I(c_ip, 400); CHECK_EQ_I(c_ip_bad, 0); CHECK_EQ_I(c_bad, 0); CHECK(pads > 0);
+        /* one link without fragments: a packet goes whole or is refused */
+        restart(); peer.mrru = 0; pads = 0;
+        lcp(0); login(0); ipcp(0);
+        for (id = 1; id < 1200; id++) {
+            int r = ppp_send_ip(&S[0], p, mkp(id, p));
+            CHECK(r == 0 || r == PPP_ERR_SIZE);
+            sent += r == 0;
+            pull(0, 9999); tick(1000);
+        }
+        CHECK(sent > 50); CHECK_EQ_I(c_ip, sent); CHECK_EQ_I(c_ip_bad, 0); CHECK_EQ_I(c_bad, 0);
+        CHECK(t[k].enc ? pads > 0 : pads == 0);
+    }
+}
+
 /* the joined link carries nothing before the first has had its fragment,
  * and before the client has used it or a second has passed */
 static void test_first(void)
@@ -735,6 +795,76 @@ static void test_up(void)
         if (!lose) CHECK_EQ_I(status(0)->counters.mp_lost, 0);
         else CHECK(status(0)->counters.mp_lost > 0);
         CHECK_EQ_I(S[0].own.mp.n, 0);
+    }
+}
+
+/* each link has the FCS that was agreed on it, and no fragment is without one */
+static void test_fcs(void)
+{
+    static const uint8_t t[][2] = { { 4, 0 }, { 0, 4 }, { 5, 3 }, { 4, 5 }, { 1, 2 }, { 7, 4 } };
+    unsigned k, i;
+
+    for (k = 0; k < 36; k++) {
+        const unsigned e = k / 6 % 3;
+        uint32_t id = 0;
+
+        defaults(); with((int)(e == 2 ? 3 : e));
+        if (k >= 18) { pad = 8; compound = 1; }
+        memcpy(alt, t[k % 6], 2);
+        memset(any, 0, sizeof any);
+        pair();
+        memset(fcs_got, 0, sizeof fcs_got);
+        down(&id, 200, 4, 4);
+        CHECK_EQ_I(c_ip, 200); CHECK_EQ_I(c_bad, 0); CHECK_EQ_I(c_ip_bad, 0);
+        for (i = 0; i < 2; i++) {
+            const int is32 = (alt[i] & 6) == 4;
+            CHECK_EQ_I(fcs_got[i][0], 0); CHECK_EQ_I(fcs_got[i][is32 ? 1 : 2], 0); CHECK(fcs_got[i][is32 ? 2 : 1] > 50);
+        }
+        CHECK_EQ_I(status(0)->counters.tx_dropped, 0);
+        alt[0] = alt[1] = 0;
+    }
+}
+
+/* the longest packet with every octet escaped, with just the room left that is
+ * asked for: it goes out whole, and the room counts the 32-bit FCS */
+static void test_fcs_room(void)
+{
+    static uint8_t p[1600];
+    static ppp_t was[2];
+    size_t q, most[3], n;
+    unsigned k, e;
+
+    for (e = 0; e < 2; e++) {
+        for (k = 0; k < 3; k++) {
+            defaults(); with(e ? 1 : 0);
+            escaped = 1;
+            alt[0] = alt[1] = k ? 4 : 2;
+            if (k == 2) { pad = 8; compound = 1; }
+            memset(any, 0, sizeof any);
+            pair();
+            tick(1000); pull(0, 9999); pull(1, 9999);
+            n_out = 0;
+            n = mkp(5, p);
+            CHECK_EQ_I(n, 1496);
+            memcpy(was, S, sizeof S);
+            for (q = PPP_TX_BUF; q > 0; q--) {
+                memcpy(S, was, sizeof S);
+                for (int i = 0; i < 2; i++) {
+                    S[i].tx_head = 0; S[i].tx_tail = q;
+                    memset(S[i].txbuf, PPP_FLAG, q);
+                }
+                if (ppp_send_ip(&S[0], p, n) == 0) break;
+            }
+            CHECK(q > 3000);
+            most[k] = q;
+            pull(0, 9999); pull(1, 9999);
+            CHECK_EQ_I(c_ip, 1); CHECK_EQ_I(c_ip_bad, 0); CHECK_EQ_I(c_bad, 0);
+            CHECK_EQ_I(status(0)->counters.tx_dropped, 0);
+            alt[0] = alt[1] = 0;
+            escaped = 0;
+        }
+        CHECK(most[0] - most[1] >= 4 && (most[0] - most[1]) % 4 == 0);
+        CHECK(most[2] <= most[1]);
     }
 }
 
@@ -1089,11 +1219,14 @@ int main(void)
     test_memory();
     test_first();
     test_down();
+    test_pad();
     test_up();
+    test_fcs_room();
     test_stuck();
     test_retrain();
     test_relogin();
     test_names();
+    test_fcs();
     test_inside();
     test_trace();
     test_drop();

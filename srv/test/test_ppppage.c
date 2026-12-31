@@ -223,13 +223,15 @@ static void test_result(void)
     CHECK(strstr(h, "\n                                              MTU not sent: 1500 by default\n") != NULL);
     add(14, 1, 10, 0xc021, 1, 4, "01040240"); add(14, 0, 10, 0xc021, 2, 4, "01040240"); CHECK(row(14, "MTU (MRU)", "576", "576", "Granted, 576")); CHECK(!strstr(h, "by default"));
     /* options of the link: turned down for their reasons, one way only, and one that is not known */
-    add(14, 0, 10, 0xc021, 1, 5, "0206000a0000 0408c02500000064 0702 0802 0304c023 0d0306 1104064e 1202 0903ff");
-    add(14, 1, 10, 0xc021, 4, 5, "0408c02500000064 0702 0304c023 0d0306 1104064e 1202 0903ff");
+    add(14, 0, 10, 0xc021, 1, 5, "0206000a0000 0408c02500000064 0702 0802 0304c023 0d0306 1104064e 1202 6303ff");
+    add(14, 1, 10, 0xc021, 4, 5, "0408c02500000064 0702 0304c023 0d0306 1104064e 1202 6303ff");
     CHECK(row(14, "Link quality (LQR)", "yes", "-", "Refused, by server: not supported")); CHECK(row(14, "Callback (CBCP)", "CBCP", "-", "Refused, by server: not supported"));
-    CHECK(row(14, "Multilink (MRRU)", "1614", "-", "Refused, by server: multilink is off")); CHECK(row(14, "Option 9", "1 octets", "-", "Refused, by server: not supported"));
+    CHECK(row(14, "Multilink (MRRU)", "1614", "-", "Refused, by server: multilink is off")); CHECK(row(14, "Option 99", "1 octets", "-", "Refused, by server: not supported"));
     CHECK(row(14, "PFC", "yes", "-", "Refused, by server: turned off")); CHECK(row(14, "ACFC", "yes", "-", "No answer")); CHECK(row(14, "Login of the server", "PAP", "-", "Refused, by server: not supported"));
     add(14, 0, 10, 0xc021, 1, 6, "0206000a0000 0802"); add(14, 1, 10, 0xc021, 2, 6, "0206000a0000 0802"); CHECK(row(14, "ACFC", "yes", "-", "Granted, to client only"));
     CHECK(row(14, "ACCM", "000a0000", "-", "Granted, 000a0000 to client only"));
+    CHECK(!strstr(h, "(FCS)"));
+    add(14, 0, 10, 0xc021, 1, 6, "0206000a0000 0802 090305"); add(14, 1, 10, 0xc021, 2, 6, "0206000a0000 0802 090305"); CHECK(row(14, "Checksum (FCS)", "32-bit/none", "-", "Granted, 32-bit/none to client only"));
     add(14, 1, 10, 0xc021, 1, 7, "0802"); add(14, 0, 10, 0xc021, 4, 7, "0802"); CHECK(row(14, "ACFC", "yes", "yes", "Granted, to client only; from client refused by client"));
     /* DNS and WINS refused; header compression in the older form, one way */
     add(14, 0, 11, 0x8021, 1, 1, "0204002d 030600000000 810600000000 820600000000 830600000000 840600000000");
@@ -259,10 +261,17 @@ static void test_result(void)
     /* compressors: one is taken, the others are not; none with encryption */
     add(14, 1, 21, 0xc021, 1, 9, "0305c22381"); add(14, 0, 21, 0xc021, 2, 9, "0305c22381");
     add(14, 0, 21, 0x80fd, 1, 1, "1a047800 18047800 15032f 1206000000e1"); add(14, 1, 21, 0x80fd, 4, 1, "1a047800 18047800 15032f");
-    CHECK(row(14, "Deflate draft", "32768", "-", "Refused, by server: not with encryption") && row(14, "BSD Compress", "yes", "-", "Refused, by server: not supported"));
+    CHECK(row(14, "Deflate draft", "32768", "-", "Refused, by server: not with encryption") && row(14, "BSD Compress", "15 bits", "-", "Refused, by server: not with encryption"));
     add(14, 0, 21, 0x80fd, 1, 2, "1206000000e1"); add(14, 1, 21, 0x80fd, 3, 2, "120600000041"); add(14, 0, 21, 0x80fd, 1, 3, "120600000041"); add(14, 1, 21, 0x80fd, 2, 3, "120600000041");
     CHECK(row(14, "MPPE", "128/56/40 stateful", "128 stateless", "Changed, 128 stateful to client only; from client refused by client: CCP not supported"));
     CHECK(row(14, "MPPC", "yes", "yes", "Granted, to client only; from client refused by client: CCP not supported"));
+    /* BSD Compress alone: the server takes at most 14 bits and asks for 10 */
+    add(15, 0, 22, 0x80fd, 1, 1, "15032f"); add(15, 1, 22, 0x80fd, 3, 1, "15032e"); add(15, 0, 22, 0x80fd, 1, 2, "15032e"); add(15, 1, 22, 0x80fd, 2, 2, "15032e");
+    add(15, 1, 22, 0x80fd, 1, 1, "15032a"); add(15, 0, 22, 0x80fd, 2, 1, "15032a");
+    CHECK(row(15, "BSD Compress", "15 bits", "10 bits", "Changed, 14 bits to client, 10 bits from client"));
+    /* and next to Deflate, which the server prefers */
+    add(16, 0, 23, 0x80fd, 1, 1, "1a047800 15032f"); add(16, 1, 23, 0x80fd, 4, 1, "15032f"); add(16, 0, 23, 0x80fd, 1, 2, "1a047800"); add(16, 1, 23, 0x80fd, 2, 2, "1a047800");
+    CHECK(row(16, "BSD Compress", "15 bits", "-", "Refused, by server: another one is used"));
 }
 
 /* a negotiation as it was recorded: the client asks for encryption and compression at once and tells its version */

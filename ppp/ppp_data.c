@@ -114,8 +114,8 @@ void comp_input(ppp_bundle_t *b, const uint8_t *info, size_t n)
                 memcpy(b->cbuf_rx, packed, (size_t)r);
             }
         }
-    } else if (b->rx_alg == PPP_COMP_DEFLATE) {
-        /* RFC 1979 section 2: everything is discarded between an error
+    } else if (b->rx_alg == PPP_COMP_DEFLATE || b->rx_alg == PPP_COMP_BSD) {
+        /* RFC 1979 and RFC 1977 section 2: everything is discarded between an error
          * and the Reset-Ack; the sequence number is checked before the
          * packet is decoded */
         if (b->rx_wait) {
@@ -123,7 +123,12 @@ void comp_input(ppp_bundle_t *b, const uint8_t *info, size_t n)
             ppp_vj_rx_lost(&b->vj);     /* a VJ packet may have been in it (RFC 1144 4.2) */
             return;
         }
-        r = hdr == b->rx_seq ? ppp_deflate_decompress(&b->cdec.d.s, info + 2, n - 2, b->cbuf_rx, sizeof b->cbuf_rx) : -1;
+        if (hdr != b->rx_seq)
+            r = -1;
+        else if (b->rx_alg == PPP_COMP_BSD)
+            r = ppp_bsd_decompress(&b->cdec.b.s, b->cdec.b.tab, info + 2, n - 2, b->cbuf_rx, sizeof b->cbuf_rx);
+        else
+            r = ppp_deflate_decompress(&b->cdec.d.s, info + 2, n - 2, b->cbuf_rx, sizeof b->cbuf_rx);
         if (r < 1) {
             comp_rx_error(b);
             return;
@@ -166,7 +171,7 @@ void comp_input(ppp_bundle_t *b, const uint8_t *info, size_t n)
             r = (int)(n - 2);
         }
     }
-    /* The packet starts with its Protocol field (RFC 1979 2.1: in one
+    /* The packet starts with its Protocol field (RFC 1979 and 1977 2.1: in one
      * octet where the number allows; RFC 2118 3.1 does not say, so either
      * form is taken: the first octet of a two-octet number is even, RFC
      * 1661 section 2). */
@@ -215,9 +220,9 @@ static int comp_held(const ppp_bundle_t *b, size_t len)
  * before the compressor sees the packet. */
 static int send_compressed(ppp_bundle_t *b, uint16_t proto, const uint8_t *pkt, size_t len)
 {
-    /* every octet escaped, header, FCS, flags; and the uncompressed MPPC
-     * form has four octets in front of the packet */
-    size_t need = 2 * (len + 10) + 2 + PPP_TX_RESERVE;
+    /* every octet escaped, header, FCS, a pad octet, flags; and the
+     * uncompressed MPPC form has four octets in front of the packet */
+    size_t need = 2 * (len + 11 + fcs_more(b->link)) + 2 + PPP_TX_RESERVE;
     uint8_t h[4];
     size_t cn, sent;
     int r;
@@ -259,8 +264,8 @@ static int send_compressed(ppp_bundle_t *b, uint16_t proto, const uint8_t *pkt, 
             ppp_mppe_tx_resync(&b->mppe);
         r = bundle_frame(b, PPP_PROTO_COMP, b->cbuf_tx, 2, b->cbuf_tx + 2, en - 2, PPP_TX_RESERVE);
         sent = en;
-    } else if (b->tx_alg == PPP_COMP_DEFLATE) {
-        /* RFC 1979 2.1: the Protocol field in one octet, then the packet.
+    } else if (b->tx_alg == PPP_COMP_DEFLATE || b->tx_alg == PPP_COMP_BSD) {
+        /* RFC 1979 and 1977 2.1: the Protocol field in one octet, then the packet.
          * The sequence number counts every packet, sent compressed or not. */
         const uint8_t proto1[1] = { (uint8_t)proto };     /* 0x0021, 0x002d or 0x002f: one octet */
 
@@ -268,9 +273,12 @@ static int send_compressed(ppp_bundle_t *b, uint16_t proto, const uint8_t *pkt, 
         h[1] = (uint8_t)b->tx_seq;
         b->tx_seq++;
         /* compressed only if that is shorter, sequence number included
-         * (RFC 1979 section 2, "Data Expansion"); then it also fits the
+         * (section 2 of both, "Data Expansion"); then it also fits the
          * peer's MRU, since the packet itself does */
-        cn = ppp_deflate_compress(&b->cenc.d, proto1, 1, pkt, len, b->cbuf_tx, len > 3 ? len - 3 : 0);
+        if (b->tx_alg == PPP_COMP_BSD)
+            cn = ppp_bsd_compress(&b->cenc.b.s, b->cenc.b.tab, proto1, 1, pkt, len, b->cbuf_tx, len > 3 ? len - 3 : 0);
+        else
+            cn = ppp_deflate_compress(&b->cenc.d, proto1, 1, pkt, len, b->cbuf_tx, len > 3 ? len - 3 : 0);
         if (cn) {
             r = bundle_frame(b, PPP_PROTO_COMP, h, 2, b->cbuf_tx, cn, PPP_TX_RESERVE);
             sent = cn + 2;

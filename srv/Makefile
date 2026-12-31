@@ -17,7 +17,7 @@ include ../libv90m.mk
 # the daemon sees the library's public header only; the tests see its internals
 DAEMON_INC := -I. -I../tel -I../dce -I../cfg -I../ppp -I../term -I../fw/drv $(LIBV90M_INC)
 INC := -I. -I../tel -I../dce -I../dce/test -I../cfg -I../test -I../ppp -I../ppp/test -I../fw/drv $(LIBV90M_DEV_INC)
-PPP_SRC := $(addprefix ../ppp/,ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c)
+PPP_SRC := $(addprefix ../ppp/,ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_bsd.c ppp_mppe.c ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c)
 CFG_SRC := ../cfg/config.c ../cfg/status.c ../cfg/report.c ../cfg/rating.c ../cfg/sbuf.c ../cfg/pagetop.c ../cfg/wake.c ../cfg/zone.c
 # everything portable that goes into the daemon
 # (the modem and V.42: libv90modem)
@@ -176,9 +176,9 @@ $(BUILD)/ns_call: $(NS_IN) $(HDRS)
 	$(CC) $(CFLAGS) $(INC) -o $@ $(NS_IN) $(LDLIBS)
 # The real daemon against the real pppd (test/ns_pppd.c): PPP compression
 # with a peer that was not written here. pppd needs /dev/ppp and the
-# kernel's ppp_deflate, so this part runs as root (sudo -n) in namespaces of
+# kernel's compressors, so this part runs as root (sudo -n) in namespaces of
 # its own, and is left out, with a line that says so, where there is no
-# pppd, no password-less sudo or no ppp_deflate module.
+# pppd, no password-less sudo or one of the modules is missing.
 NSP_IN := test/ns_pppd.c $(filter-out $(call src2obj,$(OBJ),srv.c linerep.c dialout.c ../tel/tel.c ../dce/dce.c ../dce/dce_line.c),$(CORE_OBJ)) $(SIM_OBJ)
 $(BUILD)/ns_pppd: $(NSP_IN) $(HDRS) ../ppp/test/gen.h
 	@mkdir -p $(BUILD)
@@ -186,7 +186,7 @@ $(BUILD)/ns_pppd: $(NSP_IN) $(HDRS) ../ppp/test/gen.h
 test-ns-pppd: $(BUILD)/v90d $(BUILD)/ns_pppd
 	@if ! command -v pppd >/dev/null 2>&1; then echo "  (no pppd here: the call with the real pppd is not tried)"; \
 	 elif ! sudo -n true 2>/dev/null; then echo "  (no sudo without a password: the call with the real pppd is not tried)"; \
-	 elif ! sudo -n modprobe ppp_deflate 2>/dev/null || ! sudo -n modprobe ppp_mppe 2>/dev/null; then echo "  (no ppp_deflate or ppp_mppe module in this kernel: the call with the real pppd is not tried)"; \
+	 elif ! sudo -n modprobe ppp_deflate 2>/dev/null || ! sudo -n modprobe ppp_mppe 2>/dev/null || ! sudo -n modprobe bsd_comp 2>/dev/null; then echo "  (no ppp_deflate, ppp_mppe or bsd_comp module in this kernel: the call with the real pppd is not tried)"; \
 	 else d=$$(mktemp -d) && { sudo -n unshare -n -m ./$(BUILD)/ns_pppd ./$(BUILD)/v90d $$d; rc=$$?; rm -rf $$d; exit $$rc; }; fi
 
 # The Firmware page end to end takes the image's flash tool built for the

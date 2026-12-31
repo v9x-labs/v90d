@@ -130,7 +130,8 @@ void srv_ppp_trace_text(int out, uint32_t ms, uint16_t proto, const uint8_t *pkt
 
 int srv_ppp_comp(const ppp_counters_t *k, unsigned alg, int rx)
 {
-    return alg == PPP_COMP_MPPE && (k->mppe_mppc & (rx ? 2 : 1)) ? ST_COMP_MPPC_MPPE : (int)alg;
+    return alg == PPP_COMP_MPPE && (k->mppe_mppc & (rx ? 2 : 1)) ? ST_COMP_MPPC_MPPE :
+           alg == PPP_COMP_BSD ? ST_COMP_BSD : (int)alg;
 }
 
 const char *srv_mppe_weak(const ppp_counters_t *k)
@@ -648,7 +649,7 @@ static void adopt(srv_t *s, const cfg_t *cfg)
     s->status.service = cfg->service;
     s->status.v92 = (cfg->exact_mode ? cfg->exact_mode == CFG_EXACT_V92 : cfg->v92) && full_options(cfg, 0);
     s->status.startup_rec = CFG_ON(cfg, CFG_OPT_STARTUP_REC);
-    s->status.ppp_compression = (cfg->deflate || cfg->mppc) && full_options(cfg, 0);
+    s->status.ppp_compression = (cfg->deflate || cfg->mppc || cfg->bsd) && full_options(cfg, 0);
     /* never on a console or WebTV port */
     s->status.ppp_encryption = may_encrypt(cfg) && full_options(cfg, 0) && cfg->service != CFG_SERVICE_WEBTV;
     for (i = 0; i < CFG_MAX_USERS; i++) {
@@ -1366,8 +1367,8 @@ static void call_ppp_options(srv_t *s, dce_cfg_t *d, int bbs)
     /* LCP echo keepalive; never for a WebTV box, which answers no
      * Echo-Request (a lost line still ends the call through the modem) */
     d->ppp.echo_interval_ms = s->webtv ? 0 : (uint32_t)c->echo_interval * 1000u;
-    /* with neither, CCP only for a client that asks for MPPE */
-    d->ppp.comp = (c->deflate ? PPP_COMP_DEFLATE : 0) | (c->mppc ? PPP_COMP_MPPC : 0);
+    /* with none, CCP only for a client that asks for MPPE */
+    d->ppp.comp = (c->deflate ? PPP_COMP_DEFLATE : 0) | (c->mppc ? PPP_COMP_MPPC : 0) | (c->bsd ? PPP_COMP_BSD : 0);
     if (!s->webtv && !for_console(c)) {
         d->ppp.no_vj = !c->vj;
         d->ppp.no_pfc = d->ppp.no_acfc = !c->field_compression;

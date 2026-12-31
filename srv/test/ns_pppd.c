@@ -93,13 +93,23 @@ static size_t raw_tx(void *ctx, uint8_t *b, size_t max)
 }
 
 /* ---- the file server: what the caller fetches and what it sends ---- */
-static uint8_t down_file[400000], up_file[100000];
+static uint8_t down_file[400000], up_file[200000];
 static size_t down_len, up_len;
 static int lsock = -1, csock = -1;
 static size_t sv_sent, sv_got;
 static int sv_bad, sv_done;
 
-static void make_files(int n, size_t down_text, size_t down_random, size_t up)
+/* text and noise in turn, 30000 octets of each */
+static void fill_mixed(gen_t *g, uint8_t *b, size_t n)
+{
+    size_t i, k;
+    for (i = 0; i < n; i += k) {
+        k = n - i < 30000 ? n - i : 30000;
+        gen_fill(g, i / 30000 % 2 ? GEN_RANDOM : GEN_HTML, b + i, k);
+    }
+}
+
+static void make_files(int n, size_t down_text, size_t down_random, size_t up, int mixed)
 {
     gen_t g;
     g.s = 0x51a7u + (uint32_t)n * 977u;
@@ -108,6 +118,7 @@ static void make_files(int n, size_t down_text, size_t down_random, size_t up)
     down_len = down_text + down_random;
     gen_fill(&g, GEN_TEXT, up_file, up);
     up_len = up;
+    if (mixed) { fill_mixed(&g, down_file, down_len); fill_mixed(&g, up_file, up_len); }
 }
 
 static void serve(void)
@@ -388,8 +399,9 @@ static int log_line_has(const char *log, const char *a, const char *b)
 typedef struct {
     const char *what, *opts;        /* pppd options on top of the basic ones */
     size_t down_text, down_random, up;
-    const char *tx, *rx;            /* what the daemon's status must say */
+    const char *tx, *rx;            /* what the daemon's status must say, NULL = not looked at */
     const char *in_log;             /* and pppd's log, NULL = nothing asked */
+    int mixed;                      /* both files are text and noise in turn */
 } call_t;
 
 static void one_call(int n, const call_t *k, const char *log)
@@ -398,7 +410,7 @@ static void one_call(int n, const call_t *k, const char *log)
     caller_cfg_t cc; int sp[2], rp[2], ms = 0, st, waited; pid_t far; far_t r; long i;
     unsigned long ti, to, ri, ro;
 
-    make_files(n, k->down_text, k->down_random, k->up);
+    make_files(n, k->down_text, k->down_random, k->up, k->mixed);
     printf("  call %d: pppd %s\n", n + 1, k->what);
     hook = 1; run_ms(500);
     dial("5551234");
@@ -448,7 +460,7 @@ static void one_call(int n, const call_t *k, const char *log)
     CHECK(http("GET /status.json HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
     ti = json_num(resp, "comp_tx_in"); to = json_num(resp, "comp_tx_out");
     ri = json_num(resp, "comp_rx_in"); ro = json_num(resp, "comp_rx_out");
-    {
+    if (k->tx) {
         char want[100];
         snprintf(want, sizeof want, "\"comp_tx\":\"%s\",\"comp_rx\":\"%s\"", k->tx, k->rx);
         if (!strstr(resp, want)) {
@@ -460,12 +472,14 @@ static void one_call(int n, const call_t *k, const char *log)
     CHECK(strstr(resp, "\"peer_name\":\"alice\"") != NULL);
     printf("    %lu octets fetched and %lu sent over TCP in %.1f s of line time, both files whole\n",
            (unsigned long)down_len, (unsigned long)up_len, ms / 1000.0);
-    printf("    daemon: to caller %s, %lu octets of IP sent as %lu", k->tx, ti, to);
+    printf("    daemon: to caller %s, %lu octets of IP sent as %lu", k->tx ? k->tx : "?", ti, to);
     if (to) printf(" (%lu.%02lu to 1)", ti / to, ti * 100 / to % 100);
-    printf("; from caller %s, %lu received as %lu", k->rx, ro, ri);
+    printf("; from caller %s, %lu received as %lu", k->rx ? k->rx : "?", ro, ri);
     if (ri) printf(" (%lu.%02lu to 1)", ro / ri, ro * 100 / ri % 100);
     printf("\n    modem: %lu octets to pppd, %lu from it\n", oct_to_pppd, oct_from_pppd);
-    if (strcmp(k->tx, "mppe") == 0) {
+    if (!k->tx) {
+        ;
+    } else if (strcmp(k->tx, "mppe") == 0) {
         /* encrypted, not compressed: all of the download went through MPPE
          * and came out a little longer (4 octets a packet) */
         CHECK(ti >= down_len);
@@ -474,11 +488,13 @@ static void one_call(int n, const call_t *k, const char *log)
         /* the text part of the download shrank; all of it went through the compressor */
         CHECK(ti >= down_len);
         CHECK(to < ti);
-        if (k->down_text > 4 * k->down_random) CHECK(to * 2 < ti);
+        if (!k->mixed && k->down_text > 4 * k->down_random) CHECK(to * 2 < ti);
     } else {
         CHECK_EQ_I(ti, 0);
     }
-    if (strcmp(k->rx, "mppe") == 0) CHECK(ri > ro && ro >= up_len);
+    if (!k->rx) ;
+    else if (strcmp(k->rx, "mppe") == 0) CHECK(ri > ro && ro >= up_len);
+    else if (strcmp(k->rx, "bsd") == 0) CHECK(ri < ro && ro * 2 > up_len);  /* the noise comes in its native form */
     else if (strcmp(k->rx, "none") != 0) CHECK(ri * 2 < ro && ro >= up_len);
     else CHECK_EQ_I(ri, 0);
     /* no decompressor of ours lost step, and none of pppd's (it would have asked) */
@@ -521,12 +537,19 @@ int main(int argc, char **argv)
     /* What pppd 2.5.1 does by itself (first call) was read off its log and
      * is pinned here; the other calls turn its options one way and another. */
     static const call_t calls[] = {
-        { "with its own defaults", "", 300000, 40000, 60000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
-        { "deflate 12,10 (it decompresses with 4 KiB, compresses with 1 KiB)", "deflate 12,10", 80000, 0, 30000, "deflate", "deflate", "Deflate (12/10) compression enabled" },
-        { "nodeflate (BSD-Compress is all it offers)", "nodeflate", 40000, 0, 10000, "none", "none", "rcvd [CCP ConfRej id=0x1 <bsd v1 15>]" },
-        { "nobsdcomp nodeflatedraft (RFC 1979 number only)", "nobsdcomp nodeflatedraft", 80000, 0, 30000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
-        { "noccp", "noccp", 40000, 0, 10000, "none", "none", "sent [LCP ProtRej" },
-        { "novj (no Van Jacobson header compression either way)", "novj", 40000, 0, 10000, "deflate", "deflate", "Deflate (15/12) compression enabled" },
+        { "with its own defaults", "", 300000, 40000, 60000, "deflate", "deflate", "Deflate (15/12) compression enabled", 0 },
+        { "deflate 12,10 (it decompresses with 4 KiB, compresses with 1 KiB)", "deflate 12,10", 80000, 0, 30000, "deflate", "deflate", "Deflate (12/10) compression enabled", 0 },
+        /* The kernel's BSD-Compress for 64-bit machines keeps the bits of the
+         * code before in front of each code when it decompresses, and gives up
+         * at the first packet of two codes. So the first of these calls looks
+         * at what is agreed and at the files; in the other two the kernel only
+         * compresses, and this is our decompressor against its compressor. */
+        { "nodeflate (BSD-Compress is all it offers: 15 bits, down to 14)", "nodeflate", 60000, 0, 20000, NULL, NULL, "rcvd [CCP ConfAck id=0x2 <bsd v1 14>]", 0 },
+        { "nodeflate bsdcomp 0,15 (it only compresses)", "nodeflate bsdcomp 0,15", 40000, 0, 100000, "none", "bsd", "sent [CCP ConfAck id=0x4 <bsd v1 10>]", 0 },
+        { "nodeflate bsdcomp 0,9, text and noise in turn (down to 9 bits, dictionaries cleared)", "nodeflate bsdcomp 0,9", 40000, 0, 200000, "none", "bsd", "sent [CCP ConfAck id=0x5 <bsd v1 9>]", 1 },
+        { "nobsdcomp nodeflatedraft (RFC 1979 number only)", "nobsdcomp nodeflatedraft", 80000, 0, 30000, "deflate", "deflate", "Deflate (15/12) compression enabled", 0 },
+        { "noccp", "noccp", 40000, 0, 10000, "none", "none", "sent [LCP ProtRej", 0 },
+        { "novj (no Van Jacobson header compression either way)", "novj", 40000, 0, 10000, "deflate", "deflate", "Deflate (15/12) compression enabled", 0 },
     };
     static const double one[1] = { 1.0 };
     static char conf[300], log[300], err[CFG_ERR_MAX];
@@ -560,7 +583,7 @@ int main(int argc, char **argv)
     strcpy(c.line_number, "5551234"); c.rings = 1;
     c.auth = CFG_AUTH_LOGIN; c.n_users = 1; strcpy(c.users[0].name, "alice"); strcpy(c.users[0].secret, "wonderland");
     c.status_port = 8080;
-    CHECK(c.deflate == 1 && c.mppc == 1);
+    CHECK(c.deflate == 1 && c.mppc == 1 && c.bsd == 1);
     CHECK_EQ_I(cfg_save(&c, conf, err, sizeof err), CFG_OK);
 
     CHECK_EQ_I(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
@@ -605,7 +628,7 @@ int main(int argc, char **argv)
         static const call_t mppe = {
             "require-mppe-128 (MS-CHAPv2 and 128-bit MPPE, nothing else)",
             "require-mppe-128 refuse-pap refuse-chap refuse-mschap refuse-eap",
-            80000, 20000, 30000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled" };
+            80000, 20000, 30000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled", 0 };
         static char resp[40000];
         CHECK(http("GET /status.json HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
         CHECK(strstr(resp, "\"ppp_encryption\":true") != NULL);
@@ -620,7 +643,7 @@ int main(int argc, char **argv)
             static const call_t mppe2 = {
                 "require-mppe-40 require-mppe-128 mppe-stateful (Nak'd down to 128-bit)",
                 "require-mppe-40 require-mppe-128 mppe-stateful refuse-pap refuse-chap refuse-mschap refuse-eap",
-                40000, 10000, 15000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled" };
+                40000, 10000, 15000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled", 0 };
             one_call((int)i + 1, &mppe2, log);
         }
         /* a caller with 40-bit keys only (as Windows 9x/ME without the
@@ -630,7 +653,7 @@ int main(int argc, char **argv)
             static const call_t mppe3 = {
                 "require-mppe-40 (40-bit keys only)",
                 "require-mppe-40 refuse-pap refuse-chap refuse-mschap refuse-eap",
-                40000, 10000, 15000, "mppe", "mppe", "MPPE 40-bit stateless compression enabled" };
+                40000, 10000, 15000, "mppe", "mppe", "MPPE 40-bit stateless compression enabled", 0 };
             one_call((int)i + 2, &mppe3, log);
         }
         /* pppd as most set it up: require-mppe-128 and nothing else, MS-CHAP
@@ -641,7 +664,7 @@ int main(int argc, char **argv)
             static const call_t plain = {
                 "require-mppe-128 only (MS-CHAP v1 not refused: v2 offered first)",
                 "require-mppe-128",
-                40000, 10000, 15000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled" };
+                40000, 10000, 15000, "mppe", "mppe", "MPPE 128-bit stateless compression enabled", 0 };
             one_call((int)i + 3, &plain, log);
         }
         /* MS-CHAP v1 (offered first to Windows 98 only) is not run against

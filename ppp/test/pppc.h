@@ -10,6 +10,7 @@
 #include "ppp_hdlc.h"
 #include "ppp_deflate.h"
 #include "ppp_mppc.h"
+#include "ppp_bsd.h"
 #include "ppp_crypto.h"
 
 #define PPPC_AUTH_PAP   1u
@@ -20,8 +21,8 @@
  *   NONE     it has no CCP and Protocol-Rejects it
  *   PPPD     like pppd on a kernel with ppp_deflate and bsd_comp: its
  *            request offers Deflate, Deflate under the draft number and
- *            BSD-Compress (which it then cannot use here: the server
- *            rejects it); it compresses with Deflate if the server asks
+ *            BSD-Compress; the first that is left counts. It compresses
+ *            with what the server asks for of these
  *   WINDOWS  like Windows dial-up networking with "software compression":
  *            MPPC both ways, nothing else
  *   WINDOWS_MPPE  the same, first asking for encryption bits as well and
@@ -32,6 +33,7 @@
 #define PPPC_CCP_WINDOWS_MPPE  3
 #define PPPC_ALG_DEFLATE       1
 #define PPPC_ALG_MPPC          2
+#define PPPC_ALG_BSD           3
 
 typedef struct {
     const char *user, *pass;
@@ -47,6 +49,7 @@ typedef struct {
     uint32_t restart_ms;      /* 0 = 3000 */
     int      ccp;             /* PPPC_CCP_* */
     int      ccp_wbits;       /* Deflate window offered, 0 = 15 */
+    int      ccp_bsd;         /* PPPD: BSD-Compress alone, with this code size, 0 = all three, 15 */
     int      ccp_draft_only;  /* PPPD: only the draft number, as old pppd versions */
     uint32_t ccp_reset_ms;    /* before a Reset-Request is repeated, 0 = restart */
     int      ccp_inner_pfc;   /* WINDOWS: one-octet Protocol field inside MPPC packets */
@@ -93,10 +96,10 @@ typedef struct pppc {
     /* CCP */
     ppp_fsm_t ccp;
     uint8_t   cw26, cw24, cw21, cw18;   /* options still in our request */
-    uint8_t   cw_w;
+    uint8_t   cw_w, cw_b;               /* Deflate's window and BSD-Compress's code size we ask for */
     uint32_t  cw_bits;                  /* MPPC supported bits we ask for */
     uint8_t   cp_opt, cp_w;             /* the server's request, as acked */
-    int       tx_alg, rx_alg, tx_w, rx_w;   /* PPPC_ALG_* in force, Deflate windows */
+    int       tx_alg, rx_alg, tx_w, rx_w;   /* PPPC_ALG_* in force, Deflate windows or code sizes */
     int       ccp_ups;
     uint16_t  tx_seq, rx_seq;
     int       rx_wait;
@@ -107,6 +110,8 @@ typedef struct pppc {
     uint8_t   ddec_win[PPP_DEFLATE_WSIZE];   /* ddec's window */
     ppp_mppc_enc_t    menc;
     ppp_mppc_dec_t    mdec;
+    ppp_bsd_t         benc, bdec;
+    uint16_t          benc_tab[PPP_BSD_TAB(15)], bdec_tab[PPP_BSD_TAB(15)];
     /* what happened */
     int       comp_rx_ok, comp_rx_bad, comp_rx_dropped, native_rx;
     int       comp_tx, native_tx;

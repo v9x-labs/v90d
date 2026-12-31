@@ -172,6 +172,20 @@ void trace_rx(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n)
     trace(p, 0, proto, info, n, NULL, 0, NULL, 0);
 }
 
+/* 1: a whole IPv4 packet, or the first fragment of one, with a checksum over
+ * its data: TCP, or UDP where it is not left out */
+static int ip_has_checksum(const uint8_t *d, size_t n)
+{
+    size_t ihl;
+
+    if (n < 20 || d[0] >> 4 != 4 || get16(d + 2) != n || (get16(d + 6) & 0x1fff))
+        return 0;
+    ihl = (size_t)(d[0] & 15) * 4;
+    if (ihl < 20)
+        return 0;
+    return (d[9] == 6 && n >= ihl + 20) || (d[9] == 17 && n >= ihl + 8 && get16(d + ihl + 6));
+}
+
 /* Frame one packet into the transmit buffer. The information field is
  * h + a + b. Returns 0, or -1 if there is no room (leaving `reserve`
  * octets untouched). */
@@ -180,9 +194,12 @@ int tx_frame(ppp_t *p, uint16_t proto,
                     const uint8_t *a, size_t an,
                     const uint8_t *b, size_t bn, size_t reserve)
 {
+    static const uint8_t one = 1;
     uint8_t hdr[4];
-    size_t hl = 0, n, held;
+    size_t hl = 0, n, held, pad = 0;
     uint32_t accm;
+    uint8_t fcs[4];
+    int fcs_n = 2;              /* octets of the FCS field */
 
     if (proto == PPP_PROTO_LCP) {
         /* RFC 1662 7: LCP always goes out in the default framing, so the
@@ -201,6 +218,35 @@ int tx_frame(ppp_t *p, uint16_t proto,
         if (!(p->tx_pfc && proto < 0x100))
             hdr[hl++] = (uint8_t)(proto >> 8);
         hdr[hl++] = (uint8_t)proto;
+        /* RFC 1570 2.2: the peer takes self-describing pads off compressed
+         * packets and fragments. An information field that ends like one
+         * gets one pad octet, the 1, so that only that is taken off. */
+        if (p->tx_pad && (proto == PPP_PROTO_COMP || proto == PPP_PROTO_MP)) {
+            uint8_t last = bn ? b[bn - 1] : an ? a[an - 1] : hn ? h[hn - 1] : 0;
+
+            pad = last >= 1 && last <= p->tx_pad;
+        }
+    }
+
+    if (p->tx_fcs) {
+        /* RFC 1570 2.4: with both options in force every frame has a pad */
+        if (p->tx_compound)
+            pad = 1;
+        /* RFC 1570 2.1.2: no FCS only where the packet has a checksum of its
+         * own. With Deflate or BSD Compress a packet in its native form
+         * counts for the history too, so it keeps the FCS. With compound
+         * frames agreed, what follows the packet has no checksum. */
+        if ((p->tx_fcs & FCS_NULL) && !p->tx_compound && proto == PPP_PROTO_IP && !hn && !bn &&
+            p->b->tx_alg == PPP_COMP_NONE && ip_has_checksum(a, an)) {
+            fcs_n = 0;
+        } else if (fcs_is_32(p->tx_fcs)) {
+            uint32_t v = ppp_fcs32(PPP_FCS32_INIT, hdr, hl);
+
+            v = ppp_fcs32(ppp_fcs32(ppp_fcs32(v, h, hn), a, an), b, bn);
+            v = ~ppp_fcs32(v, &one, pad);
+            for (fcs_n = 0; fcs_n < 4; fcs_n++)     /* least significant octet first */
+                fcs[fcs_n] = (uint8_t)(v >> (8 * fcs_n));
+        }
     }
 
     if (p->tx_head == p->tx_tail)
@@ -209,7 +255,7 @@ int tx_frame(ppp_t *p, uint16_t proto,
     /* no room even without a single escape (FCS and flag: 3 more): the
      * owner offers a packet that has to wait again every 10 ms, and it is
      * not framed each time only to find that out */
-    if (held + reserve + hl + hn + an + bn + 3 > PPP_TX_BUF)
+    if (held + reserve + hl + hn + an + bn + pad + 3 > PPP_TX_BUF)
         return -1;
     for (;;) {
         ppp_hdlc_tx_t tx;
@@ -222,7 +268,8 @@ int tx_frame(ppp_t *p, uint16_t proto,
         ppp_hdlc_tx_add(&tx, h, hn);
         ppp_hdlc_tx_add(&tx, a, an);
         ppp_hdlc_tx_add(&tx, b, bn);
-        n = ppp_hdlc_tx_end(&tx);
+        ppp_hdlc_tx_add(&tx, &one, pad);
+        n = fcs_n == 2 ? ppp_hdlc_tx_end(&tx) : ppp_hdlc_tx_end_with(&tx, fcs, (size_t)fcs_n);
         if (n > 0)
             break;
         /* tx.n: the size it would have had */
@@ -332,7 +379,20 @@ void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id)
 void fsm_send(ppp_fsm_t *f, uint8_t code, uint8_t id,
                      const uint8_t *a, size_t an, const uint8_t *b, size_t bn)
 {
-    tx_cp((ppp_t *)f->ctx, PPP_PROTO_LCP, code, id, a, an, b, bn);
+    ppp_t *p = (ppp_t *)f->ctx;
+
+    if (code == PPP_CONF_ACK) {
+        p->acked_fcs = p->pend_fcs;
+        p->acked_compound = p->pend_compound;
+    } else if ((code == PPP_CONF_REQ || code == PPP_TERM_REQ) && fcs_is_32(p->acked_fcs)) {
+        /* RFC 1570 2.1.1: the peer may still expect the 32-bit FCS: the
+         * request goes with that one first, then again with the default */
+        p->tx_fcs = p->acked_fcs;
+        p->tx_compound = p->acked_compound;
+        tx_cp(p, PPP_PROTO_LCP, code, id, a, an, b, bn);
+        p->tx_fcs = p->tx_compound = 0;
+    }
+    tx_cp(p, PPP_PROTO_LCP, code, id, a, an, b, bn);
 }
 
 /* the same for the bundle's protocols */
@@ -554,6 +614,8 @@ static void handle_frame(ppp_t *p)
     if (proto == PPP_PROTO_LCP) {
         int was_open = p->lcp.state == PPP_FSM_OPENED;
 
+        if (n > 0 && (info[0] == PPP_CONF_REQ || info[0] == PPP_TERM_REQ))
+            p->acked_fcs = 0;       /* the peer is back at the default FCS */
         ppp_fsm_input(&p->lcp, info, n);
         if (was_open && p->lcp.state == PPP_FSM_STOPPING &&
             n > 0 && info[0] == PPP_TERM_REQ)
@@ -598,14 +660,14 @@ void bundle_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n)
 {
     ppp_bundle_t *b = p->b;
 
-    /* RFC 1979 section 2, "Data Expansion": with Deflate, a packet that
-     * arrives in its native form was sent that way because it did not
+    /* RFC 1979 and RFC 1977 section 2, "Data Expansion": with Deflate and
+     * BSD Compress, a packet that arrives in its native form was sent that way because it did not
      * shrink. It still went through the peer's compressor, so it goes
      * into our history and takes a sequence number: every protocol number
      * from 0x0000 to 0x3FFF except the two for compressed datagrams. The
      * Protocol field is taken in its one-octet form where it has one
-     * (RFC 1979 2.1), however it came. */
-    if (b->rx_alg == PPP_COMP_DEFLATE && !b->rx_wait && proto < 0x4000 &&
+     * (2.1 of both), however it came. */
+    if ((b->rx_alg == PPP_COMP_DEFLATE || b->rx_alg == PPP_COMP_BSD) && !b->rx_wait && proto < 0x4000 &&
         proto != PPP_PROTO_COMP && proto != 0x00fb) {
         uint8_t pf[2];
         size_t pl = 0;
@@ -613,7 +675,10 @@ void bundle_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n)
         if (proto > 0xff)
             pf[pl++] = (uint8_t)(proto >> 8);
         pf[pl++] = (uint8_t)proto;
-        ppp_deflate_dec_add(&b->cdec.d.s, pf, pl, info, n);
+        if (b->rx_alg == PPP_COMP_BSD)
+            ppp_bsd_compress(&b->cdec.b.s, b->cdec.b.tab, pf, pl, info, n, NULL, 0);
+        else
+            ppp_deflate_dec_add(&b->cdec.d.s, pf, pl, info, n);
         b->rx_seq++;
         b->cnt.comp_rx_in += (uint32_t)n;
         b->cnt.comp_rx_out += (uint32_t)n;
@@ -628,7 +693,12 @@ void bundle_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n)
             if (ccp_repeated(b, info, n))
                 break;
             ppp_fsm_input(&b->ccp, info, n);
-            if (b->ccp_redo) {
+            if (ccp_ended(b, info, n)) {
+                /* RFC 1661 4.1, Close and Open: our side ends too, and a
+                 * later request of the peer starts CCP anew */
+                ppp_fsm_close(&b->ccp);
+                ppp_fsm_open(&b->ccp);
+            } else if (b->ccp_redo) {
                 b->ccp_redo = 0;
                 b->ccp_switch = 0;
                 ccp_renegotiate(b);
@@ -674,7 +744,7 @@ void ppp_config_default(ppp_config_t *c)
     c->max_terminate = 2;
     c->max_failure = 5;
     c->echo_max_fail = 3;
-    c->comp = PPP_COMP_DEFLATE | PPP_COMP_MPPC;
+    c->comp = PPP_COMP_DEFLATE | PPP_COMP_MPPC | PPP_COMP_BSD;
 }
 
 static void fsm_setup(const ppp_config_t *c, ppp_fsm_t *f, const ppp_fsm_ops_t *ops,
@@ -722,7 +792,7 @@ void ppp_init_zeroed(ppp_t *p, const ppp_config_t *cfg)
     if (p->cfg.mru < PPP_MIN_MRU) p->cfg.mru = PPP_MIN_MRU;
     if (!p->cfg.users) p->cfg.n_users = 0;
 
-    p->cfg.comp &= PPP_COMP_DEFLATE | PPP_COMP_MPPC;
+    p->cfg.comp &= PPP_COMP_DEFLATE | PPP_COMP_MPPC | PPP_COMP_BSD;
     /* no larger than the decompressor's window (ppp_deflate.h) */
     if (p->cfg.deflate_wbits < PPP_DEFLATE_MIN_WBITS || p->cfg.deflate_wbits > PPP_DEFLATE_RX_MAX_WBITS)
         p->cfg.deflate_wbits = PPP_DEFLATE_RX_MAX_WBITS;
@@ -767,6 +837,7 @@ void ppp_lower_up(ppp_t *p)
     memset(&p->b->cnt, 0, sizeof p->b->cnt);
     p->older_ms = 0;
     p->tx_head = p->tx_tail = 0;
+    p->acked_fcs = 0;
     p->end_reason = PPP_END_NONE;
     p->pending_close = PPP_END_NONE;
     p->peer_name[0] = 0;

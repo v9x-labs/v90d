@@ -16,7 +16,7 @@ enum {
     F_NUMBER, F_TONES, F_RINGS, F_BUSY, F_DROP, F_SESSION, F_IDLE, F_AUTH,
     F_MODS, F_V90, F_V34, F_V32BIS, F_V22BIS, F_V22, F_V21, F_DOWN, F_UP, F_ADMINPW, F_ADMINCLR,
     F_LAN, F_ADDRESS, F_NETMASK, F_GATEWAY, F_DNS1, F_DNS2, F_WINS1, F_WINS2, F_PORT, F_SERVICE, F_V92,
-    F_PPPFORM, F_MSCHAPV2, F_MSCHAPV1, F_CHAP, F_PAP, F_MPPE, F_MPPE128, F_MPPE56, F_MPPE40, F_DEFLATE, F_MPPC, F_GIVEDNS,
+    F_PPPFORM, F_MSCHAPV2, F_MSCHAPV1, F_CHAP, F_PAP, F_MPPE, F_MPPE128, F_MPPE56, F_MPPE40, F_DEFLATE, F_MPPC, F_BSD, F_GIVEDNS,
     F_VJ, F_FIELDS, F_MSCHAP1LM, F_ECHO, F_MRU, F_MULTILINK,     /* the Internet / PPP page */
     F_DCSERVER, F_DCHOST, F_DCPORT, F_DCPREFIX,
     F_DCNOW, F_DCLAN, F_DCUPNP, F_DCIWANGO, F_SATMATCH, F_UPDATE_CHECK, F_X2, F_K56,
@@ -58,7 +58,7 @@ static const field_t fields[F_COUNT] = {
     FK("gateway", K_GATEWAY), FK("dns1", K_DNS1), FK("dns2", K_DNS2), FK("wins1", K_WINS1), FK("wins2", K_WINS2),
     FS("port", "line"), FK("service", K_SERVICE), FS("mod_v92", "modem"),
     FS("ppp_form", "ppp"), FS("login_mschapv2", "ppp"), FS("login_mschapv1", "ppp"), FS("login_chap", "ppp"), FS("login_pap", "ppp"),
-    FK("mppe", K_MPPE), FS("mppe_128", "ppp"), FS("mppe_56", "ppp"), FS("mppe_40", "ppp"), FS("deflate", "ppp"), FS("mppc", "ppp"),
+    FK("mppe", K_MPPE), FS("mppe_128", "ppp"), FS("mppe_56", "ppp"), FS("mppe_40", "ppp"), FS("deflate", "ppp"), FS("mppc", "ppp"), FS("bsd", "ppp"),
     FS("give_dns", "ppp"), FS("vj", "ppp"), FS("field_compression", "ppp"), FS("mschap1_lm_ok", "ppp"), FK("echo_interval", K_ECHO), FK("mru", K_MRU),
     FK("multilink", K_MULTILINK),
     FK("dreamcast_server", K_DCSERVER), FS("dreamcast_host", "line"), FK("dreamcast_port", K_DCPORT), FK("dreamcast_prefixes", K_DCPREFIX),
@@ -756,7 +756,7 @@ static const check_t ck_bits[] = { { F_MPPE128, "128 bit" }, { F_MPPE56, "56 bit
 /* the Internet / PPP page; open: with the advanced settings in view */
 static void ppp_form(sbuf_t *b, const cfg_t *c, int open)
 {
-    static const check_t comp[] = { { F_DEFLATE, "Deflate" }, { F_MPPC, "MPPC" } }, dns[] = { { F_GIVEDNS, "Give them to the client" } };
+    static const check_t comp[] = { { F_DEFLATE, "Deflate" }, { F_MPPC, "MPPC" }, { F_BSD, "BSD Compress" } }, dns[] = { { F_GIVEDNS, "Give them to the client" } };
     static const check_t vj[] = { { F_VJ, "Offer" } }, fc[] = { { F_FIELDS, "Offer" } }, lm[] = { { F_MSCHAP1LM, "Accept" } };
 
     sb_puts(b, "<input type=\"hidden\" name=\"ppp_form\" value=\"1\"><section id=login><h2>Login<a href=/users>Users</a></h2><table>\n");
@@ -764,7 +764,7 @@ static void ppp_form(sbuf_t *b, const cfg_t *c, int open)
     in_checks(b, "Methods offered", ck_login, 4, c->logins, "Asked for in this order until the client takes one. Windows 98 gets MS-CHAP v1 first.");
     sb_puts(b, "</table></section>\n<section id=encryption><h2>Encryption and compression</h2><table>\n");
     in_select_note(b, "Encryption<small>MPPE</small>", F_MPPE, c->mppe, cfg_n_mppe, t_mppe, 3, "Needs MS-CHAP v2 or v1.");
-    in_checks(b, "Compression", comp, 2, (c->deflate == 1) | (c->mppc == 1) << 1, "With encryption only MPPC is possible.");
+    in_checks(b, "Compression", comp, 3, (c->deflate == 1) | (c->mppc == 1) << 1 | (c->bsd == 1) << 2, "With encryption only MPPC is possible.");
     sb_puts(b, "</table></section>\n<section id=internet><h2>Internet<a href=/network>Network</a></h2><table>\n");
     in_checks(b, "DNS and WINS", dns, 1, c->give_dns == 1, "");
     in_int(b, "Check the client is there", F_ECHO, c->echo_interval, "Seconds between echo requests, 0 = off");
@@ -2007,7 +2007,7 @@ int settings_apply(const cfg_t *cur, const char *body, size_t len, cfg_t *out,
         /* the checkboxes of the Internet / PPP page: with ppp_form a box
          * that is not posted is off, else each as it came */
         static const struct { int f; size_t off; } one[] = {
-            { F_DEFLATE, offsetof(cfg_t, deflate) }, { F_MPPC, offsetof(cfg_t, mppc) }, { F_GIVEDNS, offsetof(cfg_t, give_dns) },
+            { F_DEFLATE, offsetof(cfg_t, deflate) }, { F_MPPC, offsetof(cfg_t, mppc) }, { F_BSD, offsetof(cfg_t, bsd) }, { F_GIVEDNS, offsetof(cfg_t, give_dns) },
             { F_VJ, offsetof(cfg_t, vj) }, { F_FIELDS, offsetof(cfg_t, field_compression) }, { F_MSCHAP1LM, offsetof(cfg_t, mschap1_lm_ok) } };
         int whole = f.sw[F_PPPFORM] == 1;
         for (i = 0; i < (int)(sizeof one / sizeof one[0]); i++)

@@ -82,7 +82,7 @@ static void setup(int two)
     c_ip = c_bad = s_ip = s_bad = swaps = 0; c_last = s_last = -1;
     dev[0] = 0; dev[1] = 1;
     cfg_default(&C);
-    C.multilink = 1; C.auth = CFG_AUTH_LOGIN; C.logins = CFG_LOGIN_PAP; C.v42 = 0; C.deflate = C.mppc = 0;
+    C.multilink = 1; C.auth = CFG_AUTH_LOGIN; C.logins = CFG_LOGIN_PAP; C.v42 = 0; C.deflate = C.mppc = C.bsd = 0;
     C.n_users = 2; strcpy(C.users[0].name, "alice"); strcpy(C.users[0].secret, "pw"); C.users[0].two_links = (uint8_t)two;
     strcpy(C.users[1].name, "bob"); strcpy(C.users[1].secret, "pw"); C.users[1].two_links = 1;
     C.ppp_peer = 0x0a404002u; C.port2.ppp_peer = 0x0a404003u;

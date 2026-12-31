@@ -136,7 +136,7 @@ for them with the DIL; ours just sends what it asks for).
 | `../libv90modem` | the modem, a repository of its own: V.8 to V.92 and V.42 (its own README and DESIGN); the line simulator and the modem tests live there | yes (the library) |
 | `cfg/` | configuration file, status page, settings form, HTTP server | yes |
 | `arch/` | Archive mode gateway `v90arch`: catch-all DNS, HTTP rewrite to the Protoweb proxy, FTP server over the same proxy (a separate process, started by the daemon) | yes |
-| `ppp/` | PPP server: HDLC framing, LCP, PAP/CHAP, IPCP, CCP with Deflate and MPPC (`ppp_deflate`, `ppp_mppc`) | yes |
+| `ppp/` | PPP server: HDLC framing, LCP, PAP/CHAP, IPCP, CCP with Deflate, MPPC and BSD Compress (`ppp_deflate`, `ppp_mppc`, `ppp_bsd`) | yes |
 | `dce/` | one-call glue: modem + V.42 + PPP | yes |
 | `tel/` | telephony layer: tones, DTMF and pulse digits, number check, busy, drops, limits | yes |
 | `srv/` | the server (tel + dce + cfg + status) and the Linux daemon `v90d`: line back end, TUN, NAT by nftables netlink; the console services (`console`, `dclist`, `dcnow`, `upnp`, `saturn`); the bulletin board calls (`bbs`, `telnet`, `bbslink`); the RADIUS client (`radius`, `radsvc`) | yes |
@@ -169,12 +169,17 @@ shown as "Bell 212A". Bell 103 has no error control, as V.21.
   user table, IPCP with address and DNS assignment, and Van Jacobson TCP/IP
   header compression (RFC 1144, `ppp_vj.c`), on by default (`cfg.no_vj`
   turns it off). Multilink (RFC 1990, `ppp_mp.c`) joins two calls of one
-  client, off by default. IPv6CP is rejected.
+  client, off by default. IPv6CP is rejected. Taken where the caller asks,
+  and never asked for: Self-Describing-Padding and Compound-Frames (RFC
+  1570), the 32-bit FCS or none on what the caller receives (LCP option 9,
+  RFC 1570 2.1), and IPCP's older IP-Addresses option (RFC 1172).
 - PPP compression (CCP, RFC 1962) is in `ppp/` too, on by default
-  (`[ppp] compression`). Two algorithms written from the RFCs:
+  (`[ppp] deflate`, `mppc` and `bsd`). Three algorithms written from the RFCs:
   Deflate (RFC 1979 over RFC 1951, `ppp_deflate.c`), which is what Linux
   pppd takes, with windows from 256 octets to 32 KiB, and MPPC (RFC 2118,
-  `ppp_mppc.c`, 8 KiB history) for Windows callers. Deflate is
+  `ppp_mppc.c`, 8 KiB history) for Windows callers, and BSD Compress (RFC
+  1977, `ppp_bsd.c`), codes of up to 14 bits towards the caller and 10 from
+  it, for callers with neither. Deflate is
   preferred. Each direction is negotiated on its own; only IP is
   compressed; a packet that does not shrink goes out as it is; loss is
   repaired with Reset-Request / Reset-Ack, so it works on calls without
@@ -670,8 +675,9 @@ that we may not ship. See `PROGRESS.md` for the three ways out.
   frequency, convergence across alignments), not just error counts.
 - `make check` / `make check-arm` run every sub-project; `make check-ns` runs
   the real daemon in a network namespace (TUN, NAT, HTTP), and, where pppd,
-  passwordless sudo and the kernel's `ppp_deflate` module are present, calls
-  it with a real pppd to check CCP and Deflate against the kernel
+  passwordless sudo and the kernel's `ppp_deflate`, `ppp_mppe` and `bsd_comp`
+  modules are present, calls it with a real pppd to check CCP, Deflate, MPPE
+  and the receiving side of BSD Compress against the kernel
   (`srv/test/ns_pppd.c`; skipped with a message otherwise).
 - What simulation cannot show: behaviour against real modems and the real
   SLIC. `rig/` exists to put the answering modem behind the stock firmware's
