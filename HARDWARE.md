@@ -23,9 +23,10 @@ driver code is reproduced here.
   (0x05F00000); SPI2 disabled; lights WAN EGPIO24, RJ45 EGPIO23, PHONE1
   EGPIO25, PHONE2 EGPIO26; reset button CGPIO23; bus clock 200 MHz.
 - No FPU, no hardware divide, no NEON (`neon_support=0`). Has ARMv5TE DSP
-  multiplies. VIVT caches. One core.
-- Second on-chip DSP core "CSS" at 0x08200000 runs the closed voice firmware
-  (`css-loader`). Not used by our design.
+  multiplies. VIVT caches. One core runs Linux.
+- A second ARM926EJ-S in the block "CSS" runs the closed voice firmware
+  (`css-loader`) under the stock system. Here it is held in reset, or runs
+  the modems when `second_core` is on ("The second processor core").
 - **Fixed-point benchmark on this chip** (our `bench.arm`, stripped, pushed and
   run on the box):
   - rfir 25.4, rlms 27.6 MMAC/s (real) · cfir 57.5, clms 47.8 MMAC/s (complex)
@@ -106,7 +107,7 @@ driver code is reproduced here.
 | dvf9a (analog/DECT) | 0x06300000 | 34 | dspg,dvf9a (disabled) |
 | Ethernet MAC | 0x06e00000 | 40 | st,spear600-gmac (stmmac) |
 | crypto | 0x06c00000 | 35 | dspg-crypto |
-| CSS DSP core | 0x08200000 | - | closed; not used |
+| CSS, the second core's block | 0x08000000 instruction memory, 0x08200000 shared RAM | - | v90core.c |
 
 ## GPIO assignments (from the board DTB)
 - **LEDs** (bank/pin numbers): LED_WAN=24, LED_RJ45=25, LED_PHONE1=26, LED_PHONE2=27.
@@ -170,6 +171,28 @@ Sources: reading the vendor GPL kernel and U-Boot (facts only, full notes in
   0x05700000 starts only when `/dev/watchdog` is opened.
 - Interrupts seen live: 41 `spi-dspg-dcx` (edge, 24 k counts), 42
   `dspg-qspic`, 43 `dvf_tdm_irq` (1 count).
+
+## The second processor core (measured on an HT802, DVF9918)
+- ARM926EJ-S, 400 MHz, 16 KB instruction and 16 KB data cache. It has no
+  view of the main core's caches.
+- Instruction memory, 272 KB: at 0 for the core, at 0x08000000 for the main
+  core, there only while the core is held in reset with its clock on.
+- Data memory, 128 KB, seen by the core only; coprocessor 15, c9, c1, 0
+  switches it on at the address it is given (0x00100000 here).
+- Shared RAM, 64 KB, at 0x08200000 for both. Main memory and the
+  peripherals are at the main core's addresses.
+- Clock unit (0x05300000): resets in +0x50, gates in +0x58; bit 1 the core,
+  bit 23 the block's bus (the shared RAM), bit 31 its trace unit. A reset
+  takes effect with the clock running. An access to the shared RAM or the
+  instruction memory without its clock hangs the bus until the watchdog
+  restarts the box.
+- Code run from the shared RAM without the cache locks the main core out of
+  that RAM: one read took 185 ms. Main memory without the cache costs the
+  core some 63 cycles a load.
+- Free timer of the main core: 0x05800024, counts down, one step is 16 bus
+  clocks; the core reads it too.
+- fw/drv/core2.c has the order of start and stop, core/xchg.h the use of
+  the memories.
 
 ## SLIC / codec: the main feasibility risk
 - **Correction, measured on this unit 2026-11-14: the SLICs are two

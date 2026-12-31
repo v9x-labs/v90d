@@ -71,7 +71,7 @@ const cfg_names_t cfg_enums[] = {
     OPT(s, "x2_retrain"), OPT(s, "x2_alaw"), OPT(s, "x2_up31200"), OPT(s, "k56_v1"), OPT(s, "k56_v2_only"), \
     OPT(s, "k56_real"), OPT(s, "k56_alaw"), OPT(s, "v23_half"), OPT(s, "v23_caller_fwd"), \
     OPT(s, "hst_adapt"), OPT(s, "hst_full_level"), OPT(s, "hst_fwd_full"), OPT(s, "vfc_webtv"), OPT(s, "v92_up_lc"), \
-    OPT(s, "v23_early"), OPT(s, "wide_band"), OPT(s, "startup_recording")
+    OPT(s, "v23_early"), OPT(s, "wide_band"), OPT(s, "startup_recording"), OPT(s, "second_core")
 const cfg_key_t cfg_keys[] = {
     ENUM(S_NETWORK, "lan", lan_dhcp, E_LAN),
     KEY(S_NETWORK, "address", T_IP, lan_addr, 0, 0),
@@ -1948,7 +1948,8 @@ static void w_port(sbuf_t *s, const cfg_t *c, int o)
     if (c->exact_mode) w_values(s, c, K_EXACT, K_EXACT, o);
     if (c->v34_precoding) w_values(s, c, K_V34PRE, K_V34PRE, o);
     w_values(s, c, K_RINGS, K_LAW, o);
-    w_values(s, c, K_OPT, K_OPT_LAST, o);
+    for (i = 0; i < CFG_OPT_COUNT; i++)
+        if (i != CFG_OPT_SECOND_CORE || CFG_ON(c, i)) w_value(s, c, K_OPT + i, o);
 
     sb_puts(s, o ? "\n[line2]\n" : "\n[line]\n");
     w_key(s, K_NUMBER + o);

@@ -163,6 +163,7 @@ void    srv_init(srv_t *s, const cfg_t *cfg, uint32_t seed, srv_ip_fn ip_out, vo
  * line in, the codeword for the line out (law as in cfg.law). */
 /* the G.711 codeword for silence in the law in force */
 uint8_t srv_silence(const srv_t *s);
+int srv_core_may_take(const srv_t *s);
 uint8_t srv_tick(srv_t *s, int offhook, uint8_t rx);
 /* The same for a line whose codec receives in 16-bit linear (line.h): rx is
  * the sample on the 16-bit scale of the G.711 tables (mu-law +/-32124, A-law

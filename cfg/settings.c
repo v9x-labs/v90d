@@ -349,6 +349,7 @@ static void time_form(sbuf_t *b, const cfg_t *c)
  * them at a time (V.FC and V.32terbo are in the Modulations row) */
 typedef struct { signed char opt; const char *label; const char *t[2]; } opt_row_t;
 static const opt_row_t opt_repair[] = {
+    { CFG_OPT_SECOND_CORE, "Processor", { "Main: with everything else", "Second: a processor core of its own, where the box has one" } },
     { CFG_OPT_WIDE_BAND, "Receive filter", { "Standard: up to 3400 Hz", "Wide: up to 3800 Hz" } },
     { CFG_OPT_ECHO_SEARCH, "Echo search", { "Off: an echo the network moved costs a lower rate or a retrain",
                                             "On: V.34 finds where the network moved its echo and keeps the rate" } },

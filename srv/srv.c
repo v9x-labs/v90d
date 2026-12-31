@@ -1447,6 +1447,9 @@ static void call_over(srv_t *s)
     if (s->mtu_fn) s->mtu_fn(s->mtu_ctx);
 }
 
+/* 1: the call's line half may go to the second core */
+int srv_core_may_take(const srv_t *s) { return s->in_call && !s->fax_call && s->dce.line.modem; }
+
 /* the fax number was dialled: the port's fax machine answers */
 static void fax_start(srv_t *s)
 {

@@ -69,6 +69,7 @@
 #include "httpd.h"
 #include "settings.h"
 #include "line.h"
+#include "secondcore.h"
 #include "tun.h"
 #include "nat.h"
 #include "dclist.h"
@@ -1853,6 +1854,7 @@ int main(int argc, char **argv)
         led_fd[p] = open(path, O_WRONLY | O_CLOEXEC);       /* no such light: nothing is shown */
     }
 
+    secondcore_init(S, line, n_ports, logf_);
     for (p = 0; p < n_ports; p++) idle_since[p] = loop_ms;
     loop_changed = 1;
     while (!stop) {
@@ -1889,6 +1891,7 @@ int main(int argc, char **argv)
                 time_t t = time(NULL);                 /* the call's; from here it runs on the samples */
                 if (t > 1600000000) srv_set_clock(&S[p], (uint32_t)t);
             }
+            secondcore_block(p);
             if (is_lin) srv_run_lin(&S[p], offhook, lin, tx, LINE_BLOCK);
             else for (i = 0; i < LINE_BLOCK; i++) tx[i] = srv_tick(&S[p], offhook, rx[i]);
             log_stops(p);
@@ -1913,7 +1916,8 @@ int main(int argc, char **argv)
                 if (!offhook && cap_fd >= 0) { close(cap_fd); cap_fd = -1; }
                 if (!offhook && cap_n && access(cap_path, F_OK) != 0) cap_n = 0;   /* file taken away: record the next call */
             }
-            if (line_write(&line[p], tx) < 0) { logf_(CFG_LOG_ERROR, "line: %s", strerror(errno)); stop = 1; break; }
+            if (!line[p].answered && line_write(&line[p], tx) < 0) { logf_(CFG_LOG_ERROR, "line: %s", strerror(errno)); stop = 1; break; }
+            secondcore_after(p, is_lin, loop_ms);
             if (led_fd[p] >= 0 || led_socket[p]) {
                 int on = phone_light(&S[p], offhook, &led_phase[p]);
                 if (on != led_on[p]) {
@@ -1963,6 +1967,7 @@ int main(int argc, char **argv)
         }
     }
 
+    secondcore_stop();
     httpd_close(&H);
     dialsvc_stop();
     sersvc_stop();

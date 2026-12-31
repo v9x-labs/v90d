@@ -504,6 +504,8 @@ enum {
                                in memory for diagnosis, until error control comes up (or to the
                                connect without it) or 40 s, and
                                sent on request after failure or repeated retrains (srv/diagcap.h); on */
+    CFG_OPT_SECOND_CORE,    /* second_core: not the library's: calls run on the box's second processor
+                               core where it has one (srv/secondcore.h) */
     CFG_OPT_COUNT
 };
 #define CFG_OPT(i)         (1u << (i))

@@ -1169,7 +1169,12 @@ static void test_options(void)
                        "k56_alaw = off\nv23_half = off\nv23_caller_fwd = off\nhst_adapt = off\nhst_full_level = off\n"
                        "hst_fwd_full = off\nvfc_webtv = on\nv92_up_lc = off\nv23_early = off\nwide_band = on\n") != NULL);
     CHECK_EQ_S(cfg_opt_key(0), "vfc");
-    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "startup_recording");
+    CHECK_EQ_S(cfg_opt_key(CFG_OPT_COUNT - 1), "second_core");
+    CHECK(strstr(text, "second_core") == NULL);
+    c.port2.opts |= CFG_OPT(CFG_OPT_SECOND_CORE);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
+    CHECK(strstr(text, "second_core = on\n") > strstr(text, "[modem2]"));
+    c.port2.opts &= ~CFG_OPT(CFG_OPT_SECOND_CORE);
     CHECK(CFG_ON(&c, CFG_OPT_STARTUP_REC) && CFG_ON(&c.port2, CFG_OPT_STARTUP_REC));   /* on by default */
     CHECK(CFG_OPT_DEFAULTS & CFG_OPT(CFG_OPT_STARTUP_REC));
     CHECK_EQ_S(cfg_opt_key(CFG_OPT_V23_EARLY), "v23_early");

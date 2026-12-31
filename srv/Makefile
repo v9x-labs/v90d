@@ -26,7 +26,7 @@ CORE_SRC := srv.c ppptext.c faxstore.c faxcall.c faxlog.c linerep.c diagcap.c di
 # are in the library's dev archive (linked last, after the sources)
 SIM_SRC := ../dce/test/caller.c ../ppp/test/pppc.c $(LIBV90M_DEV)
 SIM_SRC_ARM := ../dce/test/caller.c ../ppp/test/pppc.c $(LIBV90M_DEV_ARM)
-HDRS := $(wildcard *.h ../tel/*.h ../dce/*.h ../dce/test/*.h ../cfg/*.h ../ppp/*.h ../term/*.h) $(LIBV90M)/include/v90modem.h $(LIBV90M)/include/v90mfax.h
+HDRS := $(wildcard *.h ../core/*.h ../tel/*.h ../dce/*.h ../dce/test/*.h ../cfg/*.h ../ppp/*.h ../term/*.h) $(LIBV90M)/include/v90modem.h $(LIBV90M)/include/v90mfax.h
 # the terminal menu (shared with Netstalgia's nsdiald)
 TERM_SRC := $(addprefix ../term/,tscr.c tart.c guide.c tdir.c tmenu.c)
 
@@ -55,7 +55,7 @@ $(OBJ_ARM)/_/%.o: ../%.c $(HDRS)
 	@mkdir -p $(@D)
 	$(ARM_CC) $(CFLAGS) $(INC) -c -o $@ $<
 
-DAEMON_SRC := main.c dialmark.c wideband.c ../fw/drv/rxband.c job.c ntpsvc.c faxsvc.c faxpost.c dcnowsvc.c logout.c diagjson.c diagsvc.c radius.c radsvc.c webtv.c satlink.c bbslink.c lfile.c ppplog.c ppppage.c termsvc.c dialsvc.c comhost.c sersvc.c acts.c actsvc.c l2tp.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c ../cfg/dcprof.c $(CORE_SRC) $(TERM_SRC)
+DAEMON_SRC := main.c secondcore.c dialmark.c wideband.c ../fw/drv/rxband.c job.c ntpsvc.c faxsvc.c faxpost.c dcnowsvc.c logout.c diagjson.c diagsvc.c radius.c radsvc.c webtv.c satlink.c bbslink.c lfile.c ppplog.c ppppage.c termsvc.c dialsvc.c comhost.c sersvc.c acts.c actsvc.c l2tp.c dnsrelay.c ra6.c xlat.c clat.c update.c netsvc.c tun.c nat.c ../cfg/httpd.c ../cfg/settings.c ../cfg/firmware.c ../cfg/vpn.c ../cfg/dcprof.c $(CORE_SRC) $(TERM_SRC)
 # the firmware's version, shown on the pages: one place, fw/VERSION
 VERSION := $(shell cat ../fw/VERSION 2>/dev/null || echo dev)
 DAEMON_DEF := -DV90D_VERSION='"$(VERSION)"'
@@ -158,10 +158,35 @@ $(BUILD)/v90d-nstest: $(DAEMON_SRC) $(HDRS) test/bbskeys_test.h ../fw/VERSION $(
 # The box's daemon: what nothing calls is left out (--gc-sections: about
 # 45 KB, 16 KB compressed: 41 KB of it in the libraries linked in, which
 # carry one section per function), for room in the HT802's base partition.
-$(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) ../fw/VERSION $(LIBV90M_A_ARM) $(CAPUP_DEPS) $(MB_ARM)/.built $(PAGE_GZ)
-	@mkdir -p $(BUILD)
-	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(DAEMON_SRC) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
-	$(dir $(ARM_CC))arm-linux-strip $@
+# The modem lies in two parts of its own in the daemon, for the second
+# processor core (../core/image.lds). check.py: nothing in them needs
+# anything outside them, and the hot functions are where they belong.
+CORE2_LD  := -Wl,-u,core_start -Wl,-T,../core/image.lds -L$(BUILD)/core -Wl,-q
+$(BUILD)/core/dce_line.o: ../dce/dce_line.c $(HDRS)
+	@mkdir -p $(@D)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_INC) -Os -ffunction-sections -fdata-sections -c -o $@ $<
+$(BUILD)/core/core.o: ../core/core.c ../core/core.h ../core/xchg.h $(HDRS)
+	@mkdir -p $(@D)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_INC) -I../core -Os -c -o $@ $<
+$(BUILD)/core/start.o: ../core/start.S ../core/xchg.h
+	@mkdir -p $(@D)
+	$(ARM_CC) -I../core -c -o $@ $<
+CORE2_OBJ := $(BUILD)/core/dce_line.o $(BUILD)/core/core.o $(BUILD)/core/start.o
+# which functions of the library go into the second core's instruction memory; it says what stays out
+$(BUILD)/core/hot.lds: ../core/hot.py ../core/hot.txt $(LIBV90M_A_ARM)
+	@mkdir -p $(@D)
+	python3 ../core/hot.py $(dir $(ARM_CC))arm-linux-readelf $(dir $(LIBV90M_A_ARM))obj ../core/hot.txt $@
+# core/hot.txt again, for a new version of the library: about 600 calls on the host with counted functions, less than a minute
+COUNT := $(LIBV90M_OUT)/count
+.PHONY: hot-count
+hot-count: $(LIBV90M_A_ARM)
+	$(MAKE) -s -C $(LIBV90M) BUILD=$(COUNT) CFLAGS="-std=c99 -O1 -g -finstrument-functions -fno-inline -fno-optimize-sibling-calls -fno-ipa-cp -fno-ipa-sra -fno-partial-inlining" $(COUNT)/libv90modem-fax.a
+	$(CC) -std=c99 -O1 -g -static -no-pie -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I../dce -I../ppp $(LIBV90M_INC) -o $(COUNT)/calls ../core/count/calls.c ../dce/dce_line.c $(COUNT)/libv90modem-fax.a -lm
+	python3 ../core/count/count.py $(COUNT)/calls $$(sed -n 's/^VERSION *:= *//p' $(LIBV90M)/Makefile) $(dir $(ARM_CC))arm-linux-readelf $(dir $(LIBV90M_A_ARM))obj ../core/hot.txt
+$(BUILD)/v90d-arm: $(DAEMON_SRC) $(HDRS) $(CORE2_OBJ) ../core/image.lds $(BUILD)/core/hot.lds ../core/check.py ../fw/VERSION $(LIBV90M_A_ARM) $(CAPUP_DEPS) $(MB_ARM)/.built $(PAGE_GZ)
+	$(ARM_CC) $(CFLAGS) $(DAEMON_DEF) $(DAEMON_INC) $(TLS_ARM) -DCAPUP_IN_DAEMON -static -Os -ffunction-sections -fdata-sections -Wl,--gc-sections $(CORE2_LD) -o $@.part $(filter-out ../dce/dce_line.c,$(DAEMON_SRC)) $(CORE2_OBJ) capup.c $(LIBV90M_A_ARM) $(TLS_ARM_LD) $(LDLIBS)
+	python3 ../core/check.py $(dir $(ARM_CC))arm-linux-readelf $@.part $(BUILD)/core/hot.lds
+	$(dir $(ARM_CC))arm-linux-strip -o $@ $@.part && rm $@.part
 # the daemon for the Obihai OBi200 (fw/obi): the same, with the shims for its
 # Linux 2.6.30 (fw/obi/compat26.c)
 v90d-obi: $(BUILD)/v90d-obi
@@ -247,7 +272,7 @@ test-ns: $(BUILD)/v90d-nstest $(BUILD)/ns_call test-ns-nat test-ns-upnp test-ns-
 	@rm -f $(BUILD)/ns_flash.bin
 	@$(MAKE) -s test-ns-pppd
 
-test: $(BUILD)/test_l2tp $(BUILD)/test_reports $(BUILD)/test_srv $(BUILD)/test_tickwork $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_multilink $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_wideband $(BUILD)/test_radius $(BUILD)/test_radsvc $(DIAGSVC_TEST) $(BUILD)/test_logout $(BUILD)/test_job $(BUILD)/test_ntpsvc $(BUILD)/test_dcnowsvc $(BUILD)/test_tun $(BUILD)/test_nat $(BUILD)/test_dialsvc $(BUILD)/test_sersvc $(BUILD)/test_ppplog $(BUILD)/test_ppppage $(BUILD)/test_lfile $(BUILD)/test_netsvc $(BUILD)/test_satlink $(BUILD)/test_faxstore $(BUILD)/test_faxsvc $(BUILD)/test_faxpost $(BUILD)/test_faxdec $(BUILD)/test_fax $(BUILD)/test_dialmark
+test: $(BUILD)/test_secondcore $(BUILD)/test_l2tp $(BUILD)/test_reports $(BUILD)/test_srv $(BUILD)/test_tickwork $(BUILD)/test_rig $(BUILD)/test_orig $(BUILD)/test_multilink $(BUILD)/test_dialout $(BUILD)/test_rfc2217 $(BUILD)/test_update $(BUILD)/test_acts $(BUILD)/test_dnsrelay $(BUILD)/test_ra6 $(BUILD)/test_xlat $(BUILD)/test_webtv $(BUILD)/test_wideband $(BUILD)/test_radius $(BUILD)/test_radsvc $(DIAGSVC_TEST) $(BUILD)/test_logout $(BUILD)/test_job $(BUILD)/test_ntpsvc $(BUILD)/test_dcnowsvc $(BUILD)/test_tun $(BUILD)/test_nat $(BUILD)/test_dialsvc $(BUILD)/test_sersvc $(BUILD)/test_ppplog $(BUILD)/test_ppppage $(BUILD)/test_lfile $(BUILD)/test_netsvc $(BUILD)/test_satlink $(BUILD)/test_faxstore $(BUILD)/test_faxsvc $(BUILD)/test_faxpost $(BUILD)/test_faxdec $(BUILD)/test_fax $(BUILD)/test_dialmark
 	./$(BUILD)/test_l2tp
 	./$(BUILD)/test_faxstore
 	./$(BUILD)/test_faxsvc
@@ -258,6 +283,7 @@ test: $(BUILD)/test_l2tp $(BUILD)/test_reports $(BUILD)/test_srv $(BUILD)/test_t
 	./$(BUILD)/test_reports
 	./$(BUILD)/test_srv
 	./$(BUILD)/test_tickwork
+	./$(BUILD)/test_secondcore
 	./$(BUILD)/test_xlat
 	./$(BUILD)/test_acts
 	./$(BUILD)/test_webtv
@@ -547,6 +573,10 @@ $(BUILD)/test_srv: test/test_srv.c diagjson.c $(CORE_OBJ) $(SIM_OBJ) $(HDRS)
 $(BUILD)/test_tickwork: test/test_tickwork.c $(CORE_OBJ) $(SIM_OBJ) $(HDRS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -o $@ test/test_tickwork.c $(CORE_OBJ) $(SIM_OBJ) $(LDLIBS)
+# fixed addresses: the exchange area holds pointers in 32 bits
+$(BUILD)/test_secondcore: test/test_secondcore.c secondcore.c ../core/core.c ../fw/drv/core2.c ../fw/drv/pump.c $(CORE_OBJ) $(SIM_OBJ) $(HDRS) $(wildcard ../core/*.h) ../fw/drv/core2.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSECONDCORE_TEST -no-pie $(INC) -I../core -o $@ test/test_secondcore.c secondcore.c ../fw/drv/core2.c ../fw/drv/pump.c $(CORE_OBJ) $(SIM_OBJ) $(LDLIBS)
 $(BUILD)/arm_test_tickwork: test/test_tickwork.c $(CORE_OBJ_ARM) $(SIM_OBJ_ARM) $(HDRS)
 	@mkdir -p $(BUILD)
 	$(ARM_CC) $(CFLAGS) $(INC) -static -o $@ test/test_tickwork.c $(CORE_OBJ_ARM) $(SIM_OBJ_ARM) $(LDLIBS)

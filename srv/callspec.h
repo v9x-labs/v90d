@@ -28,7 +28,7 @@ typedef struct {
     int         kept;           /* this call has a picture */
     int         ready;          /* made empty ahead (callspec_ready) and not used
                                    since: 1 rx, 2 tx */
-} callspec_t;
+} __attribute__((aligned(DCE_PAGE))) callspec_t;    /* whole pages, as dce_line_t */
 
 /* A call's modem was just made (m = dce_t.modem; NULL when the modem
  * refused its configuration): both pictures empty and attached to it.
