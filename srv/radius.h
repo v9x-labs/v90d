@@ -9,6 +9,10 @@
  *   MS-CHAPv2    MS-CHAP-Challenge and MS-CHAP2-Response; an accept must
  *                bring MS-CHAP2-Success (the authenticator response for the
  *                caller), and may bring MS-MPPE-Send-Key and -Recv-Key
+ *   EAP          the caller's EAP packets as EAP-Message (RFC 3579), a request
+ *                for each; the server's come back in Access-Challenges, with
+ *                a State for the next request, until it accepts or rejects.
+ *                An accept may bring the same two keys
  *
  * An accept of any login may bring MS-MPPE-Encryption-Policy and -Types (RFC
  * 2548 2.4.4 and 2.4.5): whether this user's link must be encrypted, and the
@@ -51,7 +55,12 @@
 #define RADIUS_CALL_CHECK 256u  /* Service-Type Call-Check for a dialed route */
 #define RADIUS_PORT        1812
 #define RADIUS_MAX         4096  /* the longest packet (RFC 2865 section 3) */
-#define RADIUS_REQ_MAX     512   /* the longest request we build */
+#define RADIUS_REQ_MAX     512   /* the longest request we build, but for EAP */
+#define RADIUS_EAP_REQ_MAX 2304  /* the longest with an EAP packet of 1500 octets in 6
+                                    attributes, State and User-Name of 253, and the rest */
+#define RADIUS_STATE_MAX   253   /* the longest State (RFC 2865 5.24) */
+#define RADIUS_EAP_MTU     1344  /* the most we give as Framed-MTU: 1500 octets of Ethernet less
+                                    28 of IP and UDP, and 128 for the other attributes */
 #define RADIUS_ACCT_PORT   1813
 #define RADIUS_CLASS_MAX   512   /* octets of Class attributes kept, headers included */
 #define RADIUS_ACCT_MAX    1024  /* the longest Accounting-Request we build */
@@ -76,12 +85,16 @@ typedef struct {
     uint32_t    nas_ip;          /* NAS-IP-Address, host order; 0 = not sent */
     unsigned    nas_port;        /* NAS-Port: the telephone port, 1 or 2 */
     const char *called;          /* Called-Station-Id; NULL or "" = not sent */
+    const uint8_t *state; size_t state_n;    /* EAP: the State of the last Access-Challenge; 0 = none */
+    uint8_t    *room;            /* EAP: RADIUS_EAP_REQ_MAX octets of the owner's, where radius_ask
+                                    keeps the request until it is answered, given up or cancelled */
 } radius_req_t;
 
 /* The verdict on a login (the same numbers as ppp_auth_done's) */
 #define RADIUS_ACCEPT     PPP_LOGIN_ACCEPT
 #define RADIUS_REJECT     PPP_LOGIN_REJECT
 #define RADIUS_NO_ANSWER  PPP_LOGIN_NO_ANSWER
+#define RADIUS_CHALLENGE  4      /* EAP: no verdict yet, eap is for the caller */
 typedef struct {
     uint32_t lns;                /* RFC 2868, one authenticated IPv4 L2TP target */
     int      bad_tunnel;
@@ -93,16 +106,21 @@ typedef struct {
     int      no_success;         /* an MS-CHAPv2 Access-Accept without a usable
                                     MS-CHAP2-Success: counted as a reject */
     int      tries;              /* requests sent for this login */
+    /* EAP: the EAP packet of any reply, its pieces joined (0: none, or longer
+     * than any PPP frame), and the State of a challenge */
+    uint8_t  eap[PPP_MAX_MRU]; size_t eap_n;
+    uint8_t  state[RADIUS_STATE_MAX]; size_t state_n;
     /* with an accept: what the RADIUS server says of the call */
     int      malformed;          /* the type of an attribute below whose length is wrong, 0 = none */
-    uint32_t session_s, idle_s;  /* Session-Timeout, Idle-Timeout: seconds, 0 = none */
+    uint32_t session_s, idle_s;  /* Session-Timeout, Idle-Timeout: seconds, 0 = none. In a challenge
+                                    Session-Timeout is the client's time to answer it (RFC 3579 2.3) */
     int      has_ports; uint32_t ports;  /* Port-Limit */
     int      has_ip; uint32_t ip;        /* Framed-IP-Address, host order */
     uint32_t interim_s;          /* Acct-Interim-Interval: seconds, 0 = none */
     uint8_t  user[253]; size_t ulen;     /* User-Name, for the accounting; ulen 0 = none */
     uint8_t  cls[RADIUS_CLASS_MAX]; size_t clen;   /* the Class attributes as they came, one after the other */
     int      class_lost;         /* more Class than cls holds: the rest is left out */
-    ppp_login_keys_t keys;       /* with an accept */
+    ppp_login_keys_t keys;       /* with an accept; its eap_code and eap_id with a reject too */
 } radius_result_t;
 
 /* ---- the packets (pure) ---- */
@@ -118,9 +136,10 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
  * was chap_id: 0 and *r filled, or -1 when it is to be dropped (too short,
  * a length or an attribute out of bounds, another identifier, a code that
  * is no answer, a wrong Response Authenticator or Message-Authenticator,
- * or none of the latter with require_ma: the BlastRADIUS defence).
- * An Access-Challenge counts as a reject: we have no way to put it to the
- * caller (RFC 2865 4.4). */
+ * or none of the latter with require_ma: the BlastRADIUS defence). For EAP
+ * a Message-Authenticator is required whatever require_ma says (RFC 3579
+ * 3.2). An Access-Challenge is one for EAP only; for another login it counts
+ * as a reject: we have no way to put it to the caller (RFC 2865 4.4). */
 int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
                  const uint8_t *secret, size_t sl, unsigned method, uint8_t chap_id,
                  int require_ma, radius_result_t *r);
@@ -197,7 +216,8 @@ typedef struct {
     unsigned method;
     uint8_t  chap_id;
     size_t   n;
-    uint8_t  pkt[RADIUS_REQ_MAX];
+    uint8_t *pkt; size_t cap;    /* the request: own, or the room of an EAP login */
+    uint8_t  own[RADIUS_REQ_MAX];
 } radius_slot_t;
 
 typedef struct {
@@ -228,7 +248,7 @@ int  radius_set(radius_t *r, uint32_t addr, uint16_t port, const uint8_t *secret
 void radius_close(radius_t *r);
 /* Send the login of q for owner (a port: its request in flight, if any, is
  * forgotten); ra is its Request Authenticator. 0, or -1 when it cannot be
- * sent at all (off, a login radius_build refuses): the caller decides then. */
+ * sent at all (off, a login radius_build refuses, EAP without room): the caller decides then. */
 int  radius_ask(radius_t *r, int owner, const radius_req_t *q, const uint8_t ra[16], uint32_t now_ms);
 /* forget owner's request in flight, if any, without an answer */
 void radius_cancel(radius_t *r, int owner);

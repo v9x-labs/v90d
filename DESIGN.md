@@ -166,7 +166,9 @@ shown as "Bell 212A". Bell 103 has no error control, as V.21.
   caller offers it; `v42/README.md`), and an asynchronous
   start-stop fallback for callers without error control.
 - `ppp/`: server only. LCP, PAP, CHAP-MD5 and MS-CHAPv2 against a static
-  user table, IPCP with address and DNS assignment, and Van Jacobson TCP/IP
+  user table, EAP passed through to a RADIUS server (its memory, 9 kB for both
+  ports, is there only while RADIUS is on), IPCP with address and DNS
+  assignment, and Van Jacobson TCP/IP
   header compression (RFC 1144, `ppp_vj.c`), on by default (`cfg.no_vj`
   turns it off). Multilink (RFC 1990, `ppp_mp.c`) joins two calls of one
   client, off by default. IPv6CP is rejected.
@@ -191,7 +193,7 @@ shown as "Bell 212A". Bell 103 has no error control, as V.21.
   the gain over V.44 alone comes from the larger window and the Huffman
   coding. Readings and figures: `ppp/README.md`.
 - PPP encryption (MPPE, RFC 3078/3079) has no setting: a caller that asks for
-  it after an MS-CHAP login gets it, stateless or stateful, with 128-, 56- or
+  it after an MS-CHAP login, or an EAP login with keys, gets it, stateless or stateful, with 128-, 56- or
   40-bit keys made from that login. MPPC runs inside it when the caller asks
   for both; without that it replaces CCP compression. A RADIUS
   server can require it for a user and limit the key lengths. Once asked for
@@ -485,7 +487,7 @@ nsdiald; `srv/termsvc.c` is v90d's side).
   data, a file sent to it, may hold those octets.
 - **Start PPP** queues its last screen, then `srv_start_ppp()` turns the
   call into a PPP call on the same V.42 link (`dce_start_ppp`); its login
-  deadline (`SRV_LOGIN_MAX_S`) counts from there.
+  deadline (`SRV_LOGIN_MAX_S`, with `PPP_EAP_MAX_MS` more for EAP) counts from there.
 - **The directory** is one `tdir_t` for both ports, made from the list of
   boards and Netstalgia's board details (`v90d-bbsinfo 1`, a third signed
   list in `bbslink.c`, none in the image), a slice per block, again when one

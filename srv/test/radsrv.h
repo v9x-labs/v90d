@@ -2,7 +2,8 @@
  * PAP, CHAP-MD5, MS-CHAP v1 and MS-CHAPv2 logins against its own users as
  * a real one would (FreeRADIUS's way: MS-CHAP2-Success, MS-MPPE-Send-Key and
  * -Recv-Key; for v1 MS-CHAP-MPPE-Keys with the NT hash's hash), and answers
- * with a Message-Authenticator. Its hashing is the PPP library's
+ * with a Message-Authenticator. It has an EAP login of its own (radsrv_eap).
+ * Its hashing is the PPP library's
  * (ppp_crypto.h), the hiding radius.c's own helpers: the tests of those are
  * in test_radius.c against the RFCs' vectors. Test only, never shipped. */
 #ifndef V90D_RADSRV_H
@@ -31,6 +32,15 @@ typedef struct {
     int      login_service;     /* the same, for a login only (not a Call Check) */
     int      policy, types;     /* above 0: MS-MPPE-Encryption-Policy and -Types of an accept */
     uint8_t  extra[600]; size_t extra_n;     /* more attributes of an accept, whole */
+    /* EAP: after the Identity eap_rounds Requests of eap_size octets that the
+     * client answers with every bit inverted, then EAP-MD5 */
+    int      eap_rounds, eap_size;
+    const char *eap_user;       /* the User-Name of an accept, NULL = none */
+    int      eap_inner;         /* the EAP packet of the verdict: 0 = the right one, -1 = none, else its code */
+    int      eap_wait;          /* above 0: the Session-Timeout of each challenge */
+    int      eap_at;            /* the round asked last */
+    int      eap_bad;           /* requests with a wrong State, EAP Identifier, length or order of pieces */
+    unsigned eap_mtu;           /* the last Framed-MTU */
     int      seen, answered, bad_ma;
     uint8_t  last[RADIUS_MAX]; size_t last_n;   /* the last request read */
 } radsrv_t;
@@ -76,6 +86,79 @@ static void radsrv_seal(uint8_t *o, size_t n, size_t ma, const uint8_t *req, con
     ppp_md5_update(&m, (const uint8_t *)secret, strlen(secret));
     ppp_md5_final(&m, o + 4);
 }
+
+static uint8_t radsrv_fill(int round, size_t i) { return (uint8_t)((size_t)round * 31 + i * 7 + (i >> 8)); }
+
+/* an EAP login's request: the code of the answer (RFC 3579), its EAP packet
+ * and a challenge's State added to it */
+static int radsrv_eap(radsrv_t *f, const uint8_t *req, size_t n, const radsrv_user_t *u, uint8_t *o, size_t *on)
+{
+    uint8_t e[RADIUS_MAX], st[253];
+    const uint8_t *v;
+    size_t at, en = 0, vl, i, prev = 0;
+    int code, good, asked;
+
+    for (at = 20; at + 2 <= n && req[at + 1] >= 2 && at + req[at + 1] <= n; at += req[at + 1]) {
+        if (req[at] != 79) continue;
+        /* one behind the other, all but the last of 253 octets */
+        if (prev && (prev != at || (en % 253))) f->eap_bad++;
+        memcpy(e + en, req + at + 2, (size_t)req[at + 1] - 2);
+        en += (size_t)req[at + 1] - 2; prev = at + req[at + 1];
+    }
+    v = radsrv_attr(req, n, 12, 0, &vl);
+    f->eap_mtu = v && vl == 4 ? (unsigned)(v[2] << 8 | v[3]) : 0;
+    if (en < 5 || e[0] != 2 || (size_t)(e[2] << 8 | e[3]) != en) { f->eap_bad++; return 3; }
+    v = radsrv_attr(req, n, 24, 0, &vl);
+    if (!v) {                                                   /* the Identity */
+        if (e[4] != 1 || en - 5 != (radsrv_attr(req, n, 1, 0, &vl) ? vl : 0)) f->eap_bad++;
+        f->eap_at = 0; good = 1;
+    } else {
+        asked = f->eap_at;
+        for (i = 0, good = vl == sizeof st; i < vl; i++) good &= v[i] == radsrv_fill(asked + 100, i);
+        good &= e[1] == (uint8_t)(asked + 40);
+        if (asked <= f->eap_rounds) {
+            good &= e[4] == 255 && en == (size_t)f->eap_size;
+            for (i = 5; i < en; i++) good &= (uint8_t)~e[i] == radsrv_fill(asked, i);
+        }
+        if (!good) f->eap_bad++;
+    }
+    if (good && f->eap_at <= f->eap_rounds && f->mode != RADSRV_REJECT) {
+        const int r = ++f->eap_at;
+        size_t k = 22;
+        memset(e, 0, sizeof e);
+        e[0] = 1; e[1] = (uint8_t)(r + 40); e[4] = 4; e[5] = 16;
+        for (i = 0; i < 16; i++) e[6 + i] = radsrv_fill(r, i);
+        if (r <= f->eap_rounds) {
+            k = (size_t)f->eap_size; e[4] = 255;
+            for (i = 5; i < k; i++) e[i] = radsrv_fill(r, i);
+        }
+        e[2] = (uint8_t)(k >> 8); e[3] = (uint8_t)k;
+        for (i = 0; i < k; i += 253) radsrv_put(o, on, 79, e + i, k - i < 253 ? k - i : 253);
+        for (i = 0; i < sizeof st; i++) st[i] = radsrv_fill(r + 100, i);
+        radsrv_put(o, on, 24, st, sizeof st);
+        if (f->eap_wait > 0) { uint8_t t[4] = { 0, 0, 0, (uint8_t)f->eap_wait }; radsrv_put(o, on, 27, t, 4); }
+        return 11;
+    }
+    code = 3;
+    if (good && u && f->mode != RADSRV_REJECT && en >= 22 && e[4] == 4 && e[5] == 16) {
+        uint8_t c[16], h[16];
+        ppp_md5_t m;
+        for (i = 0; i < 16; i++) c[i] = radsrv_fill(f->eap_at, i);
+        ppp_md5_init(&m); ppp_md5_update(&m, e + 1, 1); ppp_md5_update(&m, (const uint8_t *)u->pass, strlen(u->pass));
+        ppp_md5_update(&m, c, 16); ppp_md5_final(&m, h);
+        if (memcmp(h, e + 6, 16) == 0) code = 2;
+    }
+    if (f->eap_inner >= 0) {
+        uint8_t t[4] = { (uint8_t)(f->eap_inner ? f->eap_inner : code == 2 ? 3 : 4), e[1], 0, 4 };
+        radsrv_put(o, on, 79, t, 4);
+    }
+    if (code == 2 && f->eap_user) radsrv_put(o, on, 1, (const uint8_t *)f->eap_user, strlen(f->eap_user));
+    return code;
+}
+
+/* the octets of an EAP login's keys, 32 each (RFC 5216 2.3): Send-Key and Recv-Key */
+#define RADSRV_EAP_SEND 0x80
+#define RADSRV_EAP_RECV 0x40
 
 /* the answer to request req[0..n): its length, 0 for none */
 static size_t radsrv_answer(radsrv_t *f, const uint8_t *req, size_t n, uint8_t *o)
@@ -145,6 +228,17 @@ static size_t radsrv_answer(radsrv_t *f, const uint8_t *req, size_t n, uint8_t *
     o[0] = (uint8_t)(f->mode == RADSRV_CHALLENGE ? 11 : ok ? 2 : 3);
     o[1] = req[1];
     if (!f->no_ma) { static const uint8_t z[16]; mapos = on + 2; radsrv_put(o, &on, 80, z, 16); }
+    if (radsrv_attr(req, n, 79, 0, &vl) && f->mode != RADSRV_CHALLENGE) {
+        o[0] = (uint8_t)radsrv_eap(f, req, n, u, o, &on);
+        ok = o[0] == 2;
+        if (ok && !f->no_keys) {
+            uint8_t k[32], s[64];
+            for (i = 0; i < 32; i++) k[i] = (uint8_t)(RADSRV_EAP_RECV + i);
+            radsrv_put_ms(o, &on, 17, s, radius_salt_hide(k, 32, sk, sl, req + 4, 0x8123, s));
+            for (i = 0; i < 32; i++) k[i] = (uint8_t)(RADSRV_EAP_SEND + i);
+            radsrv_put_ms(o, &on, 16, s, radius_salt_hide(k, 32, sk, sl, req + 4, 0x8456, s));
+        }
+    }
     if (o[0] == 2 && kind == 2) {
         uint8_t s[64];
         if (!f->no_success) radsrv_put_ms(o, &on, 26, resp, 43);

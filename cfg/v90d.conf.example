@@ -213,6 +213,11 @@ tries = 2
 # defence against BlastRADIUS (CVE-2024-3596). Off only for an old server
 # that cannot send one.
 require_message_authenticator = on
+# EAP (certificates, tokens and other methods) is between the client and the
+# RADIUS server: the users above have no part in it, so a reject or no answer
+# refuses the login. off (default): for a client that refuses the logins of
+# [ppp] and names EAP. on: each client is asked for EAP first.
+eap_first = off
 # off (default) or on: each client's call is reported to the RADIUS server
 # (accounting, RFC 2866) when it starts, while it lasts and when it ends, with
 # its length, traffic and reason for ending. Uses the server and secret above.

@@ -4,7 +4,8 @@
  * PPP (srv_login_done), which then has the user list decide unless the
  * server accepted. Each decision is a line in the daemon's log ("login
  * "alice" (PAP): RADIUS rejected, local list accepted") and the call's own
- * log (status.h, ST_LOGIN_*).
+ * log (status.h, ST_LOGIN_*). An EAP login is a request for each of the
+ * client's packets; the server alone decides it.
  *
  * What an accept says of the call is kept: Session-Timeout and Idle-Timeout
  * end it, Port-Limit counts the user's calls on all ports, and a

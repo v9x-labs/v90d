@@ -815,7 +815,7 @@ static void worst(cfg_t *c)
     { int k; for (k = 0; k < CFG_NUMS_MAX; k++) snprintf(c->serial_numbers[k], sizeof c->serial_numbers[k], "_444444%c%c[0-9].", '0' + k / 10, '0' + k % 10); }
     memcpy(c->port2.serial_numbers, c->serial_numbers, sizeof c->serial_numbers);
     memset(c->radius_secret, 0xfe, CFG_SECRET_MAX);
-    c->radius_timeout = 10; c->radius_tries = 5; c->radius_require_ma = 0;
+    c->radius_timeout = 10; c->radius_tries = 5; c->radius_require_ma = 0; c->radius_eap_first = 0;
     c->radius_acct = 1; c->radius_acct_port = 65535; c->radius_acct_every = 1440;
     memset(c->tunnel_secret, 0xfd, CFG_SECRET_MAX);
     c->lns = IP(223, 255, 255, 254);
@@ -1650,9 +1650,13 @@ static void test_radius(void)
     CHECK(c.radius_secret[0] == 0); CHECK_EQ_I(c.radius_timeout, 3); CHECK_EQ_I(c.radius_tries, 2);
     CHECK(cfg_write(&c, 1, text, sizeof text) > 0);
     CHECK(strstr(text, "\n[radius]\nenabled = off\nserver = none\nport = 1812\nsecret = \"\"\ntimeout = 3\ntries = 2\n"
-                       "require_message_authenticator = on\naccounting = off\naccounting_port = 1813\n"
+                       "require_message_authenticator = on\neap_first = off\naccounting = off\naccounting_port = 1813\n"
                        "accounting_interval = 0\n") != NULL);
     CHECK_EQ_I(c.radius_require_ma, 1);
+    CHECK_EQ_I(c.radius_eap_first, 0);
+    CHECK_EQ_I(parse(&c, "[radius]\neap_first = on\n"), CFG_OK);
+    CHECK_EQ_I(c.radius_eap_first, 1);
+    CHECK(cfg_write(&c, 1, text, sizeof text) > 0 && strstr(text, "\neap_first = on\n") != NULL);
     CHECK_EQ_I(parse(&c, "[radius]\naccounting = on\naccounting_port = 1646\naccounting_interval = 10\n"), CFG_OK);
     CHECK(c.radius_acct == 1 && c.radius_acct_port == 1646 && c.radius_acct_every == 10);
     CHECK_EQ_I(parse(&c, "[radius]\nrequire_message_authenticator = off\n"), CFG_OK);

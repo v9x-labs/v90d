@@ -10,6 +10,7 @@
 #define P_LCP   0xc021
 #define P_PAP   0xc023
 #define P_CHAP  0xc223
+#define P_EAP   0xc227
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -111,6 +112,7 @@ static int l_rcr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
             unsigned asked = (vlen == 2 && val[0] == 0xc0 && val[1] == 0x23) ? PPPC_AUTH_PAP
                            : (vlen == 3 && val[0] == 0xc2 && val[1] == 0x23 && val[2] == 5) ? PPPC_AUTH_CHAP
                            : (vlen == 3 && val[0] == 0xc2 && val[1] == 0x23 && val[2] == 0x81) ? PPPC_AUTH_MSCHAPV2
+                           : (vlen == 2 && val[0] == 0xc2 && val[1] == 0x27) ? PPPC_AUTH_EAP
                            : 0;
             if (asked && (asked & c->cfg.accept_auth)) {
                 c->pend_auth = asked;
@@ -121,6 +123,10 @@ static int l_rcr(ppp_fsm_t *f, const uint8_t *opts, size_t len,
             } else if (c->cfg.accept_auth & PPPC_AUTH_CHAP) {
                 static const uint8_t chap[] = { 3, 5, 0xc2, 0x23, 5 };
                 memcpy(out, chap, 5); *outlen = 5;
+                return PPP_CONF_NAK;
+            } else if (c->cfg.accept_auth & PPPC_AUTH_EAP) {
+                static const uint8_t eap[] = { 3, 4, 0xc2, 0x27 };
+                memcpy(out, eap, 4); *outlen = 4;
                 return PPP_CONF_NAK;
             } else {
                 memcpy(out, val - 2, vlen + 2); *outlen = vlen + 2;
@@ -539,6 +545,36 @@ static void cc_input(pppc_t *c, const uint8_t *info, size_t n)
 }
 
 /* ---- authentication, peer side ---- */
+/* EAP (RFC 3748): Identity, MD5-Challenge (4), and a method of the tests'
+ * own under the experimental Type 255 whose Response is the Request's data
+ * with every bit inverted. Each Request is answered, a repeated one too. */
+static void eap_input(pppc_t *c, const uint8_t *p, size_t len)
+{
+    uint8_t v[1500];
+    size_t i, plen = strlen(c->cfg.pass);
+    if (p[0] == 3 && !c->auth_ok) { c->auth_ok = 1; net_start(c); return; }
+    if (p[0] == 4) { c->auth_failed = 1; return; }
+    if (p[0] != 1 || len < 5) return;
+    c->eap_requests++;
+    if (c->eap_drop > 0) { c->eap_drop--; return; }
+    v[0] = p[4];
+    if (p[4] == 1) {
+        c_cp(c, P_EAP, 2, p[1], v, 1, (const uint8_t *)c->cfg.user, strlen(c->cfg.user));
+    } else if (p[4] == 4 && len >= 6 && len >= 6u + p[5]) {
+        ppp_md5_t m;
+        v[1] = 16;
+        ppp_md5_init(&m);
+        ppp_md5_update(&m, &p[1], 1);
+        ppp_md5_update(&m, (const uint8_t *)c->cfg.pass, plen);
+        ppp_md5_update(&m, p + 6, p[5]);
+        ppp_md5_final(&m, v + 2);
+        c_cp(c, P_EAP, 2, p[1], v, 18, NULL, 0);
+    } else if (p[4] == 255 && len - 4 <= sizeof v) {
+        for (i = 5; i < len; i++) v[i - 4] = (uint8_t)~p[i];
+        c_cp(c, P_EAP, 2, p[1], v, len - 4, NULL, 0);
+    }
+}
+
 static void auth_input(pppc_t *c, uint16_t proto, const uint8_t *p, size_t n)
 {
     size_t len;
@@ -546,7 +582,9 @@ static void auth_input(pppc_t *c, uint16_t proto, const uint8_t *p, size_t n)
     len = ((size_t)p[2] << 8) | p[3];
     if (len < 4 || len > n) return;
 
-    if (proto == P_PAP && c->auth == PPPC_AUTH_PAP) {
+    if (proto == P_EAP && c->auth == PPPC_AUTH_EAP) {
+        eap_input(c, p, len);
+    } else if (proto == P_PAP && c->auth == PPPC_AUTH_PAP) {
         if (p[0] == 2 && !c->auth_ok) {
             c->auth_ok = 1;
             net_start(c);
@@ -638,7 +676,7 @@ static void c_handle(pppc_t *c)
     }
     if (c->lcp.state != PPP_FSM_OPENED)
         return;
-    if (proto == P_PAP || proto == P_CHAP) {
+    if (proto == P_PAP || proto == P_CHAP || proto == P_EAP) {
         auth_input(c, proto, info, n);
     } else if (proto == P_IPCP) {
         if (c->auth == 0 || c->auth_ok)

@@ -1,10 +1,13 @@
 /* The daemon's RADIUS client. See radsvc.h. */
+#define _GNU_SOURCE                     /* MAP_ANONYMOUS */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include "daemon.h"
+#include "ppp_crypto.h"
 #include "radius.h"
 #include "radsvc.h"
 
@@ -13,6 +16,14 @@ static radius_acct_t A;
 static int inited, on, acct_used, acct_on, rnd_fd = -1;
 static uint32_t nas_ip;
 static cfg_t was;                       /* the [radius] in force, for the log */
+/* What a port's EAP logins need. It is there while RADIUS is on, and until
+ * the last call that began with it is over. */
+typedef struct {
+    ppp_eap_t ppp;
+    uint8_t   state[RADIUS_STATE_MAX]; size_t state_n;     /* for the next request */
+    uint8_t   req[RADIUS_EAP_REQ_MAX];                     /* the request in flight */
+} eap_port_t;
+static eap_port_t *eap_mem;             /* CFG_PORTS of them, NULL = none */
 static struct {
     srv_t   *s;
     uint32_t serial;                    /* of the login in flight */
@@ -21,7 +32,7 @@ static struct {
     /* the login in force or in flight, and what its accept brought */
     int      remote;                    /* the RADIUS server accepted it */
     uint8_t  user[253]; size_t ulen;    /* the name as the client gave it, or as the accept has it */
-    uint8_t  login[PPP_NAME_MAX]; size_t llen;     /* always as the client gave it, for Port-Limit */
+    uint8_t  login[PPP_NAME_MAX]; size_t llen;     /* always as the client gave it, for Port-Limit; not for EAP */
     uint8_t  cls[RADIUS_CLASS_MAX]; size_t clen;
     uint32_t interim_s;
     /* the session of the call in progress */
@@ -52,7 +63,15 @@ static const char *who(int port, char buf[12])
 static const char *method_name(unsigned m)
 {
     return m == PPP_AUTH_PAP ? "PAP" : m == PPP_AUTH_CHAP ? "CHAP"
-         : m == PPP_AUTH_MSCHAPV1 ? "MS-CHAP v1" : m == PPP_AUTH_MSCHAPV2 ? "MS-CHAPv2" : "?";
+         : m == PPP_AUTH_MSCHAPV1 ? "MS-CHAP v1" : m == PPP_AUTH_MSCHAPV2 ? "MS-CHAPv2"
+         : m == PPP_AUTH_EAP ? "EAP" : "?";
+}
+
+/* what becomes of a login that the RADIUS server does not decide: EAP's
+ * methods are the server's, and the local list has none */
+static const char *without(unsigned m)
+{
+    return m == PPP_AUTH_EAP ? "the login is refused" : "the local list decides";
 }
 
 /* 16 unpredictable octets for a Request Authenticator (RFC 2865 3): from
@@ -97,6 +116,15 @@ static int verdict_of(const radius_result_t *r, int port, int check)
     return RADIUS_REJECT;
 }
 
+/* The name Port-Limit counts by: an EAP identity may be anonymous, so there
+ * it is the accept's. */
+static const uint8_t *limit_name(int port, size_t *n)
+{
+    int eap = P[port].method == PPP_AUTH_EAP;
+    *n = eap ? P[port].ulen : P[port].llen;
+    return eap ? P[port].user : P[port].login;
+}
+
 /* What an accept says of the call, checked before the login counts: whether
  * this server can give it. A log line says what it cannot. */
 static int can_give(const radius_result_t *r, int port)
@@ -104,6 +132,8 @@ static int can_give(const radius_result_t *r, int port)
     const srv_t *s = P[port].s;
     char w[12], a[16], b[16];
     uint32_t calls = 1, ours = s->cfg.ppp_peer;
+    size_t n, m;
+    const uint8_t *name = limit_name(port, &n), *other;
     int i;
 
     if (r->malformed) {
@@ -113,8 +143,8 @@ static int can_give(const radius_result_t *r, int port)
         return 0;
     }
     for (i = 0; i < CFG_PORTS; i++)
-        if (i != port && P[i].s && P[i].s->in_call && P[i].remote && P[i].llen == P[port].llen &&
-            memcmp(P[i].login, P[port].login, P[i].llen) == 0) {
+        if (i != port && P[i].s && P[i].s->in_call && P[i].remote && (other = limit_name(i, &m), m == n) &&
+            memcmp(other, name, n) == 0) {
             calls++;
             /* a link that joins the user's other line has the address of that connection */
             if (r->has_ports && r->ports > 1 && ppp_same_client(&s->dce.ppp, &P[i].s->dce.ppp)) ours = P[i].s->cfg.ppp_peer;
@@ -156,7 +186,8 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
     char w[12], name[PPP_NAME_MAX + 4];
     uint32_t serial;
     srv_t *s;
-    int verdict;
+    int verdict, eap;
+    ppp_login_keys_t k;
     const char *more = "";
     (void)ctx;
     if (owner >= CFG_PORTS && owner < 2*CFG_PORTS) {
@@ -185,6 +216,19 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
         return;
     }
     verdict = verdict_of(r, owner, 0);
+    eap = P[owner].method == PPP_AUTH_EAP;
+    if (verdict == RADIUS_CHALLENGE) {
+        if (srv_login_challenge(s, serial, r->eap, r->eap_n, r->session_s) == 0) {
+            memcpy(eap_mem[owner].state, r->state, r->state_n); eap_mem[owner].state_n = r->state_n;
+            return;
+        }
+        logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Challenge without an EAP request that this client can take:"
+              " taken as a reject", who(owner, w));
+        verdict = RADIUS_REJECT;
+    }
+    if (eap && verdict == RADIUS_ACCEPT && r->ulen) {
+        memcpy(P[owner].user, r->user, r->ulen); P[owner].ulen = r->ulen;
+    }
     if (s->radius_route && verdict == RADIUS_ACCEPT && (r->lns || r->bad_tunnel)) {
         if (r->bad_tunnel) { srv_hangup(s); return; }
         s->cfg.lns = r->lns;
@@ -197,11 +241,16 @@ static void on_answer(void *ctx, int owner, const radius_result_t *r)
         logf_(CFG_LOG_WARN, "%sRADIUS: an Access-Accept for MS-CHAPv2 without MS-CHAP2-Success:"
               " taken as a reject (the caller would refuse our answer)", who(owner, w));
     if (verdict == RADIUS_ACCEPT) s->rad_links = r->has_ports && r->ports > 1 ? 2 : 1;
-    srv_login_done(s, serial, verdict, &r->keys);
+    k = r->keys;
+    k.user = r->user; k.ulen = r->ulen;
+    /* an accept refused here: its EAP Success is not for the client */
+    if (r->verdict == RADIUS_ACCEPT && verdict != RADIUS_ACCEPT) k.eap_code = 0;
+    srv_login_done(s, serial, verdict, &k);
+    ppp_wipe(&k, sizeof k);
     if (srv_login_how(s) == ST_LOGIN_RADIUS_OK) take_accept(r, owner);
     name_of(s, name);
     if (verdict == RADIUS_ACCEPT) {
-        int ms = P[owner].method == PPP_AUTH_MSCHAPV1 || P[owner].method == PPP_AUTH_MSCHAPV2;
+        int ms = eap || P[owner].method == PPP_AUTH_MSCHAPV1 || P[owner].method == PPP_AUTH_MSCHAPV2;
         if (r->keys.mppe_required)
             more = r->keys.has_keys ? "; the server requires encryption for this user"
                  : "; the server requires encryption for this user, and this login gives no keys for it: refused";
@@ -381,36 +430,45 @@ static int on_login(void *ctx, srv_t *s, const ppp_login_t *l)
     char w[12];
     int port = (int)(intptr_t)ctx;
     if (port < 0 || port >= CFG_PORTS) return PPP_CHECK_LOCAL;
-    if (P[port].session) {
-        /* the client began its link anew in the same call: whoever logs in now has a session of their own */
-        account(port, RADIUS_STOP, RADIUS_CAUSE_USER_REQUEST);
-        P[port].session = 0;
-        loop_changed = 1;       /* the record's answer is waited for */
+    if (l->round == 0) {        /* a login begins; the later rounds are EAP's */
+        if (P[port].session) {
+            /* the client began its link anew in the same call: whoever logs in now has a session of their own */
+            account(port, RADIUS_STOP, RADIUS_CAUSE_USER_REQUEST);
+            P[port].session = 0;
+            loop_changed = 1;       /* the record's answer is waited for */
+        }
+        P[port].ip_seen = 0;
+        P[port].remote = 0; P[port].clen = 0; P[port].interim_s = 0;
+        P[port].method = l->method;
+        P[port].llen = l->ulen <= sizeof P[port].login ? l->ulen : 0;
+        P[port].ulen = l->method == PPP_AUTH_EAP ? l->ulen : P[port].llen;
+        memcpy(P[port].login, l->user, P[port].llen);
+        memcpy(P[port].user, l->user, P[port].ulen);
+        P[port].in_octets = s->status.rx_octets; P[port].out_octets = s->status.tx_octets;
+        P[port].in_packets = s->status.rx_packets; P[port].out_packets = s->status.tx_packets;
+        P[port].link_in = s->dce.ppp.rx_octets; P[port].link_out = s->dce.ppp.tx_octets;
+        if (eap_mem) eap_mem[port].state_n = 0;
     }
-    P[port].ip_seen = 0;
-    P[port].remote = 0; P[port].clen = 0; P[port].interim_s = 0;
-    P[port].llen = P[port].ulen = l->ulen <= sizeof P[port].login ? l->ulen : 0;
-    memcpy(P[port].login, l->user, P[port].llen);
-    memcpy(P[port].user, l->user, P[port].ulen);
-    P[port].in_octets = s->status.rx_octets; P[port].out_octets = s->status.tx_octets;
-    P[port].in_packets = s->status.rx_packets; P[port].out_packets = s->status.tx_packets;
-    P[port].link_in = s->dce.ppp.rx_octets; P[port].link_out = s->dce.ppp.tx_octets;
     if (!on) return PPP_CHECK_LOCAL;
     /* what was dialled goes as Called-Station-Id */
     q.login = l; q.nas_ip = nas_ip; q.nas_port = (unsigned)port + 1u; q.called = s->tel.dialed;
+    q.state = NULL; q.state_n = 0; q.room = NULL;
+    if (l->method == PPP_AUTH_EAP && eap_mem) {
+        q.state = eap_mem[port].state; q.state_n = eap_mem[port].state_n; q.room = eap_mem[port].req;
+    }
     if (random16(ra) < 0) {
-        logf_(CFG_LOG_WARN, "%sRADIUS: no random numbers for the request: the local list decides", who(port, w));
+        logf_(CFG_LOG_WARN, "%sRADIUS: no random numbers for the request: %s", who(port, w), without(l->method));
         return PPP_CHECK_LOCAL;
     }
     if (radius_ask(&R, port, &q, ra, loop_ms) < 0) {
-        logf_(CFG_LOG_WARN, "%sRADIUS: this %s login cannot be sent (no socket, or too long):"
-              " the local list decides", who(port, w), method_name(l->method));
+        logf_(CFG_LOG_WARN, "%sRADIUS: this %s login cannot be sent (no socket, or too long): %s",
+              who(port, w), method_name(l->method), without(l->method));
         return PPP_CHECK_LOCAL;
     }
     loop_changed = 1;           /* its answer is waited for */
     P[port].serial = l->serial;
-    P[port].method = l->method;
-    logf_(CFG_LOG_DEBUG, "%sRADIUS: a %s login sent", who(port, w), method_name(l->method));
+    if (l->round) logf_(CFG_LOG_DEBUG, "%sRADIUS: EAP packet %u of the login sent", who(port, w), l->round + 1);
+    else logf_(CFG_LOG_DEBUG, "%sRADIUS: %s login sent", who(port, w), method_name(l->method));
     return PPP_CHECK_PENDING;
 }
 
@@ -427,6 +485,41 @@ void radsvc_attach(srv_t *s, int port)
     if (port < 0 || port >= CFG_PORTS) return;
     P[port].s = s;
     srv_set_login_check(s, on_login, (void *)(intptr_t)port);
+    srv_set_eap(s, eap_mem ? &eap_mem[port].ppp : NULL);
+}
+
+static int calls(void)
+{
+    int i, n = 0;
+    for (i = 0; i < CFG_PORTS; i++) n += P[i].s && P[i].s->in_call;
+    return n;
+}
+
+/* Takes the memory for EAP, before any login needs it. */
+static void eap_take(void)
+{
+    int i;
+    void *m;
+    if (eap_mem) return;
+    m = mmap(NULL, CFG_PORTS * sizeof *eap_mem, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        logf_(CFG_LOG_WARN, "RADIUS: not enough free memory for EAP logins: they are refused");
+        return;
+    }
+    eap_mem = m;
+    for (i = 0; i < CFG_PORTS; i++) if (P[i].s) srv_set_eap(P[i].s, &eap_mem[i].ppp);
+}
+
+/* Gives the memory for EAP back once no call is in progress. No request is in
+ * flight then: radius_close has ended them. */
+static void eap_give_back(void)
+{
+    int i;
+    if (!eap_mem || calls()) return;
+    for (i = 0; i < CFG_PORTS; i++) if (P[i].s) srv_set_eap(P[i].s, NULL);
+    ppp_wipe(eap_mem, CFG_PORTS * sizeof *eap_mem);
+    (void)munmap(eap_mem, CFG_PORTS * sizeof *eap_mem);
+    eap_mem = NULL;
 }
 
 /* accounting as c has it, RADIUS being on; NULL = off */
@@ -491,9 +584,10 @@ void radsvc_apply(const cfg_t *c)
               " = off): a forged one can let a caller in (BlastRADIUS, CVE-2024-3596)");
     if (!same)
         logf_(CFG_LOG_INFO, "RADIUS: each login goes to %s:%d first (%d s, %d tries); a reject or no"
-              " answer leaves it to the local list", ip_str(c->radius_addr, a), c->radius_port,
+              " answer leaves it to the local list, but for an EAP login", ip_str(c->radius_addr, a), c->radius_port,
               c->radius_timeout, c->radius_tries);
     on = 1;
+    eap_take();
     was = *c;
     apply_acct(c);
 }
@@ -509,6 +603,7 @@ void radsvc_wait(wake_t *w)
         if (call_check(i) != P[i].checking) wake_in(w, 0);
         session_wait(i, w);
     }
+    if (eap_mem && !on && !calls()) wake_in(w, 0);
     if (inited) radius_wait(&R, w);
     if (acct_on) radius_acct_wait(&A, w);
 }
@@ -527,7 +622,7 @@ void radsvc_poll(uint32_t now_ms)
         } else if (!P[i].checking) {
             uint8_t ra[16];
             ppp_login_t l = {0};
-            radius_req_t q = { &l, nas_ip, (unsigned)i+1, s->tel.dialed };
+            radius_req_t q = { &l, nas_ip, (unsigned)i+1, s->tel.dialed, NULL, 0, NULL };
             l.method = RADIUS_CALL_CHECK;
             l.user = (const uint8_t *)s->tel.dialed; l.ulen = strlen(s->tel.dialed);
             l.value = (const uint8_t *)"";
@@ -536,6 +631,7 @@ void radsvc_poll(uint32_t now_ms)
             } else P[i].checking = 1;
         }
     }
+    if (!on) eap_give_back();
     if (inited) radius_poll(&R, now_ms);
     if (acct_on) radius_acct_poll(&A, now_ms);
 }

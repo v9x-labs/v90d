@@ -582,6 +582,10 @@ static void handle_frame(ppp_t *p)
         }
         return;
     }
+    if (proto == PPP_PROTO_EAP && p->auth_proto == PPP_AUTH_EAP) {
+        eap_input(p, info, n);
+        return;
+    }
     /* RFC 1661 3.5: network-layer traffic only after authentication */
     if (p->phase != PPP_PHASE_NETWORK) {
         p->cnt.rx_discards++;

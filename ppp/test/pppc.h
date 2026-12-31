@@ -15,6 +15,7 @@
 #define PPPC_AUTH_PAP   1u
 #define PPPC_AUTH_CHAP  2u
 #define PPPC_AUTH_MSCHAPV2 4u
+#define PPPC_AUTH_EAP   8u      /* EAP-MD5, and the test method of eap_input() */
 
 /* How the client speaks CCP (pppc_config_t.ccp):
  *   NONE     it has no CCP and Protocol-Rejects it
@@ -82,6 +83,8 @@ typedef struct pppc {
     uint8_t   chap_rsp[1 + 49];     /* MD5 is 1+16; MS-CHAPv2 is 1+49 */
     uint8_t   chap_id;
     int       chap_answered;
+    int       eap_requests;   /* EAP Requests seen, repeated ones too */
+    int       eap_drop;       /* lose this many of them on the way in */
     char      auth_msg[64];
 
     /* IPCP */

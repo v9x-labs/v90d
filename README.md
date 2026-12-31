@@ -401,7 +401,19 @@ else (Login-User, Administrative-User and so on) counts as a reject, as RFC
 2865 asks, and the log says so. A `radius` number's check before the answer
 may also be accepted with Call-Check.
 
-All four logins work through it: PAP (User-Password), CHAP-MD5
+A program can also log in by **EAP** (RFC 3748), with a certificate or any
+other method the server knows: the box passes the EAP packets between the
+caller and the server (RFC 3579) and knows no method itself. A caller gets EAP
+when its program refuses the logins offered and asks for EAP; "EAP first" on
+the RADIUS page (`eap_first`, off by default) has the box ask for it before
+the others. The user list has no part in an EAP login: when the server rejects
+it or does not answer, the login is refused. Without RADIUS there is no EAP.
+The server's MS-MPPE-Send-Key and -Recv-Key key the encryption, as for
+MS-CHAPv2. An EAP login may take four minutes, enough for a certificate login
+at 1200 bit/s; a server that sends long certificates is told the size of
+packet that fits the link (Framed-MTU).
+
+The four logins of the user list work through it too: PAP (User-Password), CHAP-MD5
 (CHAP-Password and CHAP-Challenge), MS-CHAP v1 and MS-CHAPv2 (Microsoft's
 attributes of RFC 2548). For MS-CHAPv2 the server's MS-CHAP2-Success is
 what the caller gets back, and MPPE is keyed from its MS-MPPE-Send-Key and
@@ -465,7 +477,9 @@ With FreeRADIUS 3, for a box at 192.168.1.2:
 A cleartext (or NT-Password) entry serves all four logins; `mschap` and
 `chap` are in the default site's authorize and authenticate sections, and
 `mschap` sends the MPPE keys (`use_mppe = yes`, its default); its
-`require_encryption = yes` has every MS-CHAP user encrypt. FreeRADIUS
+`require_encryption = yes` has every MS-CHAP user encrypt. EAP is in the
+default site as well; its methods and certificates are set in
+`mods-available/eap`. FreeRADIUS
 3.2.5 and later put a Message-Authenticator in every answer; an older one
 may not, and its answers then count as none until it is upgraded or the
 switch above is turned off. `radiusd -X`

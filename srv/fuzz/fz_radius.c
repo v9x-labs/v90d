@@ -4,7 +4,8 @@
  * bit 2 a reply without a Message-Authenticator may count, bit 3 the
  * harness puts the right identifier, length, Message-Authenticator (where
  * the reply has one) and Response Authenticator in, as the server with the
- * shared secret would, so that the attributes behind them are reached.
+ * shared secret would, so that the attributes behind them are reached; bit 4
+ * makes the method EAP whatever bits 0-1 say.
  * The rest is the reply. Test side only. */
 #include <stdint.h>
 #include <stddef.h>
@@ -23,12 +24,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     static uint8_t pkt[RADIUS_MAX], req[20], key[64];
     const size_t sl = sizeof secret - 1;
     radius_result_t r;
-    unsigned opt;
+    unsigned opt, method;
     size_t at, ma = 0, i;
     int k;
 
     if (n < 1) return 0;
     opt = d[0];
+    method = opt & 16 ? PPP_AUTH_EAP : methods[opt & 3];
     d++; n--;
     if (n > RADIUS_MAX) n = RADIUS_MAX;
     memcpy(pkt, d, n);
@@ -57,11 +59,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         ppp_md5_final(&m, md);
         memcpy(pkt + 4, md, 16);
     }
-    if (radius_reply(pkt, n, req, secret, sl, methods[opt & 3], 7, !(opt & 4), &r) == 0) {
+    if (radius_reply(pkt, n, req, secret, sl, method, 7, !(opt & 4), &r) == 0) {
         sink += (unsigned)r.verdict + (unsigned)r.code + r.lns + (unsigned)r.no_success;
         for (i = 0; i < sizeof r.password && r.password[i]; i++) sink += (unsigned char)r.password[i];
         for (i = 0; i < r.clen; i++) sink += r.cls[i];
         for (i = 0; i < r.ulen; i++) sink += r.user[i];
+        for (i = 0; i < r.eap_n; i++) sink += r.eap[i];
+        for (i = 0; i < r.state_n; i++) sink += r.state[i];
+        if (r.verdict == RADIUS_CHALLENGE && (method != PPP_AUTH_EAP || r.code != RADIUS_ACCESS_CHALLENGE)) abort();
     }
     sink += (unsigned)radius_acct_reply(pkt, n, req, secret, sl);
     /* the hidden strings on their own: RFC 2865 5.2 and RFC 2548 2.4.2 */

@@ -143,11 +143,13 @@ clean:
 	rm -rf $(BUILD) build-asan
 
 # ---- fuzz targets (fuzz/, test/fuzz.mk): make fuzz [FUZZ_SECONDS=60], make fuzz-smoke
-FUZZ_TARGETS        := fz_session fz_deflate fz_mppc fz_vj fz_mppe
+FUZZ_TARGETS        := fz_session fz_eap fz_deflate fz_mppc fz_vj fz_mppe
 FUZZ_SRC_fz_session := $(LIB_SRC)
+FUZZ_SRC_fz_eap     := $(LIB_SRC)
 FUZZ_SRC_fz_deflate := ppp_deflate.c
 FUZZ_SRC_fz_mppc    := ppp_mppc.c
 FUZZ_SRC_fz_vj      := ppp_vj.c ppp.c ppp_lcp.c ppp_auth.c ppp_ipcp.c ppp_ccp.c ppp_data.c ppp_mp.c ppp_md5.c ppp_crypto.c ppp_hdlc.c ppp_fsm.c ppp_deflate.c ppp_mppc.c ppp_mppe.c
 FUZZ_SRC_fz_mppe    := ppp_mppe.c ppp_crypto.c ppp_md5.c
 FUZZ_MAX_fz_session := 8192
+FUZZ_MAX_fz_eap     := 8192
 include ../test/fuzz.mk

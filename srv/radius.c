@@ -19,6 +19,8 @@
 #define A_SERVICE_TYPE     6
 #define A_FRAMED_PROTOCOL  7
 #define A_FRAMED_IP        8
+#define A_FRAMED_MTU       12
+#define A_STATE            24
 #define A_CLASS            25
 #define A_VENDOR_SPECIFIC  26
 #define A_SESSION_TIMEOUT  27
@@ -42,6 +44,7 @@
 #define A_CHAP_CHALLENGE   60
 #define A_NAS_PORT_TYPE    61
 #define A_PORT_LIMIT       62
+#define A_EAP_MESSAGE      79
 #define A_MESSAGE_AUTH     80
 #define A_INTERIM          85
 /* Microsoft's (RFC 2548), vendor 311 */
@@ -279,6 +282,20 @@ size_t radius_build(uint8_t *out, size_t cap, uint8_t ident, const uint8_t ra[16
         memcpy(v + 2, l->value, 48);
         ms_attr(&w, MS_CHAP2_RESPONSE, v, 50);
         break;
+    case PPP_AUTH_EAP:
+        /* RFC 3579 3.1: the packet in pieces of 253 octets, one behind the
+         * other and in order */
+        if (l->vlen < 4) return 0;
+        for (n = 0; n < l->vlen; n += 253)
+            attr(&w, A_EAP_MESSAGE, l->value + n, l->vlen - n < 253 ? l->vlen - n : 253);
+        if (q->state_n) attr(&w, A_STATE, q->state, q->state_n);
+        /* the longest EAP packet (RFC 3579 2.4). Some servers count the
+         * EAP-TLS data alone, so the 10 octets of its headers (RFC 5216
+         * 3.1) are left out of what the link takes. 64 is the lowest value
+         * there is (RFC 2865 5.12) */
+        n = l->mtu > 64 + 10 ? l->mtu - 10 : 64;
+        attr32(&w, A_FRAMED_MTU, n < RADIUS_EAP_MTU ? (uint32_t)n : RADIUS_EAP_MTU);
+        break;
     default:
         return 0;
     }
@@ -431,6 +448,29 @@ static int tunnel_attributes(radius_result_t *r, const uint8_t *pkt, size_t len,
     return !seen || (seen & 7) == 7 ? 0 : -1;
 }
 
+/* What a reply to an EAP login carries whatever its code: the EAP packet,
+ * its pieces joined, and the State. The attributes are known to be in bounds. */
+static void eap_attributes(radius_result_t *r, const uint8_t *pkt, size_t len)
+{
+    size_t at, n = 0;
+    for (at = 20; at < len; at += pkt[at + 1]) {
+        const uint8_t *a = pkt + at;
+        size_t al = (size_t)a[1] - 2;
+        if (a[0] == A_EAP_MESSAGE) {
+            if (al <= sizeof r->eap - r->eap_n) { memcpy(r->eap + r->eap_n, a + 2, al); r->eap_n += al; }
+            n += al;
+        } else if (a[0] == A_STATE) {
+            memcpy(r->state, a + 2, al); r->state_n = al;
+        } else if (a[0] == A_SESSION_TIMEOUT && r->code == RADIUS_ACCESS_CHALLENGE) {
+            call_attribute(r, a);
+        }
+    }
+    if (n != r->eap_n) r->eap_n = 0;            /* longer than any PPP frame: of no use */
+    if (r->code != RADIUS_ACCESS_CHALLENGE && r->eap_n >= 4) {
+        r->keys.eap_code = r->eap[0]; r->keys.eap_id = r->eap[1];
+    }
+}
+
 int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
                  const uint8_t *secret, size_t sl, unsigned method, uint8_t chap_id,
                  int require_ma, radius_result_t *r)
@@ -457,8 +497,9 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
     /* BlastRADIUS (CVE-2024-3596): the Response Authenticator is MD5 and can
      * be forged by a man in the middle with a chosen-prefix collision; the
      * HMAC-MD5 Message-Authenticator cannot. So it comes first, and a reply
-     * without one counts only where the owner allowed it (an old server). */
-    if (!ma && require_ma) return -1;
+     * without one counts only where the owner allowed it (an old server), and
+     * never for EAP, which has no other protection (RFC 3579 3.2). */
+    if (!ma && (require_ma || method == PPP_AUTH_EAP)) return -1;
     if (ma) {
         /* RFC 3579 3.2: HMAC-MD5 of the reply with the Request
          * Authenticator in place and the attribute's value zero */
@@ -478,6 +519,10 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
         return -1;
     r->code = code;
     r->verdict = RADIUS_REJECT;
+    if (method == PPP_AUTH_EAP) {
+        eap_attributes(r, pkt, len);
+        if (code == RADIUS_ACCESS_CHALLENGE) r->verdict = RADIUS_CHALLENGE;
+    }
     if (code != RADIUS_ACCESS_ACCEPT) return 0;
 
     /* a refused set leaves no password behind, though it may have been
@@ -513,7 +558,9 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
                 }
                 break;
             case MS_MPPE_SEND_KEY: case MS_MPPE_RECV_KEY:
-                if (method == PPP_AUTH_MSCHAPV2) {
+                /* an EAP method's keys are longer (RFC 5216 2.3: 32 octets):
+                 * the first 16 are the 128-bit key (RFC 3079 4.3) */
+                if (method == PPP_AUTH_MSCHAPV2 || method == PPP_AUTH_EAP) {
                     uint8_t key[240];
                     int kl = radius_salt_unhide(v, vl, secret, sl, req + 4, key, sizeof key);
                     if (kl >= 16) {
@@ -559,6 +606,8 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
         if (!success) { r->verdict = RADIUS_REJECT; r->no_success = 1; }
         r->keys.has_resp = (uint8_t)success;
         r->keys.has_keys = (uint8_t)(send_ok && recv_ok);
+    } else if (method == PPP_AUTH_EAP) {
+        r->keys.has_keys = (uint8_t)(send_ok && recv_ok);
     } else if (method == PPP_AUTH_MSCHAPV1) {
         r->keys.has_keys = (uint8_t)v1_ok;
     }
@@ -589,7 +638,7 @@ static void give_up_all(radius_t *r)
         s->used = 0;
         memset(&res, 0, sizeof res);
         res.verdict = RADIUS_NO_ANSWER; res.tries = s->tries;
-        wipe(s->pkt, sizeof s->pkt);
+        wipe(s->pkt, s->cap);
         if (r->done) r->done(r->ctx, s->owner, &res);
     }
 }
@@ -653,7 +702,7 @@ void radius_cancel(radius_t *r, int owner)
     for (i = 0; i < RADIUS_SLOTS; i++)
         if (r->slot[i].used && r->slot[i].owner == owner) {
             r->slot[i].used = 0;
-            wipe(r->slot[i].pkt, sizeof r->slot[i].pkt);
+            wipe(r->slot[i].pkt, r->slot[i].cap);
         }
 }
 
@@ -683,7 +732,10 @@ int radius_ask(radius_t *r, int owner, const radius_req_t *q, const uint8_t ra[1
         for (i = 0; i < RADIUS_SLOTS; i++) if (r->slot[i].used && r->slot[i].pkt[1] == id) break;
         if (i == RADIUS_SLOTS) break;
     }
-    s->n = radius_build(s->pkt, sizeof s->pkt, id, ra, r->secret, r->slen, q);
+    if (q->login->method == PPP_AUTH_EAP) { s->pkt = q->room; s->cap = RADIUS_EAP_REQ_MAX; }
+    else { s->pkt = s->own; s->cap = sizeof s->own; }
+    if (!s->pkt) return -1;
+    s->n = radius_build(s->pkt, s->cap, id, ra, r->secret, r->slen, q);
     if (!s->n) return -1;
     s->used = 1; s->owner = owner; s->tries = 0;
     s->method = q->login->method; s->chap_id = q->login->id;
@@ -719,7 +771,7 @@ void radius_poll(radius_t *r, uint32_t now_ms)
         r->taken++;
         res.tries = s->tries;
         s->used = 0;
-        wipe(s->pkt, sizeof s->pkt);
+        wipe(s->pkt, s->cap);
         if (r->done) r->done(r->ctx, s->owner, &res);
         wipe(&res, sizeof res);
     }
@@ -732,7 +784,7 @@ void radius_poll(radius_t *r, uint32_t now_ms)
             memset(&res, 0, sizeof res);
             res.verdict = RADIUS_NO_ANSWER; res.tries = s->tries;
             s->used = 0;
-            wipe(s->pkt, sizeof s->pkt);
+            wipe(s->pkt, s->cap);
             if (r->done) r->done(r->ctx, s->owner, &res);
         }
     }

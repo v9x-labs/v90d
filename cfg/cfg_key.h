@@ -34,7 +34,7 @@ enum {
     K_USER,                                                     /* [ppp] */
     K_SVC_NETSTALGIA, K_SVC_MENU, K_SVC_WTV, K_PROFILE, K_LNS, K_REALM, K_TUNNEL, K_SVC,      /* [services] */
     K_DO_RAW, K_DO_RFC2217,                                     /* [dialout] */
-    K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA,   /* [radius] */
+    K_RAD_ON, K_RAD_SERVER, K_RAD_PORT, K_RAD_SECRET, K_RAD_TIMEOUT, K_RAD_TRIES, K_RAD_REQMA, K_RAD_EAPFIRST,   /* [radius] */
     K_RAD_ACCT, K_RAD_ACCTPORT, K_RAD_ACCTEVERY,
     K_DIAG_FULL, K_DIAG_AUTO, K_DIAG_URL, K_DIAG_HDR, K_DIAG_TOKEN,     /* [diag] */
     K_FAX_NUMBER, K_FAX_ID, K_FAX_MAX, K_FAX_URL, K_FAX_USER, K_FAX_SECRET,

@@ -41,6 +41,12 @@
 #define CHAP_ALG_MD5     5
 #define CHAP_ALG_MSCHAP1 0x80   /* MS-CHAP v1 (RFC 2433) */
 #define CHAP_ALG_MSCHAP2 0x81
+/* EAP codes (RFC 3748 section 4) and the one Type we read (5.1) */
+#define EAP_REQUEST      1
+#define EAP_RESPONSE     2
+#define EAP_SUCCESS      3
+#define EAP_FAILURE      4
+#define EAP_IDENTITY     1
 
 /* CCP codes beyond the common seven (RFC 1962 section 3) and the options
  * we know (RFC 1962 section 4, RFC 2118 section 2, RFC 1979 section 3; 24
@@ -161,6 +167,9 @@ void auth_start(ppp_t *p);
 void auth_tick(ppp_t *p, uint32_t ms);
 void pap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 void chap_input(ppp_t *p, const uint8_t *pkt, size_t n);
+void eap_input(ppp_t *p, const uint8_t *pkt, size_t n);
+/* the name of the login in force or in flight, login_ulen octets */
+const uint8_t *login_name(const ppp_t *p);
 
 /* ppp_ipcp.c */
 extern const ppp_fsm_ops_t ipcp_ops;

@@ -618,7 +618,7 @@ static int login_row(int port, uint32_t call, const char *user, ppplog_option_t 
 {
     const found_t f = find(port, call, 0, PPP_PROTO_LCP, 3, 0);
     uint32_t seen[2][5];
-    int count[2] = { 0, 0 }, end = 0;           /* end: 1 accepted, 2 refused */
+    int count[2] = { 0, 0 }, end = 0, eap = 0;  /* end: 1 accepted, 2 refused */
     ppplog_line_t l;
     size_t at = 0, n;
     sbuf_t s, c, b;
@@ -636,6 +636,13 @@ static int login_row(int port, uint32_t call, const char *user, ppplog_option_t 
             if (l.pkt[0] == 2 + chap) end = 1;
             else if (l.pkt[0] == 3 + chap) end = 2;
         }
+        /* EAP (RFC 3748 4.2): the Success may be missing, and our IPCP
+         * request tells the same */
+        if (l.out && l.proto == PPP_PROTO_EAP) {
+            if (l.pkt[0] == 3 || l.pkt[0] == 4) end = l.pkt[0] - 2;
+            eap = 1;
+        }
+        if (l.out && eap && l.proto == PPP_PROTO_IPCP) end = 1;
     }
     sb_end(&s); sb_end(&c);
     sb_init(&b, o->note, sizeof o->note);
@@ -646,7 +653,7 @@ static int login_row(int port, uint32_t call, const char *user, ppplog_option_t 
         o->result = end == 2 ? PPPLOG_REFUSED : !end ? PPPLOG_NO_ANSWER : count[0] > 1 ? PPPLOG_CHANGED : PPPLOG_GRANTED;
         if (count[0] > 1) ppp_put(&b, "%s, ", login_name(f.v, f.n, pr));
         if (end == 1 && *user) ppp_put(&b, "user %s accepted", user);
-        else sb_puts(&b, end == 2 ? "by server: name or password" : end ? "accepted" : "login not finished");
+        else sb_puts(&b, end == 2 ? eap ? "by server" : "by server: name or password" : end ? "accepted" : "login not finished");
     }
     sb_end(&b);
     return 1;

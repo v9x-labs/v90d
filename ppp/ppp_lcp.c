@@ -4,8 +4,8 @@
 #include "ppp_int.h"
 
 /* The Authentication-Protocol option's value for each method we do
- * (RFC 1334 2.1.1, RFC 1994 3, RFC 2433 and 2759): what our request
- * carries, and what a Nak of it is read as. */
+ * (RFC 1334 2.1.1, RFC 1994 3, RFC 2433 and 2759, RFC 3748 3.1): what our
+ * request carries, and what a Nak of it is read as. */
 static const struct {
     uint8_t auth;               /* PPP_AUTH_* */
     uint8_t len;                /* of the value */
@@ -15,6 +15,7 @@ static const struct {
     { PPP_AUTH_CHAP,     3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MD5 } },
     { PPP_AUTH_MSCHAPV1, 3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MSCHAP1 } },
     { PPP_AUTH_MSCHAPV2, 3, { PPP_PROTO_CHAP >> 8, PPP_PROTO_CHAP & 0xff, CHAP_ALG_MSCHAP2 } },
+    { PPP_AUTH_EAP,      2, { PPP_PROTO_EAP >> 8,  PPP_PROTO_EAP & 0xff,  0 } },
 };
 #define N_AUTH_OPT (sizeof auth_opt / sizeof auth_opt[0])
 
@@ -68,8 +69,12 @@ static void lcp_reset(ppp_fsm_t *f)
     p->w_acfc = !p->cfg.no_acfc;
     /* MS-CHAPv2 first; MS-CHAP v1 first for Windows 98 (it logs in with v2,
      * then cannot make MPPE keys from it and hangs up: error 742), or where
-     * v1 is the only one allowed; then CHAP-MD5, PAP */
-    if ((p->cfg.auth & PPP_AUTH_MSCHAPV1) &&
+     * v1 is the only one allowed; then CHAP-MD5, PAP. EAP goes before them
+     * all where the owner wants it so */
+    if (p->cfg.auth == PPP_AUTH_EAP ||
+        (p->cfg.eap_first && p->cfg.eap && (p->cfg.auth & PPP_AUTH_EAP) && !p->cnt.win98))
+        p->w_auth = PPP_AUTH_EAP;
+    else if ((p->cfg.auth & PPP_AUTH_MSCHAPV1) &&
         (p->cnt.win98 || !(p->cfg.auth & PPP_AUTH_MSCHAPV2)))
         p->w_auth = PPP_AUTH_MSCHAPV1;
     else if (p->cfg.auth & PPP_AUTH_MSCHAPV2)
@@ -267,10 +272,13 @@ static void lcp_auth_refused(ppp_t *p, unsigned suggestion)
     unsigned left = p->cfg.auth & ~(unsigned)p->auth_tried;
     unsigned next = 0;
 
+    /* a peer that wants EAP says so: it is no method to try in turn */
+    if (suggestion != PPP_AUTH_EAP || !p->cfg.eap)
+        left &= ~PPP_AUTH_EAP;
     if (p->cfg.encrypt)
-        left &= PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2;
+        left &= PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2 | PPP_AUTH_EAP;
     if (p->cfg.encrypt && !left) {
-        /* MPPE is keyed from MS-CHAP only. Falling back to another login
+        /* MPPE is keyed from MS-CHAP or EAP. Falling back to another login
          * would have the caller send its password (in clear, for PAP) for a
          * link that is then ended for want of keys: end it now. */
         request_close(p, PPP_END_ENCRYPT_REQUIRED);
@@ -280,10 +288,10 @@ static void lcp_auth_refused(ppp_t *p, unsigned suggestion)
      * PAP (a password in clear) while CHAP-MD5 is still to be tried */
     if (suggestion & left)
         next = suggestion;
-    else if (left & PPP_AUTH_MSCHAPV1)
-        next = PPP_AUTH_MSCHAPV1;
     else if (left & PPP_AUTH_MSCHAPV2)
         next = PPP_AUTH_MSCHAPV2;
+    else if (left & PPP_AUTH_MSCHAPV1)
+        next = PPP_AUTH_MSCHAPV1;
     else if (left & PPP_AUTH_CHAP)
         next = PPP_AUTH_CHAP;
     else if (left & PPP_AUTH_PAP)
@@ -326,7 +334,7 @@ static void lcp_recv_nak(ppp_fsm_t *f, const uint8_t *opts, size_t len)
                 for (i = 0; i < N_AUTH_OPT; i++)
                     if (vlen == auth_opt[i].len && memcmp(val, auth_opt[i].val, vlen) == 0)
                         sug = auth_opt[i].auth;
-                /* anything else (EAP, say) is no suggestion we can take */
+                /* anything else is no suggestion we can take */
                 lcp_auth_refused(p, sug);
             }
             break;
@@ -515,6 +523,7 @@ static int lcp_ext_code(ppp_fsm_t *f, uint8_t code, uint8_t id,
             /* it will not take compressed datagrams after all */
             ppp_fsm_close(&p->b->ccp);
         } else if ((proto == PPP_PROTO_PAP && p->auth_proto == PPP_AUTH_PAP) ||
+                   (proto == PPP_PROTO_EAP && p->auth_proto == PPP_AUTH_EAP) ||
                    (proto == PPP_PROTO_CHAP && is_chap(p->auth_proto))) {
             if (!p->auth_ok)
                 request_close(p, PPP_END_AUTH_REFUSED);

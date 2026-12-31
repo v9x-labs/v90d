@@ -1366,6 +1366,8 @@ static void test_call_log(void)
             { ST_LOGIN_REJECT_LOCAL_BAD, "RADIUS rejected, local list rejected", "radius_reject_local_reject" },
             { ST_LOGIN_SILENT_LOCAL_OK, "RADIUS did not answer, local list accepted", "radius_silent_local_accept" },
             { ST_LOGIN_SILENT_LOCAL_BAD, "RADIUS did not answer, local list rejected", "radius_silent_local_reject" },
+            { ST_LOGIN_RADIUS_BAD, "RADIUS rejected", "radius_reject" },
+            { ST_LOGIN_RADIUS_SILENT, "RADIUS did not answer", "radius_silent" },
         };
         static status_t pl;
         const status_t *lone[STATUS_PORTS] = { &pl, NULL, NULL };

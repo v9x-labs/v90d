@@ -141,7 +141,7 @@ static const radsrv_user_t users[] = { { "zed", "elsewhere" }, { "nemo", "arctan
 static size_t mk_req(uint8_t *out, const ppp_login_t *l, uint8_t id, const uint8_t ra[16], const char *called)
 {
     radius_req_t q;
-    q.login = l; q.nas_ip = 0xC0A80102u; q.nas_port = 2; q.called = called;
+    q.login = l; q.nas_ip = 0xC0A80102u; q.nas_port = 2; q.called = called; q.state = NULL; q.state_n = 0; q.room = NULL;
     return radius_build(out, RADIUS_REQ_MAX, id, ra, SECRET, SL, &q);
 }
 
@@ -186,7 +186,7 @@ static void test_build(void)
     v = radsrv_attr(req, n, 30, 0, &vl); CHECK(v && vl == 7 && memcmp(v, "5551234", 7) == 0);
     /* no address, no number: neither attribute */
     {
-        radius_req_t q; q.login = &l; q.nas_ip = 0; q.nas_port = 1; q.called = "";
+        radius_req_t q; q.login = &l; q.nas_ip = 0; q.nas_port = 1; q.called = ""; q.state = NULL; q.state_n = 0; q.room = NULL;
         n = radius_build(req, sizeof req, 1, ra, SECRET, SL, &q);
         CHECK(n > 20 && !radsrv_attr(req, n, 4, 0, &vl) && !radsrv_attr(req, n, 30, 0, &vl));
         CHECK(radsrv_attr(req, n, 32, 0, &vl) != NULL);
@@ -205,7 +205,7 @@ static void test_build(void)
         CHECK_EQ_I((int)mk_req(req, &l, 1, ra, NULL), 0);
         l.method = 99;
         CHECK_EQ_I((int)mk_req(req, &l, 1, ra, NULL), 0);
-        CHECK_EQ_I((int)radius_build(req, 30, 1, ra, SECRET, SL, &(radius_req_t){ &l, 0, 1, NULL }), 0);
+        CHECK_EQ_I((int)radius_build(req, 30, 1, ra, SECRET, SL, &(radius_req_t){ &l, 0, 1, NULL, NULL, 0, NULL }), 0);
     }
 }
 
@@ -353,6 +353,107 @@ static size_t seal_reply(uint8_t *o, int code, const uint8_t *req, const uint8_t
     return n;
 }
 
+/* the EAP attributes of a request, and of each kind of reply */
+static void test_eap(void)
+{
+    uint8_t ra[16], req[RADIUS_EAP_REQ_MAX], rep[RADIUS_MAX], pkt[PPP_MAX_MRU], state[253], a[2600];
+    ppp_login_t l;
+    radius_req_t q;
+    radius_result_t r;
+    size_t n, m, i, k, vl;
+    const uint8_t *v;
+
+    for (i = 0; i < 16; i++) ra[i] = (uint8_t)(i + 9);
+    for (i = 0; i < sizeof pkt; i++) pkt[i] = (uint8_t)(i * 11);
+    for (i = 0; i < sizeof state; i++) state[i] = (uint8_t)(200 - i);
+    memset(&l, 0, sizeof l);
+    memset(&q, 0, sizeof q);
+    l.method = PPP_AUTH_EAP; l.user = (const uint8_t *)"nemo"; l.ulen = 4;
+    l.value = pkt; l.mtu = 1500;
+    q.login = &l; q.nas_port = 1;
+    /* every length around the pieces' 253 octets, and the longest */
+    {
+        static const size_t len[] = { 4, 9, 252, 253, 254, 506, 507, PPP_MAX_MRU };
+        for (k = 0; k < sizeof len / sizeof len[0]; k++) {
+            uint8_t got[PPP_MAX_MRU + 253];
+            size_t g = 0, at, pieces = 0;
+            l.vlen = len[k];
+            q.state = state; q.state_n = k & 1 ? sizeof state : 0;
+            n = radius_build(req, sizeof req, 7, ra, SECRET, SL, &q);
+            CHECK(n > 0);
+            for (at = 20; at < n; at += req[at + 1])
+                if (req[at] == 79) { memcpy(got + g, req + at + 2, req[at + 1] - 2u); g += req[at + 1] - 2u; pieces++; }
+            CHECK(g == len[k] && memcmp(got, pkt, g) == 0);
+            CHECK_EQ_I(pieces, (len[k] + 252) / 253);
+            v = radsrv_attr(req, n, 24, 0, &vl);
+            CHECK(k & 1 ? v && vl == sizeof state && memcmp(v, state, vl) == 0 : v == NULL);
+            v = radsrv_attr(req, n, 12, 0, &vl);
+            CHECK(v && vl == 4 && v[2] == RADIUS_EAP_MTU >> 8 && v[3] == (RADIUS_EAP_MTU & 0xff));
+        }
+        /* everything at its longest still fits */
+        l.ulen = 253; l.user = pkt; q.nas_ip = 1; q.called = "012345678901234567890123456789";
+        CHECK(radius_build(req, sizeof req, 7, ra, SECRET, SL, &q) > 0);
+        l.ulen = 4; l.user = (const uint8_t *)"nemo";
+        l.vlen = 3; CHECK_EQ_I((int)radius_build(req, sizeof req, 7, ra, SECRET, SL, &q), 0);
+        l.vlen = 9;
+    }
+    l.mtu = 576;
+    n = radius_build(req, sizeof req, 7, ra, SECRET, SL, &q);
+    v = radsrv_attr(req, n, 12, 0, &vl); CHECK(v && v[2] == 566 >> 8 && v[3] == (566 & 0xff));
+    l.mtu = 68;                 /* the smallest MRU there is */
+    n = radius_build(req, sizeof req, 7, ra, SECRET, SL, &q);
+    v = radsrv_attr(req, n, 12, 0, &vl); CHECK(v && v[2] == 0 && v[3] == 64);
+
+    /* a challenge: the pieces joined, the State, the time to answer */
+    for (i = 0, m = 0; i < 600; i += 253) radsrv_put(a, &m, 79, pkt + i, 600 - i < 253 ? 600 - i : 253);
+    radsrv_put(a, &m, 24, state, 253);
+    radsrv_put(a, &m, 27, (const uint8_t *)"\0\0\0\x3c", 4);
+    n = seal_reply(rep, 11, req, a, m, 1);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+    CHECK_EQ_I(r.verdict, RADIUS_CHALLENGE);
+    CHECK(r.eap_n == 600 && memcmp(r.eap, pkt, 600) == 0);
+    CHECK(r.state_n == 253 && memcmp(r.state, state, 253) == 0);
+    CHECK_EQ_I(r.session_s, 60);
+    /* no Message-Authenticator, or a changed octet: dropped, whatever the setting */
+    n = seal_reply(rep, 11, req, a, m, 0);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 0, &r), -1);
+    n = seal_reply(rep, 2, req, NULL, 0, 0);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 0, &r), -1);
+    n = seal_reply(rep, 11, req, a, m, 1);
+    rep[n - 1] ^= 1;
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 0, &r), -1);
+    /* pieces longer together than a PPP frame: no packet; an empty piece counts for nothing */
+    for (k = 0, m = 0; k < 6; k++) radsrv_put(a, &m, 79, pkt, 253);
+    n = seal_reply(rep, 11, req, a, m, 1);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+    CHECK_EQ_I(r.verdict, RADIUS_CHALLENGE); CHECK_EQ_I(r.eap_n, 0);
+    n = seal_reply(rep, 11, req, (const uint8_t *)"\x4f\x02\x4f\x03x", 5, 1);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+    CHECK_EQ_I(r.eap_n, 1); CHECK_EQ_I(r.state_n, 0);
+
+    /* the code decides, whatever the EAP packet in it says (RFC 3579 2.6.3) */
+    n = seal_reply(rep, 2, req, (const uint8_t *)"\x4f\x06\4\x11\0\4", 6, 1);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+    CHECK(r.verdict == RADIUS_ACCEPT && r.keys.eap_code == 4 && r.keys.eap_id == 0x11 && !r.keys.has_keys);
+    n = seal_reply(rep, 3, req, (const uint8_t *)"\x4f\x06\3\x12\0\4", 6, 1);
+    CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+    CHECK(r.verdict == RADIUS_REJECT && r.keys.eap_code == 3 && r.keys.eap_id == 0x12);
+
+    /* the keys: the first 16 octets of 32, and none when one is missing or short */
+    for (k = 0; k < 4; k++) {
+        uint8_t s[64];
+        size_t len = k == 2 ? 8 : 32;
+        m = 0;
+        radsrv_put_ms(a, &m, 16, s, radius_salt_hide(pkt, len, SECRET, SL, req + 4, 0x8001, s));
+        if (k != 1) radsrv_put_ms(a, &m, 17, s, radius_salt_hide(state, 32, SECRET, SL, req + 4, 0x8002, s));
+        n = seal_reply(rep, k == 3 ? 3 : 2, req, a, m, 1);
+        CHECK_EQ_I(radius_reply(rep, n, req, SECRET, SL, PPP_AUTH_EAP, 0, 1, &r), 0);
+        CHECK_EQ_I(r.keys.has_keys, k == 0);
+        if (!k) CHECK(memcmp(r.keys.send, pkt, 16) == 0 && memcmp(r.keys.recv, state, 16) == 0);
+        else CHECK(r.keys.send[1] == 0 && r.keys.recv[1] == 0);
+    }
+}
+
 static void test_hostile(void)
 {
     uint8_t ra[16], req[RADIUS_REQ_MAX], rep[RADIUS_MAX];
@@ -480,7 +581,7 @@ static void test_client(void)
     memset(&l, 0, sizeof l);
     l.method = PPP_AUTH_PAP; l.user = (const uint8_t *)"nemo"; l.ulen = 4;
     l.value = (const uint8_t *)"arctangent"; l.vlen = 10;
-    q.login = &l; q.nas_ip = 0; q.nas_port = 1; q.called = "5551234";
+    q.login = &l; q.nas_ip = 0; q.nas_port = 1; q.called = "5551234"; q.state = NULL; q.state_n = 0; q.room = NULL;
     for (i = 0; i < 16; i++) ra[i] = (uint8_t)(i * 3);
     /* off: nothing can be asked */
     CHECK_EQ_I(radius_ask(&c, 0, &q, ra, now), -1);
@@ -535,6 +636,29 @@ static void test_client(void)
     radsrv_poll(&f);
     radius_poll(&c, now += 10);
     CHECK_EQ_I(done_n, 4); CHECK_EQ_I(done_r.verdict, RADIUS_REJECT); CHECK_EQ_I(done_r.tries, 2);
+
+    /* EAP: the request is kept in the owner's room, wiped when it is done
+     * with, and there is none without a room */
+    {
+        static uint8_t room[RADIUS_EAP_REQ_MAX], pkt[PPP_MAX_MRU];
+        ppp_login_t e = l;
+        int seen = f.seen, n = done_n;
+        size_t k, left = 0;
+        e.method = PPP_AUTH_EAP; e.value = pkt; e.vlen = sizeof pkt; e.mtu = 1500;
+        q.login = &e;
+        CHECK_EQ_I(radius_ask(&c, 1, &q, ra, now), -1);
+        q.room = room;
+        f.mode = RADSRV_SILENT;
+        CHECK_EQ_I(radius_ask(&c, 1, &q, ra, now), 0);
+        radsrv_poll(&f);
+        CHECK_EQ_I(f.seen, seen + 1);
+        CHECK(f.last_n > sizeof pkt && memcmp(f.last, room, f.last_n) == 0);
+        radius_cancel(&c, 1);
+        for (k = 0; k < sizeof room; k++) left += room[k] != 0;
+        CHECK_EQ_I((int)left, 0); CHECK_EQ_I(done_n, n);
+        f.mode = RADSRV_ANSWER;
+        q.login = &l; q.room = NULL;
+    }
 
     /* a port's new login replaces its old one: the old answer is dropped */
     l.value = (const uint8_t *)"arctangent";
@@ -927,6 +1051,7 @@ int main(void)
     test_build();
     test_methods();
     test_tunnel_wipe();
+    test_eap();
     test_hostile();
     test_client();
     T_REPORT("radius");

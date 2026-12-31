@@ -902,13 +902,14 @@ static void test_radius_page(void)
     /* the BlastRADIUS defence: on unless turned off, and the page says to keep it */
     CHECK(has(html, "<select name=\"radius_require_message_authenticator\"><option value=\"off\">Off: only for an old server that cannot send it</option><option value=\"on\" selected>"));
     CHECK(has(html, "keep it on; turn it off only for an old server that cannot send it"));
+    CHECK(has(html, "<select name=\"radius_eap_first\"><option value=\"off\" selected>"));
     CHECK(has(html, "No secret is set"));
     CHECK(has(html, "goes to the RADIUS server first"));
     CHECK(has(html, "the user list on the Users page decides"));
     CHECK(!has(html, "name=\"user0\"") && !has(html, "name=\"admin_password\""));
     CHECK(has(html, "<input type=\"submit\" class=action value=\"Save Settings\">"));
     /* the untouched page posts back to the same config */
-    CHECK(submit(html, body, sizeof body) == 10);
+    CHECK(submit(html, body, sizeof body) == 11);
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
 
@@ -926,7 +927,7 @@ static void test_radius_page(void)
     CHECK(has(html, "<option value=\"on\" selected>"));
     CHECK(has(html, "value=\"192.168.1.10\">"));
     /* posted back untouched (an empty secret field): the secret is kept */
-    CHECK(submit(html, body, sizeof body) == 10);
+    CHECK(submit(html, body, sizeof body) == 11);
     { const char *q = strstr(body, "radius_secret="); CHECK(q && (q[14] == '&' || q[14] == 0)); }
     CHECK_EQ_I(apply(&c, body, &out), SETTINGS_OK);
     CHECK(memcmp(&c, &out, sizeof c) == 0);
@@ -965,6 +966,10 @@ static void test_radius_page(void)
     CHECK_EQ_I(out.radius_require_ma, 0);
     CHECK_EQ_I(apply(&c, "radius_require_message_authenticator=no", &out), SETTINGS_INVALID);
     CHECK(has(err, "[radius] require_message_authenticator: 'no' is not one of: on, off"));
+    CHECK_EQ_I(apply(&c, "radius_eap_first=on", &out), SETTINGS_OK);
+    CHECK_EQ_I(out.radius_eap_first, 1);
+    CHECK_EQ_I(apply(&c, "radius_eap_first=1", &out), SETTINGS_INVALID);
+    CHECK(has(err, "[radius] eap_first: '1' is not one of: on, off"));
     {
         char b[200]; int k = snprintf(b, sizeof b, "radius_secret=");
         for (i = 0; i < CFG_SECRET_MAX + 1; i++) b[k++] = 'z';

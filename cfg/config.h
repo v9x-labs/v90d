@@ -296,7 +296,8 @@
  *   [radius]
  *   The PPP logins checked by a RADIUS server (RFC 2865; srv/radius.h)
  *   before the user list: PAP, CHAP-MD5, MS-CHAP v1 and v2, MPPE keys from
- *   the server. The server is asked first; when it accepts, the caller is
+ *   the server; and EAP, whose methods are the server's alone (no user of
+ *   [ppp] logs in by it), for a client that asks for it. The server is asked first; when it accepts, the caller is
  *   in. When it rejects, or does not answer within timeout x tries
  *   seconds, the users of [ppp] decide, so a user listed there can always
  *   log in. An accept with a Service-Type other than Framed is a reject
@@ -316,7 +317,11 @@
  *                             on | off: drop a reply that has no
  *                             Message-Authenticator (RFC 3579), the defence
  *                             against BlastRADIUS (CVE-2024-3596). Keep it on;
- *                             off only for an old server that cannot send one
+ *                             off only for an old server that cannot send one.
+ *                             An EAP login needs it whatever this says
+ *   eap_first = off           on | off: ask each client for EAP first. Off: a
+ *                             client gets EAP by refusing the methods of
+ *                             logins and naming it
  *   accounting = off          on | off: each client's call reported to the
  *                             RADIUS server (RFC 2866): when it starts, how
  *                             it goes on, how it ended. In force only with
@@ -736,6 +741,7 @@ typedef struct {
     int        radius_timeout;  /* seconds to wait for an answer, 1..10 */
     int        radius_tries;    /* times a request is sent, 1..5 */
     int        radius_require_ma;   /* 1 = a reply without a Message-Authenticator is dropped (BlastRADIUS) */
+    int        radius_eap_first;    /* 1 = EAP is asked for before the methods of cfg_logins */
     int        radius_acct;     /* accounting (RFC 2866) */
     int        radius_acct_port;
     int        radius_acct_every;   /* minutes between interim records, 0 = as the RADIUS server says */

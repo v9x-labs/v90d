@@ -23,7 +23,7 @@ enum {
     F_SVCNET, F_ADD, F_SVCMENU, F_DNSRELAY, F_IPV6, F_WTV, F_WTVADDR,
     F_DO_RAW, F_DO_RFC2217,         /* the dial-out modem (Modem (FXO)) */
     F_SERIAL, F_SERALLOW, F_SERNUMS,    /* the Line tab: the port as a serial port */
-    F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA, F_RADACCT, F_RADACCTPORT, F_RADACCTEVERY,   /* the RADIUS page */
+    F_RADON, F_RADSERVER, F_RADPORT, F_RADSECRET, F_RADTIMEOUT, F_RADTRIES, F_RADREQMA, F_RADEAPFIRST, F_RADACCT, F_RADACCTPORT, F_RADACCTEVERY,   /* the RADIUS page */
     F_V42, F_V42BIS, F_BELL103, F_BELL212A, F_V23, F_MNP, F_HST, F_V8, F_EXACT, F_V34PRE,    /* the Modem page: error control, the older modulations, V.8 */
     F_TXLEVEL, F_V90LEVEL,          /* the Modem page: the transmit level, and V.90's and V.92's highest */
     F_DIAGURL, F_DIAGHDR, F_DIAGTOKEN, F_DIAGTOKCLR,   /* manual uploads */
@@ -71,7 +71,7 @@ static const field_t fields[F_COUNT] = {
     FK("serial_port", K_SERIAL), FK("serial_allow", K_SERALLOW), FK("serial_numbers", K_SERNUMS),
     FK("radius", K_RAD_ON), FK("radius_server", K_RAD_SERVER), FK("radius_port", K_RAD_PORT),
     FS("radius_secret", "radius"), FK("radius_timeout", K_RAD_TIMEOUT), FK("radius_tries", K_RAD_TRIES),
-    FK("radius_require_message_authenticator", K_RAD_REQMA), FK("radius_accounting", K_RAD_ACCT),
+    FK("radius_require_message_authenticator", K_RAD_REQMA), FK("radius_eap_first", K_RAD_EAPFIRST), FK("radius_accounting", K_RAD_ACCT),
     FK("radius_accounting_port", K_RAD_ACCTPORT), FK("radius_accounting_interval", K_RAD_ACCTEVERY),
     FK("v42", K_V42), FK("v42bis", K_V42BIS), FS("mod_bell103", "modem"), FS("mod_bell212a", "modem"),
     FS("mod_v23", "modem"), FK("mnp", K_MNP), FS("mod_hst", "modem"), FK("v8", K_V8), FK("exact_mode", K_EXACT), FK("v34_precoding", K_V34PRE),
@@ -118,6 +118,8 @@ static const char *const t_radius[] = { "Off: the user list alone", "On: each lo
 static const char *const t_acct[] = { "Off: calls are not reported", "On: each call is reported to the RADIUS server" };
 static const char *const t_reqma[] = { "Off: only for an old server that cannot send it",
                                        "On (keep it on): an answer without one is dropped" };
+static const char *const t_eapfirst[] = { "Off: only for a client that asks for it",
+                                          "On: asked for before the other logins" };
 static const char *const t_svcmenu[] = { "Off - PPP only",
                                          "On - Show menu" };
 
@@ -1112,6 +1114,7 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
     in_int(&b, "Timeout", F_RADTIMEOUT, c->radius_timeout, "seconds to wait for an answer, 1 to 10");
     in_int(&b, "Tries", F_RADTRIES, c->radius_tries, "times a login is sent, 1 to 5");
     in_select(&b, "Require Message-Authenticator", F_RADREQMA, c->radius_require_ma, cfg_n_onoff, t_reqma, 2);
+    in_select(&b, "EAP first", F_RADEAPFIRST, c->radius_eap_first, cfg_n_onoff, t_eapfirst, 2);
     in_select(&b, "Accounting", F_RADACCT, c->radius_acct, cfg_n_onoff, t_acct, 2);
     in_int(&b, "Accounting port", F_RADACCTPORT, c->radius_acct_port, "1 to 65535; the standard one is 1813");
     in_int(&b, "Accounting interval", F_RADACCTEVERY, c->radius_acct_every,
@@ -1128,6 +1131,8 @@ int settings_render_page(const cfg_t *c, int page, int saved, const char *error,
                 " Message-Authenticator: keep it on; turn it off only for an old server that cannot send"
                 " it. It is what keeps a forged answer (BlastRADIUS, CVE-2024-3596) from letting a caller"
                 " in; with it off such an answer can.</p>\n"
+                "<p>EAP (certificates, tokens and other methods) is between the client and the RADIUS server. The"
+                " user list has no part in it: a reject or no answer refuses the login.</p>\n"
                 "<p>The RADIUS server can limit a user's call: its length (Session-Timeout), the time without"
                 " traffic (Idle-Timeout) and the number of calls at a time (Port-Limit). An address for the"
                 " client (Framed-IP-Address) must be the one this port gives its client; any other counts as a"

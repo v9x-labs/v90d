@@ -216,6 +216,19 @@ static void test_result(void)
     add(14, 0, 6, 0xc023, 1, 1, "0161"); add(14, 1, 7, 0xc023, 3, 1, "00"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP", "Refused, PAP, by server: name or password"));
     CHECK(strstr(h, "\n          MTU not sent: 1500 by default       MTU not sent: 1500 by default\n\nPAP, login\n") != NULL);
     add(14, 1, 8, 0xc023, 2, 2, "00"); CHECK(row(14, "Method", "PAP", "MS-CHAP v2, PAP", "Changed, PAP, user guest accepted"));
+    /* EAP: the server's Failure, its Success, and no Success but our IPCP request */
+    {
+        ppp_config_t e;
+        begin(&e); line[0].status.calls_total = 14;
+        add(15, 1, 1, 0xc021, 1, 1, "0304c227"); add(15, 0, 2, 0xc021, 2, 1, "0304c227");
+        add(15, 1, 3, 0xc227, 1, 7, "01"); add(15, 0, 4, 0xc227, 2, 7, "0161");
+        CHECK(row(15, "Method", "-", "EAP", "No answer, login not finished"));
+        add(15, 1, 5, 0xc227, 4, 7, ""); CHECK(row(15, "Method", "-", "EAP", "Refused, by server"));
+        add(15, 1, 6, 0xc227, 3, 8, ""); CHECK(row(15, "Method", "-", "EAP", "Granted, user guest accepted"));
+        add(15, 1, 7, 0xc227, 1, 9, "01"); add(15, 1, 8, 0xc227, 4, 9, ""); add(15, 1, 9, 0x8021, 1, 1, "");
+        CHECK(row(15, "Method", "-", "EAP", "Granted, user guest accepted"));
+        line[0].status.calls_total = 13;
+    }
     /* sizes that differ, and one that is turned down */
     add(14, 0, 9, 0xc021, 1, 3, "01040240"); CHECK(row(14, "MTU (MRU)", "576", "-", "No answer, 1500 by default"));
     CHECK(strstr(h, "MTU not agreed: 1500 by default     MTU not sent") != NULL);

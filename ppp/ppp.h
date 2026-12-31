@@ -58,6 +58,8 @@
 #endif
 #define PPP_NAME_MAX    63   /* longest peer name / user name kept */
 #define PPP_SECRET_MAX  64   /* longest CHAP secret */
+#define PPP_LOGIN_NAME_MAX 253  /* longest user name of an EAP login: RADIUS
+                                   carries no longer one (RFC 2865 5.1) */
 #define PPP_MIN_MRU     68   /* smallest peer MRU we accept */
 
 /* IPv4 address as a host-order 32-bit value: 10.0.0.1 is 0x0a000001 */
@@ -73,6 +75,7 @@
 #define PPP_PROTO_LCP   0xc021
 #define PPP_PROTO_PAP   0xc023
 #define PPP_PROTO_CHAP  0xc223
+#define PPP_PROTO_EAP   0xc227
 #define PPP_PROTO_CBCP  0xc029
 
 /* link phases, RFC 1661 section 3.2 */
@@ -93,6 +96,9 @@ typedef enum {
 #define PPP_AUTH_MSCHAPV2 4u       /* MS-CHAPv2 (RFC 2759), for MPPE keys */
 #define PPP_AUTH_MSCHAPV1 8u       /* MS-CHAP v1 (RFC 2433), for MPPE keys; offered
                                       first when allowed (Windows 98 needs it) */
+#define PPP_AUTH_EAP   16u         /* EAP (RFC 3748), passed through to the server
+                                      behind check_cb; used when the peer's Nak asks
+                                      for it, or first with ppp_config_t.eap_first */
 
 /* Why a login failed (ppp_counters_t.auth_why), for the log; the caller is
  * told only "failed". MS-CHAP v1's answer carries the LAN Manager response
@@ -105,6 +111,8 @@ typedef enum {
 #define PPP_AUTH_WHY_LM_ONLY 4  /* MS-CHAP v1: the LAN Manager answer alone (the
                                    "use NT" flag clear), refused though right */
 #define PPP_AUTH_WHY_FORMAT  5  /* an answer of the wrong length or shape */
+#define PPP_AUTH_WHY_SERVER  6  /* EAP: refused by the server behind check_cb */
+#define PPP_AUTH_WHY_SILENT  7  /* EAP: that server gave no answer */
 const char *ppp_auth_why_name(unsigned why);
 
 /* why the link ended (or is ending) */
@@ -169,15 +177,41 @@ typedef struct {
                                               octets (CHAP-MD5) or 49 (MS-CHAP) */
     const uint8_t *challenge; size_t clen; /* CHAP: our challenge, 8 octets for
                                               MS-CHAP v1, 16 for the others; PAP: none */
+    /* EAP: user is the identity in every round, value the whole EAP packet */
+    unsigned round;            /* 0 for the login's first packet, then 1, 2, ... */
+    unsigned mtu;              /* the longest EAP packet the peer takes */
 } ppp_login_t;
 #define PPP_CHECK_LOCAL   0
 #define PPP_CHECK_PENDING 1
+
+/* EAP (RFC 3748) is passed through: we ask for the identity, and check_cb is
+ * then shown every Response, each with a new serial. The answer to it is the
+ * server's next Request (ppp_auth_challenge) or the verdict (ppp_auth_done).
+ * We know no EAP method, so the user table never decides: PPP_CHECK_LOCAL, a
+ * reject and no answer all end the link.
+ *
+ * A Request is sent again when the server's time for it, or PPP_EAP_WAIT_MS,
+ * has passed, but never sooner than the line needs for a full packet each
+ * way (ppp_config_t.comp_reset_ms). */
+#define PPP_EAP_REPEATS  5         /* times a Request is sent again (RFC 3748 4.3: 3 to 5) */
+#define PPP_EAP_WAIT_MS  10000u    /* ms */
+#define PPP_EAP_MAX_MS   240000u   /* ms for the whole login: certificates over 1200 bit/s */
+/* The state of an EAP login. The owner has the memory (ppp_config_t.eap),
+ * so that a server without EAP has none of it. */
+typedef struct {
+    uint16_t n;                /* octets of req */
+    uint32_t wait_ms;          /* between two transmissions of it */
+    uint32_t ms;               /* since the login began */
+    unsigned round;            /* Responses passed on */
+    uint8_t  req[PPP_MAX_MRU]; /* our Request in force */
+    uint8_t  user[PPP_LOGIN_NAME_MAX];     /* login_ulen octets: the user's name */
+} ppp_eap_t;
 /* What the check that accepted a login gives for MS-CHAP's answer and keys */
 typedef struct {
     uint8_t has_resp;          /* MS-CHAPv2: auth_resp holds the authenticator response */
     uint8_t auth_resp[42];     /* "S=" and 40 hex digits (RFC 2759 section 5) */
     uint8_t has_keys;          /* the MPPE keys below are given */
-    uint8_t send[16], recv[16];      /* MS-CHAPv2: the master start keys, ours to
+    uint8_t send[16], recv[16];      /* MS-CHAPv2, EAP: the master start keys, ours to
                                         send and to receive with (RFC 2548
                                         MS-MPPE-Send-Key and -Recv-Key) */
     uint8_t lm_key[8], nt_key[16];   /* MS-CHAP v1: the LAN Manager hash's first 8
@@ -188,6 +222,11 @@ typedef struct {
                                   ppp_config_t.encrypt (RFC 2548 2.4.4) */
     uint8_t mppe_lens;         /* the key lengths allowed, PPP_MPPE_LEN_*;
                                   0 = any (RFC 2548 2.4.5) */
+    /* EAP, with any verdict: the server's last packet, passed on as it is */
+    uint8_t eap_code, eap_id;  /* Success (3) or Failure (4), and its
+                                  Identifier; code 0 = none came */
+    const uint8_t *user; size_t ulen;      /* EAP: the user's name where the server
+                                              gives one; ulen 0 = the identity */
 } ppp_login_keys_t;
 #define PPP_MPPE_LEN_40   1u
 #define PPP_MPPE_LEN_56   2u
@@ -244,6 +283,13 @@ typedef struct {
      * requires encryption still ends PPP_END_ENCRYPT_REQUIRED). A client that
      * sends an NT response is checked strictly whatever this is set to. */
     uint8_t  mschap1_lm_ok;
+    /* nonzero: with PPP_AUTH_EAP allowed, ask for EAP before the other
+     * methods, except of a client asked for MS-CHAP v1 first (is_win98_lcp).
+     * 0: only when the peer suggests it */
+    uint8_t  eap_first;
+    /* what PPP_AUTH_EAP needs, for as long as this session is used (or until
+     * ppp_eap_forget); NULL: EAP is neither offered nor accepted */
+    ppp_eap_t *eap;
 
     /* --- addresses (see PPP_IP4) --- */
     uint32_t our_ip;           /* announced in our IPCP request */
@@ -275,7 +321,8 @@ typedef struct {
                                   compression it asks for. Nonzero: MPPE
                                   required (RFC 3078) in CCP, keyed from
                                   MS-CHAPv2 (needs cfg.auth &
-                                  PPP_AUTH_MSCHAPV2); with MPPC inside it
+                                  PPP_AUTH_MSCHAPV2) or from an EAP login's
+                                  keys; with MPPC inside it
                                   as above, never compression alone.
                                   Option 18 then asks for 128-bit keys, or the
                                   strongest of 56 and 40 a peer without them
@@ -396,6 +443,7 @@ typedef struct {
     uint8_t  auth_result;      /* the last login: 0 none yet, 1 accepted, 2 refused */
     uint8_t  auth_lm;          /* the login was taken from an MS-CHAP v1 LM-only
                                   response (cfg.mschap1_lm_ok): for the log */
+    uint8_t  auth_eap;         /* the last login was by EAP: no user table in it */
     uint32_t echo_tx, echo_rx;          /* LCP echoes: ours sent, and answered */
     uint32_t echo_ms;                   /* what the last answer took */
     uint32_t echo_peer;                 /* the peer's */
@@ -662,6 +710,7 @@ struct ppp {
     uint8_t  login_id;         /* the identifier our answer will carry */
     uint32_t login_serial;     /* of the login last handed to check_cb */
     uint8_t  login_ulen, login_vlen;
+    uint8_t  login_eap;        /* the name is in cfg.eap->user, not in login_user */
     uint8_t  login_user[PPP_NAME_MAX];     /* as it came, and kept: peer_name is for the log */
     uint8_t  login_val[PPP_LOGIN_VAL_MAX];
 
@@ -768,9 +817,18 @@ void ppp_tick(ppp_t *p, uint32_t ms);
 /* The verdict on the login handed to check_cb as serial (PPP_LOGIN_ACCEPT,
  * _REJECT or _NO_ANSWER; k: what came with an accept, NULL for none). A
  * reject or no answer has the user table decide, so a user of ours can
- * always log in. Ignored unless that login is still waiting (the link went
- * down, or a later login took its place). Not from inside a callback. */
+ * always log in; for EAP it ends the link. Ignored unless that login is
+ * still waiting (the link went down, or a later login took its place). Not
+ * from inside a callback. */
 void ppp_auth_done(ppp_t *p, uint32_t serial, int verdict, const ppp_login_keys_t *k);
+/* The other answer to an EAP login: pkt[0..n) is the server's next Request
+ * for the peer, wait_s how long the server lets the peer take for it (0 = not
+ * said). -1 when it cannot be put to the peer: no EAP login is waiting under
+ * that serial, or it is no Request, malformed, or longer than the peer takes
+ * (the login still waits then, for ppp_auth_done). Not from inside a callback. */
+int ppp_auth_challenge(ppp_t *p, uint32_t serial, const uint8_t *pkt, size_t n, uint32_t wait_s);
+/* The owner takes the memory of ppp_config_t.eap back; the session is over. */
+void ppp_eap_forget(ppp_t *p);
 /* the serial of the login waiting for ppp_auth_done, 0 = none */
 uint32_t ppp_auth_pending(const ppp_t *p);
 

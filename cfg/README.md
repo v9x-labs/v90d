@@ -150,6 +150,7 @@ daemon's decision.
 | radius | `timeout` | seconds to wait for an answer, 1..10 | `3` |
 | radius | `tries` | times a request is sent, 1..5 | `2` |
 | radius | `require_message_authenticator` | `on`, `off`: drop an answer without a Message-Authenticator (RFC 3579), the defence against BlastRADIUS (CVE-2024-3596); off only for an old server that cannot send one | `on` |
+| radius | `eap_first` | `on`, `off`: ask each client for EAP before the methods of `logins`; off: only a client that refuses those and names EAP gets it | `off` |
 | radius | `accounting` | `on`, `off`: each client's call is reported to the RADIUS server (RFC 2866), while `enabled` is `on` | `off` |
 | radius | `accounting_port` | 1..65535 | `1813` |
 | radius | `accounting_interval` | minutes between two reports of a call in progress, 0..1440; 0: as the RADIUS server says for the user (Acct-Interim-Interval), none if it says nothing | `0` |
@@ -250,6 +251,12 @@ included. Framed-IP-Address must be the port's `ppp_peer` (or 255.255.255.254
 or .255, which leave the choice to this server or the client: the client gets
 `ppp_peer`); another address has no route here and counts as a reject. So
 does an accept with one of these attributes in a wrong length.
+With RADIUS on, a client may also log in by EAP (RFC 3748). Its packets go
+between the client and the server unread (RFC 3579), so the methods are the
+server's, and the server alone decides: the `user` list has no part in it, and
+a reject or no answer ends the call. Every answer to an EAP request must carry
+a Message-Authenticator, whatever `require_message_authenticator` says. An EAP
+login may take 240 s.
 A WebTV port's built-in login is never sent. The
 `secret` is written like a user secret and redacted in a dump like the
 admin password (`<redacted>`, which does not load; an empty one is `""`).
@@ -1169,10 +1176,12 @@ diagnostics" and "The negotiation").
 - "Login" (after "Ended") says how the PPP login went and who decided it:
   "none", "local list accepted" or "rejected", "RADIUS accepted", "RADIUS
   rejected, local list accepted" (or "rejected"), "RADIUS did not answer,
-  local list accepted" (or "rejected"). JSON `login`: `none`,
+  local list accepted" (or "rejected"); for an EAP login, which has no local
+  list, "RADIUS rejected" or "RADIUS did not answer". JSON `login`: `none`,
   `local_accept`, `local_reject`, `radius_accept`,
   `radius_reject_local_accept`, `radius_reject_local_reject`,
-  `radius_silent_local_accept`, `radius_silent_local_reject`.
+  `radius_silent_local_accept`, `radius_silent_local_reject`,
+  `radius_reject`, `radius_silent`.
 
 In the JSON, `quick_connect` is `true` or `false`; `v8_menu` is `null` or
 `{"cm":{"modes":[...],"pcm":[...]},"jm":{...}}`; `trying` and `basis`

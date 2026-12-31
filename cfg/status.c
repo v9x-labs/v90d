@@ -45,10 +45,12 @@ typedef char tel_names_whole[COUNT(tel_json) == ST_TEL_OPERATOR + 1 && COUNT(tel
 static const char *const login_text[ST_LOGIN_COUNT] = {
     "none", "local list accepted", "local list rejected", "RADIUS accepted",
     "RADIUS rejected, local list accepted", "RADIUS rejected, local list rejected",
-    "RADIUS did not answer, local list accepted", "RADIUS did not answer, local list rejected" };
+    "RADIUS did not answer, local list accepted", "RADIUS did not answer, local list rejected",
+    "RADIUS rejected", "RADIUS did not answer" };
 static const char *const login_json[ST_LOGIN_COUNT] = {
     "none", "local_accept", "local_reject", "radius_accept", "radius_reject_local_accept",
-    "radius_reject_local_reject", "radius_silent_local_accept", "radius_silent_local_reject" };
+    "radius_reject_local_reject", "radius_silent_local_accept", "radius_silent_local_reject",
+    "radius_reject", "radius_silent" };
 
 static const char *name_of(const char *const *names, int count, long v)
 {

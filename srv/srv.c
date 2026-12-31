@@ -830,9 +830,20 @@ static void ip_activity(srv_t *s)
     if (joined_links(s)) tel_activity(&s->mate->tel);
 }
 
+void srv_set_eap(srv_t *s, ppp_eap_t *eap)
+{
+    s->eap = eap;
+    if (!eap) ppp_eap_forget(&s->dce.ppp);
+}
+
 void srv_login_done(srv_t *s, uint32_t serial, int verdict, const ppp_login_keys_t *k)
 {
     if (s->in_call) ppp_auth_done(&s->dce.ppp, serial, verdict, k);
+}
+
+int srv_login_challenge(srv_t *s, uint32_t serial, const uint8_t *pkt, size_t n, uint32_t wait_s)
+{
+    return s->in_call ? ppp_auth_challenge(&s->dce.ppp, serial, pkt, n, wait_s) : -1;
 }
 
 uint32_t srv_login_pending(const srv_t *s)
@@ -845,6 +856,9 @@ int srv_login_how(const srv_t *s)
     const ppp_counters_t *k = &s->dce.ppp.cnt;
     int ok = k->auth_result == 1;
     if (!k->auth_result) return ST_LOGIN_NONE;
+    if (k->auth_eap)            /* the local list has no part in it */
+        return k->auth_via == PPP_LOGIN_ACCEPT ? ST_LOGIN_RADIUS_OK :
+               k->auth_via == PPP_LOGIN_NO_ANSWER ? ST_LOGIN_RADIUS_SILENT : ST_LOGIN_RADIUS_BAD;
     switch (k->auth_via) {
     case PPP_LOGIN_ACCEPT:    return ST_LOGIN_RADIUS_OK;
     case PPP_LOGIN_REJECT:    return ok ? ST_LOGIN_REJECT_LOCAL_OK : ST_LOGIN_REJECT_LOCAL_BAD;
@@ -1344,6 +1358,12 @@ static void call_ppp_options(srv_t *s, dce_cfg_t *d, int bbs)
                       (c->logins & CFG_LOGIN_CHAP ? PPP_AUTH_CHAP : 0) | (c->logins & CFG_LOGIN_PAP ? PPP_AUTH_PAP : 0);
     else
         d->ppp.auth = c->auth == CFG_AUTH_NONE ? PPP_AUTH_NONE : c->logins & CFG_LOGIN_PAP ? PPP_AUTH_PAP : PPP_AUTH_CHAP;
+    /* EAP's methods are the RADIUS server's: without one it is not there */
+    if (enc && s->login_fn && s->eap && c->radius_on && c->radius_addr && c->radius_secret[0]) {
+        d->ppp.auth |= PPP_AUTH_EAP;
+        d->ppp.eap = s->eap;
+        d->ppp.eap_first = (uint8_t)c->radius_eap_first;
+    }
     d->ppp.encrypt = enc && c->mppe == CFG_MPPE_REQUIRED;
     d->ppp.mppe_off = c->mppe == CFG_MPPE_OFF;
     d->ppp.mppe_lens = (uint8_t)((c->mppe_bits & CFG_MPPE_128 ? PPP_MPPE_LEN_128 : 0) | (c->mppe_bits & CFG_MPPE_56 ? PPP_MPPE_LEN_56 : 0) |
@@ -1876,13 +1896,15 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
                            srv_mod_of(s->ds.conn));
             /* A PPP caller has SRV_LOGIN_MAX_S from the answer to be logged
              * in and have its network up, once: renegotiating LCP or
-             * answering every request with a Nak does not hold a port. */
+             * answering every request with a Nak does not hold a port. An
+             * EAP login may take PPP_EAP_MAX_MS of its own. */
             if (s->ds.ppp_phase == PPP_PHASE_NETWORK) s->ppp_up_once = 1;
             /* the menu's caller went over to PPP by itself (its first frame) */
             if (s->link == SRV_LINK_MENU && s->ds.state == DCE_ONLINE && !s->ds.raw) {
                 s->link = SATURN_NONE; s->ppp_from_s = s->call_s;
             }
-            if (s->link == SATURN_NONE && !s->originate && !s->ppp_up_once && s->call_s - s->ppp_from_s >= SRV_LOGIN_MAX_S)
+            if (s->link == SATURN_NONE && !s->originate && !s->ppp_up_once && s->call_s - s->ppp_from_s >=
+                SRV_LOGIN_MAX_S + (s->dce.ppp.auth_proto == PPP_AUTH_EAP ? PPP_EAP_MAX_MS / 1000u : 0u))
                 srv_hangup(s);
         }
         if (s->fax && s->fax->running) { s->call_s++; tel_activity(&s->tel); }

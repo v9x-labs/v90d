@@ -168,6 +168,146 @@ static int last_login(void)
 
 static const radsrv_user_t users[] = { { "zed", "elsewhere" }, { "alice", "not-the-local-one" } };
 
+/* EAP logins (RFC 3579), S and F as test_calls has them */
+static void eap_calls(cfg_t *c)
+{
+    const st_call_t *h;
+    size_t vl;
+    const uint8_t *v;
+    long ms;
+    int i, was;
+
+    /* the caller Naks our methods with EAP: accepted, with two rounds of 1000
+     * octets each way, the keys, and the name the server knows the user by */
+    log_n = 0; logbuf[0] = 0;
+    F.eap_rounds = 2; F.eap_size = 1000; F.eap_user = "zed@example.net"; F.seen = F.eap_bad = F.bad_ma = 0;
+    ms = call(PPPC_AUTH_EAP, "zed", "elsewhere");
+    printf("  EAP, 2 x 1000 octets each way: IP up %.2f s after the answer\n", ms / 1000.0);
+    CHECK(ms > 0);
+    CHECK_EQ_I(F.seen, 4); CHECK_EQ_I(F.eap_bad, 0); CHECK_EQ_I(F.bad_ma, 0);
+    CHECK_EQ_I(F.eap_mtu, RADIUS_EAP_MTU);
+    CHECK(strcmp(S.status.peer_name, "zed@example.net") == 0);
+    CHECK(logged("login \"zed@example.net\" (EAP): RADIUS accepted\n"));
+    v = radsrv_attr(F.last, F.last_n, 1, 0, &vl); CHECK(v && vl == 3 && memcmp(v, "zed", 3) == 0);
+    v = radsrv_attr(F.last, F.last_n, 30, 0, &vl); CHECK(v && vl == 7);
+    CHECK_EQ_I(S.dce.ppp.mppe_have, 1);
+    for (i = 0; i < 16; i++) CHECK(S.dce.ppp.mppe_send[i] == RADSRV_EAP_SEND + i && S.dce.ppp.mppe_recv[i] == RADSRV_EAP_RECV + i);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_OK);
+
+    /* the server's verdict counts, not the EAP packet in it, nor its absence */
+    F.eap_rounds = 0; F.eap_user = NULL; F.no_keys = 1;
+    F.eap_inner = 4;
+    CHECK(call(PPPC_AUTH_EAP, "zed", "elsewhere") == -1 || C.ppp.auth_failed);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_OK);
+    CHECK(logged("(EAP): RADIUS accepted; the server sent no MPPE keys: no encryption for this call\n"));
+    F.eap_inner = 3;
+    CHECK_EQ_I(call(PPPC_AUTH_EAP, "zed", "wrong"), -1);
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_BAD);
+    F.eap_inner = 0;
+
+    /* encryption required, and no keys: refused */
+    F.policy = 2;
+    CHECK_EQ_I(call(PPPC_AUTH_EAP, "zed", "elsewhere"), -1);
+    hang_up();
+    h = status_call(&S.status, 0);
+    CHECK(h && h->end == ST_END_ENCRYPTION);
+    F.policy = 0; F.no_keys = 0;
+
+    /* alice's password in the local list lets nobody in by EAP: neither after
+     * a reject, nor when the server is silent, nor when its answers have no
+     * Message-Authenticator, though the owner allows those for other logins */
+    log_n = 0; logbuf[0] = 0;
+    CHECK_EQ_I(call(PPPC_AUTH_EAP, "alice", "wonderland"), -1);
+    CHECK_EQ_I(C.ppp.auth_failed, 1);
+    CHECK(logged("(EAP): RADIUS rejected\n"));
+    CHECK(!logged("alice") && !logged("local list"));
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_BAD);
+    h = status_call(&S.status, 0);
+    CHECK(h && h->end == ST_END_AUTH_FAILED);
+    for (i = 0; i < 2; i++) {
+        F.mode = i ? RADSRV_ANSWER : RADSRV_SILENT; F.no_ma = i;
+        c->radius_require_ma = !i;
+        radsvc_apply(c);
+        was = F.seen;
+        CHECK_EQ_I(call(PPPC_AUTH_EAP, "alice", "wonderland"), -1);
+        CHECK_EQ_I(F.seen - was, 2);
+        CHECK(logged("(EAP): RADIUS did not answer\n"));
+        hang_up();
+        CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_SILENT);
+    }
+    F.no_ma = 0; c->radius_require_ma = 1;
+    radsvc_apply(c);
+    /* a challenge without an EAP packet */
+    F.mode = RADSRV_CHALLENGE;
+    CHECK_EQ_I(call(PPPC_AUTH_EAP, "zed", "elsewhere"), -1);
+    CHECK(logged("an Access-Challenge without an EAP request that this client can take"));
+    hang_up();
+    CHECK_EQ_I(last_login(), ST_LOGIN_RADIUS_BAD);
+    F.mode = RADSRV_ANSWER;
+
+    /* EAP first: a caller that takes both gets it. The other way round the
+     * same caller logs in by MS-CHAPv2 */
+    for (i = 0; i < 2; i++) {
+        c->radius_eap_first = i;
+        srv_reconfigure(&S, c);
+        CHECK(call(PPPC_AUTH_EAP | PPPC_AUTH_MSCHAPV2, "zed", "elsewhere") > 0);
+        CHECK_EQ_I(C.ppp.auth, i ? PPPC_AUTH_EAP : PPPC_AUTH_MSCHAPV2);
+        hang_up();
+    }
+    /* without RADIUS it is not there, asked for first or not */
+    c->radius_on = 0;
+    srv_reconfigure(&S, c);
+    radsvc_apply(c);
+    run_ms(10);
+    CHECK(!S.eap);
+    was = F.seen;
+    CHECK_EQ_I(call(PPPC_AUTH_EAP, "alice", "wonderland"), -1);
+    CHECK_EQ_I(F.seen, was); CHECK_EQ_I(C.ppp.eap_requests, 0);
+    hang_up();
+    c->radius_on = 1; c->radius_eap_first = 0;
+    srv_reconfigure(&S, c);
+    radsvc_apply(c);
+    CHECK(S.eap != NULL);
+    /* RADIUS turned off in a call that began with EAP: its memory stays until
+     * the call is over */
+    CHECK(call(PPPC_AUTH_EAP, "zed", "elsewhere") > 0);
+    c->radius_on = 0;
+    radsvc_apply(c);
+    run_ms(100);
+    CHECK(S.eap && S.dce.ppp.cfg.eap == S.eap);
+    CHECK(ppp_login_is(&S.dce.ppp, "zed"));
+    hang_up();
+    run_ms(100);
+    CHECK(!S.eap && !S.dce.ppp.cfg.eap);
+    c->radius_on = 1;
+    radsvc_apply(c);
+    CHECK(S.eap != NULL);
+
+    /* a Request lost on the line comes again after the server's Session-Timeout */
+    F.eap_wait = 20;
+    {
+        caller_cfg_t cc;
+        long t0, i2;
+        hook = 1; run_ms(400); dial("5551234");
+        for (i2 = 0; i2 < 6000L * 8 && S.tel.state != TEL_ANSWERED; i2++) step(0);
+        caller_cfg_default(&cc);
+        cc.ppp.user = "zed"; cc.ppp.pass = "elsewhere"; cc.ppp.accept_auth = PPPC_AUTH_EAP; cc.ip_rx = cli_rx;
+        caller_init(&C, &cc); modem_on = 1;
+        while (S.tel.state == TEL_ANSWERED && C.ppp.eap_requests < 1) step(0);
+        C.ppp.eap_drop = 1; t0 = now;
+        for (i2 = 0; i2 < 30000L * 8 && !srv_ip_up(&S) && S.tel.state == TEL_ANSWERED; i2++) step(0);
+        CHECK(srv_ip_up(&S));
+        CHECK_EQ_I(C.ppp.eap_requests, 3);
+        CHECK(now - t0 > 20000L * 8 && now - t0 < 24000L * 8);
+        hang_up();
+    }
+    F.eap_wait = 0;
+}
+
 static void test_calls(void)
 {
     cfg_t c;
@@ -360,6 +500,8 @@ static void test_calls(void)
         }
         F.policy = F.types = F.no_keys = 0;
     }
+
+    eap_calls(&c);
 
     /* 7. RADIUS turned off: the server is not asked */
     c.radius_on = 0;

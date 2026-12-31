@@ -37,7 +37,8 @@
 typedef void (*srv_ip_fn)(void *ctx, const uint8_t *pkt, size_t len);
 typedef void (*srv_raw_fn)(void *ctx, const uint8_t *oct, size_t n);
 /* a PPP caller is hung up when its network is not up this long after the
- * answer (the modem's training, LCP, the login and IPCP all fit well) */
+ * answer (the modem's training, LCP, the login and IPCP all fit well); an
+ * EAP login has PPP_EAP_MAX_MS (ppp.h) more */
 #define SRV_LOGIN_MAX_S 90
 /* srv_link(): a call to the bulletin board number (bbs.h), beside the SATURN_* kinds */
 #define SRV_LINK_BBS 16
@@ -143,6 +144,7 @@ typedef struct srv {
     /* srv_set_login_check: a login handed to the owner first (RADIUS) */
     int      (*login_fn)(void *ctx, struct srv *s, const ppp_login_t *l);
     void      *login_ctx;
+    ppp_eap_t *eap;             /* srv_set_eap */
     void     (*mtu_fn)(void *ctx);          /* srv_set_mtu_fn */
     void      *mtu_ctx;
     uint8_t    pkt[1500];
@@ -436,9 +438,15 @@ int     srv_ip_up(const srv_t *s);
  * default): the user list alone. Taken at the start of each call. */
 typedef int (*srv_login_fn)(void *ctx, srv_t *s, const ppp_login_t *l);
 void    srv_set_login_check(srv_t *s, srv_login_fn fn, void *ctx);
+/* the memory for EAP logins from the next call on (ppp_config_t.eap), NULL =
+ * no EAP. It is given up with NULL, and not while a call is in progress */
+void    srv_set_eap(srv_t *s, ppp_eap_t *eap);
 /* the verdict on login serial (ppp_auth_done; ignored once that login is
  * no longer waiting: the call ended, or another took its place) */
 void    srv_login_done(srv_t *s, uint32_t serial, int verdict, const ppp_login_keys_t *k);
+/* EAP: the RADIUS server's next request for the caller of login serial
+ * (ppp_auth_challenge): 0, or -1 when it is none and srv_login_done is due */
+int     srv_login_challenge(srv_t *s, uint32_t serial, const uint8_t *pkt, size_t n, uint32_t wait_s);
 /* the serial of the call's login waiting for srv_login_done, 0 = none */
 uint32_t srv_login_pending(const srv_t *s);
 /* how the call in progress (or the last one) logged in, ST_LOGIN_*

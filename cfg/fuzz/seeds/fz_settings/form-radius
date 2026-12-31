@@ -1,1 +1,1 @@
-radius=off&radius_server=&radius_port=1812&radius_secret=&radius_timeout=3&radius_tries=2&radius_require_message_authenticator=on
+radius=off&radius_server=&radius_port=1812&radius_secret=&radius_timeout=3&radius_tries=2&radius_require_message_authenticator=on&radius_eap_first=on

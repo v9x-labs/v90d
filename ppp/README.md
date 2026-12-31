@@ -25,7 +25,8 @@ encryption readings are near the end, under "RFC 2759 / 3078 / 3079".
 
 Only these, kept in `refs/rfc/`: RFC 1962 (CCP), RFC 1979 (PPP Deflate),
 RFC 1951 (the deflate format), RFC 2118 (MPPC), RFC 1994 (CHAP), RFC 2433
-(MS-CHAP v1), RFC 2759 (MS-CHAPv2), RFC 3078 (MPPE) and RFC 3079 (deriving the MPPE keys), together
+(MS-CHAP v1), RFC 2759 (MS-CHAPv2), RFC 3078 (MPPE) and RFC 3079 (deriving the MPPE keys),
+RFC 3748 (EAP) and RFC 3579 (its RADIUS side), together
 with RFC 1661 for the automaton. Other implementations were read for how they
 behave; nothing was copied from them. Python's `zlib` module is
 used as a black box in `test/zlib_check.py`; a real pppd 2.5.1 is used as a
@@ -348,6 +349,26 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     over 128, a CHAP Value of the wrong length, an MS-CHAP v1 answer
     without the NT response. `ppp_counters_t.auth_via` and `auth_result`
     say who decided.
+28d. EAP (RFC 3748), Authentication-Protocol 0xC227, as a pass-through
+    authenticator: there is no method here. It is on only with `check_cb`
+    and with the owner's memory for it (`cfg.eap`, 1.8 kB: our Request in
+    force and the user's name; `ppp_eap_forget` gives it back). It is taken
+    when the peer names it in a Nak, or asked for first with `eap_first`. We send the Identity request; each Response is handed to
+    `check_cb` with its number (`round`), and the owner brings the server's
+    next Request through `ppp_auth_challenge` or the verdict through
+    `ppp_auth_done`. Code, Identifier and Length are checked, the Type and
+    what follows are not read: a method nobody here has heard of passes. A
+    Response with another Identifier, or a second one to the same Request, is
+    dropped (4.1). A Request without a Response goes out again after 10 s, or
+    after the server's Session-Timeout, never sooner than a full frame each
+    way takes at the line's speed; five times, then the login fails. The
+    whole login has 240 s: 16000 octets of certificates at 1200 bit/s are
+    137 s, 40 turnarounds of a second 40 s, the rest is for the server and
+    lost frames. Success and Failure go to the peer only as the server sent
+    them (RFC 3579 2.6.3 to 2.6.5). The verdict is the owner's whatever
+    they say: IPCP or the Terminate-Request that follows shows it to the
+    peer. The user table has no part in
+    it. The master keys come with the accept, as for MS-CHAPv2.
 29. The MPPE keys (RFC 3079) come from the NT-Response and the hash of the
     NT-hash: the master key, then a send and a receive start key (the
     server's assignment). Each direction's first session key is

@@ -408,7 +408,7 @@ unsigned ppp_session_mru(const ppp_t *p) { return bundle_mru(p->b); }
 int ppp_login_is(const ppp_t *p, const char *name)
 {
     size_t n = strlen(name);
-    return n == p->login_ulen && memcmp(name, p->login_user, n) == 0;
+    return n == p->login_ulen && memcmp(name, login_name(p), n) == 0;
 }
 
 int ppp_same_client(const ppp_t *p, const ppp_t *q)
@@ -430,7 +430,7 @@ int bundle_join(ppp_t *p)
     uint8_t both = 0;
 
     if (!q || q == p || q->phase != PPP_PHASE_NETWORK || !p->auth_ok || !q->auth_ok ||
-        p->login_ulen != q->login_ulen || memcmp(p->login_user, q->login_user, p->login_ulen) != 0 ||
+        p->login_ulen != q->login_ulen || memcmp(login_name(p), login_name(q), p->login_ulen) != 0 ||
         !ppp_same_client(p, q))
         return 0;
     b = q->b;

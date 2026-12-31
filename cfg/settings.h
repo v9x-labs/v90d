@@ -51,6 +51,7 @@
  *   radius_secret     the shared secret, empty = keep the one there is
  *   radius_timeout    1..10 seconds
  *   radius_tries      1..5
+ *   radius_eap_first  on | off
  *   fax_number        3..15 digits, empty = no faxes
  *   fax_id            up to 20 digits, + and blanks, empty = the fax number
  *   fax_speed         one of cfg_fax_speeds

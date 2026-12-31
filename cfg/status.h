@@ -353,10 +353,12 @@ typedef struct {
 
 /* How a call's PPP login went, and who decided ([radius], srv/radius.h):
  * the local user list alone, or the RADIUS server first and the list after
- * a reject or no answer. status_login_text() says it in words. */
+ * a reject or no answer; an EAP login is the RADIUS server's alone.
+ * status_login_text() says it in words. */
 enum { ST_LOGIN_NONE = 0, ST_LOGIN_LOCAL_OK, ST_LOGIN_LOCAL_BAD, ST_LOGIN_RADIUS_OK,
        ST_LOGIN_REJECT_LOCAL_OK, ST_LOGIN_REJECT_LOCAL_BAD,
-       ST_LOGIN_SILENT_LOCAL_OK, ST_LOGIN_SILENT_LOCAL_BAD, ST_LOGIN_COUNT };
+       ST_LOGIN_SILENT_LOCAL_OK, ST_LOGIN_SILENT_LOCAL_BAD,
+       ST_LOGIN_RADIUS_BAD, ST_LOGIN_RADIUS_SILENT, ST_LOGIN_COUNT };
 const char *status_login_text(int login);
 
 /* the port as a modem on a serial port ([line] serial_port; srv/sersvc.h) */

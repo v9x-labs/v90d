@@ -1257,7 +1257,7 @@ static void test_pap(void)
 /* ---- logins checked elsewhere first (check_cb, ppp_auth_done) ---- */
 
 static ppp_login_t asked;           /* the last login check_cb was shown */
-static uint8_t asked_user[64], asked_val[128], asked_chal[16];
+static uint8_t asked_user[256], asked_val[PPP_MAX_MRU], asked_chal[16];
 static int asked_n, check_answer = PPP_CHECK_PENDING;
 static int on_check(void *ctx, const ppp_login_t *l)
 {
@@ -1310,6 +1310,9 @@ static void test_pending_pap(void)
     CHECK_EQ_I(asked_n, 1);
     CHECK(find(PPP_PROTO_PAP, 0) == NULL);
     CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+    /* a server's EAP Request is no answer to this login */
+    CHECK_EQ_I(ppp_auth_challenge(&S, serial, (const uint8_t[]){ 1, 9, 0, 5, 4 }, 5, 0), -1);
+    CHECK_EQ_I(ppp_auth_pending(&S), serial);
     /* a stale verdict (another serial) is ignored */
     ppp_auth_done(&S, serial + 1, PPP_LOGIN_ACCEPT, NULL);
     pull();
@@ -1634,6 +1637,472 @@ static void test_pending_mppe_required(void)
     pull();
     CHECK_EQ_I(status()->end_reason, PPP_END_NONE);
     CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+}
+
+/* ---- EAP passed through ---- */
+
+static const uint8_t eap_opt[4] = { 3, 4, 0xc2, 0x27 };
+
+/* the method in the server's Configure-Request f, as the option's value in
+ * one number: 0xc227, 0xc023, 0xc22381 ... */
+static uint32_t method_of(const frame_t *f)
+{
+    size_t vl = 0, i;
+    const uint8_t *v = f ? opt(f, 3, &vl) : NULL;
+    uint32_t m = 0;
+    for (i = 0; v && i < vl; i++) m = m << 8 | v[i];
+    return m;
+}
+
+static void nak(const uint8_t *o, size_t n)
+{
+    frame_t *f;
+    pull();
+    f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    CHECK(f != NULL);
+    if (f) push_cp(PPP_PROTO_LCP, PPP_CONF_NAK, f->d[1], o, n);
+}
+
+/* a session at the Request/Identity: its Identifier */
+static uint8_t eap_up(ppp_config_t *c)
+{
+    frame_t *f;
+    start(c);
+    if (!c->eap_first) nak(eap_opt, sizeof eap_opt);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    f = find(PPP_PROTO_EAP, 1);
+    CHECK(f && f->n == 5 && f->d[4] == 1);
+    return f ? f->d[1] : 0;
+}
+
+/* the caller's Response: a Type and n octets behind it */
+static void eap_say(uint8_t id, uint8_t type, const void *d, size_t n)
+{
+    uint8_t b[PPP_MAX_MRU];
+    b[0] = type;
+    if (n) memcpy(b + 1, d, n);
+    push_cp(PPP_PROTO_EAP, 2, id, b, n + 1);
+}
+
+/* a Request of the server's: n octets in all */
+static const uint8_t *eap_ask(uint8_t id, uint8_t type, size_t n)
+{
+    static uint8_t b[1600];
+    size_t i;
+    b[0] = 1; b[1] = id; b[2] = (uint8_t)(n >> 8); b[3] = (uint8_t)n; b[4] = type;
+    for (i = 5; i < n; i++) b[i] = (uint8_t)(i * 7 + id);
+    return b;
+}
+
+static void eap_cfg(ppp_config_t *c)
+{
+    static ppp_eap_t eap;
+    memset(&eap, 0xa5, sizeof eap);
+    pending_cfg(c, PPP_AUTH_MSCHAPV2 | PPP_AUTH_CHAP | PPP_AUTH_PAP | PPP_AUTH_EAP);
+    c->eap = &eap;
+}
+
+static void test_eap_negotiation(void)
+{
+    static const uint8_t nak_md5[] = { 3, 5, 0xc2, 0x23, 5 };
+    ppp_config_t c;
+    frame_t *f;
+
+    /* MS-CHAPv2 first; a Nak with EAP gets EAP */
+    eap_cfg(&c);
+    start(&c);
+    nak(eap_opt, 4);
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22381);
+    pull();
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc227);
+    /* not allowed (no RADIUS server): the same Nak goes on to CHAP-MD5 */
+    c.auth &= ~PPP_AUTH_EAP;
+    start(&c);
+    nak(eap_opt, 4);
+    pull();
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22305);
+    /* allowed, but without the memory for it: the same, and it is not asked
+     * for first */
+    c.auth |= PPP_AUTH_EAP; c.eap = NULL;
+    for (int i = 0; i < 2; i++) {
+        c.eap_first = (uint8_t)i;
+        start(&c);
+        nak(eap_opt, 4);
+        CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22381);
+        pull();
+        CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22305);
+    }
+    /* EAP alone allowed: no login without it, nor an open link */
+    c.auth = PPP_AUTH_EAP; c.eap_first = 0;
+    start(&c);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
+    eap_cfg(&c);
+    c.auth = PPP_AUTH_EAP;
+    start(&c);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    CHECK_EQ_I(status()->auth, PPP_AUTH_EAP);
+    /* the memory given back in the middle of a login */
+    ppp_eap_forget(&S);
+    ppp_tick(&S, 300000);
+    push_cp(PPP_PROTO_EAP, 2, S.auth_id, (const uint8_t *)"\1zed", 4);
+    CHECK_EQ_I((int)ppp_auth_pending(&S), 0);
+    CHECK(!ppp_login_is(&S, "zed"));
+    /* a caller that refuses every method is not asked for EAP in the end */
+    eap_cfg(&c);
+    start(&c);
+    for (int i = 0; i < 3; i++) {
+        pull();
+        f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+        CHECK(f && method_of(f) != 0xc227);
+        if (f) push_cp(PPP_PROTO_LCP, PPP_CONF_REJ, f->d[1], opt(f, 3, &(size_t){ 0 }) - 2, i < 2 ? 5 : 4);
+    }
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
+    /* EAP first: refused, MS-CHAPv2 is next, or what the Nak names */
+    eap_cfg(&c);
+    c.auth |= PPP_AUTH_MSCHAPV1;
+    c.eap_first = 1;
+    start(&c);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, peer_lcp, sizeof peer_lcp);
+    pull();
+    f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    CHECK(method_of(f) == 0xc227);
+    if (f) push_cp(PPP_PROTO_LCP, PPP_CONF_REJ, f->d[1], eap_opt, 4);
+    pull();
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22381);
+    start(&c);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, peer_lcp, sizeof peer_lcp);
+    nak(nak_md5, sizeof nak_md5);
+    pull();
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22305);
+    /* the client that is_win98_lcp knows is asked for MS-CHAP v1 */
+    start(&c);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, win98_lcp, sizeof win98_lcp);
+    pull();
+    CHECK(method_of(find(PPP_PROTO_LCP, PPP_CONF_REQ)) == 0xc22380);
+    /* encryption required: EAP is allowed, a password in clear is not */
+    eap_cfg(&c);
+    c.encrypt = 1;
+    start(&c);
+    nak(eap_opt, 4);
+    pull();
+    f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    CHECK(method_of(f) == 0xc227);
+    if (f) push_cp(PPP_PROTO_LCP, PPP_CONF_NAK, f->d[1], nak_md5, sizeof nak_md5);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+    /* a Protocol-Reject of EAP ends the login */
+    eap_cfg(&c);
+    eap_up(&c);
+    push_cp(PPP_PROTO_LCP, 8, 1, (const uint8_t[]){ 0xc2, 0x27, 1, 1, 0, 5, 1 }, 7);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_REFUSED);
+}
+
+static void test_eap_accept(void)
+{
+    static const uint8_t name[] = "alice@example.net";
+    ppp_config_t c;
+    ppp_login_keys_t k;
+    frame_t *f;
+    uint8_t id;
+    uint32_t serial;
+    int i;
+
+    eap_cfg(&c);
+    id = eap_up(&c);
+    eap_say(id, 1, "anonymous", 9);
+    pull();
+    CHECK_EQ_I(asked_n, 1);
+    CHECK_EQ_I(asked.method, PPP_AUTH_EAP);
+    CHECK_EQ_I(asked.round, 0);
+    CHECK_EQ_I(asked.mtu, 1500);
+    CHECK(asked.ulen == 9 && memcmp(asked.user, "anonymous", 9) == 0);
+    CHECK(asked.vlen == 14 && asked.value[0] == 2 && asked.value[1] == id && asked.value[3] == 14 && asked.value[4] == 1);
+    CHECK(find(PPP_PROTO_EAP, 0) == NULL);
+    /* the repeated Response is not passed on again */
+    eap_say(id, 1, "anonymous", 9);
+    CHECK_EQ_I(asked_n, 1);
+    serial = asked.serial;
+    /* thirty rounds of full packets each way */
+    for (i = 1; i <= 30; i++) {
+        uint8_t big[PPP_MAX_MRU];
+        CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask((uint8_t)(id + i), 13, 1500), 1500, 0), 0);
+        CHECK_EQ_I(ppp_auth_pending(&S), 0);
+        pull();
+        f = find(PPP_PROTO_EAP, 1);
+        CHECK(f && f->n == 1500 && memcmp(f->d, eap_ask((uint8_t)(id + i), 13, 1500), 1500) == 0);
+        /* the last Request's Response, late; another code; an Identifier of nobody's */
+        eap_say((uint8_t)(id + i - 1), 13, "x", 1);
+        push_cp(PPP_PROTO_EAP, 1, (uint8_t)(id + i), (const uint8_t *)"\1", 1);
+        push_cp(PPP_PROTO_EAP, 3, (uint8_t)(id + i), NULL, 0);
+        push_cp(PPP_PROTO_EAP, 4, (uint8_t)(id + i), NULL, 0);
+        eap_say((uint8_t)(id + i + 1), 13, "x", 1);
+        CHECK_EQ_I(asked_n, i);
+        memset(big, i, sizeof big);
+        eap_say((uint8_t)(id + i), 13, big, 1495);
+        CHECK_EQ_I(asked_n, i + 1);
+        CHECK_EQ_I(asked.round, i);
+        CHECK(asked.serial != serial);
+        serial = asked.serial;
+        CHECK(asked.ulen == 9 && memcmp(asked.user, "anonymous", 9) == 0);
+        CHECK(asked.vlen == 1500 && asked.value[1499] == i);
+    }
+    /* accepted, under the name that the server gives */
+    memset(&k, 0, sizeof k);
+    k.eap_code = 3; k.eap_id = (uint8_t)(id + 30);
+    k.user = name; k.ulen = sizeof name - 1;
+    k.has_keys = 1;
+    for (i = 0; i < 16; i++) { k.send[i] = (uint8_t)i; k.recv[i] = (uint8_t)(i + 100); }
+    ppp_auth_done(&S, asked.serial, PPP_LOGIN_ACCEPT, &k);
+    pull();
+    f = find(PPP_PROTO_EAP, 3);
+    CHECK(f && f->n == 4 && f->d[1] == (uint8_t)(id + 30) && f->d[2] == 0 && f->d[3] == 4);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK_EQ_I(status()->auth, PPP_AUTH_EAP);
+    CHECK(strcmp(status()->peer_name, "alice@example.net") == 0);
+    CHECK(ppp_login_is(&S, "alice@example.net"));
+    CHECK_EQ_I(status()->counters.auth_via, PPP_LOGIN_ACCEPT);
+    CHECK_EQ_I(status()->counters.auth_eap, 1);
+    CHECK(S.mppe_have && !S.mppe_v1 && memcmp(S.mppe_send, k.send, 16) == 0 && memcmp(S.mppe_recv, k.recv, 16) == 0);
+    CHECK(memcmp(S.mppe_short_send, k.send, 8) == 0 && memcmp(S.mppe_short_recv, k.recv, 8) == 0);
+    ipcp_up();
+    /* EAP in the network phase: nothing comes of it */
+    eap_say((uint8_t)(id + 30), 13, "x", 1);
+    pull();
+    CHECK_EQ_I(asked_n, 31);
+    CHECK_EQ_I(n_out, 0);
+
+    /* the caller logs in a second time by negotiating LCP anew */
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 9, peer_lcp, sizeof peer_lcp);
+    CHECK(!S.mppe_have);
+    nak(eap_opt, sizeof eap_opt);
+    pull();
+    f = find(PPP_PROTO_LCP, PPP_CONF_REQ);
+    CHECK(method_of(f) == 0xc227);
+    if (f) push_cp(PPP_PROTO_LCP, PPP_CONF_ACK, f->d[1], f->d + 4, f->n - 4);
+    pull();
+    f = find(PPP_PROTO_EAP, 1);
+    CHECK(f && f->n == 5);
+    if (f) eap_say(f->d[1], 1, "bob", 3);
+    CHECK_EQ_I(asked.round, 0);
+    CHECK(asked.ulen == 3 && memcmp(asked.user, "bob", 3) == 0);
+    /* an accept without an EAP packet: the caller is told nothing by EAP; no
+     * name in it: the identity */
+    ppp_auth_done(&S, asked.serial, PPP_LOGIN_ACCEPT, NULL);
+    pull();
+    CHECK(find(PPP_PROTO_EAP, 0) == NULL);
+    CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK(strcmp(status()->peer_name, "bob") == 0);
+    CHECK(!S.mppe_have);
+
+    /* names that differ only past the 63rd octet are two users */
+    {
+        char longer[101];
+        memset(longer, 'a', 100); longer[100] = 0;
+        id = eap_up(&c);
+        eap_say(id, 1, longer, 100);
+        ppp_auth_done(&S, asked.serial, PPP_LOGIN_ACCEPT, NULL);
+        CHECK(ppp_login_is(&S, longer));
+        longer[80] = 'b';
+        CHECK(!ppp_login_is(&S, longer));
+        CHECK_EQ_I(strlen(status()->peer_name), PPP_NAME_MAX);
+    }
+}
+
+static void test_eap_refusals(void)
+{
+    ppp_config_t c;
+    ppp_login_keys_t k;
+    frame_t *f;
+    uint8_t id;
+    int i;
+
+    /* reject with a Failure, a reject whose EAP packet says Success, an accept
+     * whose packet says Failure: the verdict counts, the packet goes out as it
+     * came. alice is a user of the table, which is not asked */
+    for (i = 0; i < 3; i++) {
+        eap_cfg(&c);
+        id = eap_up(&c);
+        eap_say(id, 1, "alice", 5);
+        memset(&k, 0, sizeof k);
+        k.eap_code = i == 1 ? 3 : 4; k.eap_id = id;
+        ppp_auth_done(&S, asked.serial, i == 2 ? PPP_LOGIN_ACCEPT : PPP_LOGIN_REJECT, &k);
+        pull();
+        f = find(PPP_PROTO_EAP, k.eap_code);
+        CHECK(f && f->n == 4 && f->d[1] == id);
+        if (i == 2) {
+            CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+        } else {
+            CHECK_EQ_I(status()->phase, PPP_PHASE_TERMINATE);
+            CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+            CHECK_EQ_I(status()->counters.auth_via, PPP_LOGIN_REJECT);
+            CHECK_EQ_I(status()->counters.auth_result, 2);
+            CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_SERVER);
+            CHECK(status()->peer_name[0] == 0);
+        }
+    }
+    /* the server silent, and a login that cannot be sent: no Failure is made up */
+    for (i = 0; i < 2; i++) {
+        eap_cfg(&c);
+        id = eap_up(&c);
+        if (i) check_answer = PPP_CHECK_LOCAL;
+        eap_say(id, 1, "alice", 5);
+        if (!i) ppp_auth_done(&S, asked.serial, PPP_LOGIN_NO_ANSWER, NULL);
+        pull();
+        CHECK(find(PPP_PROTO_EAP, 0) == NULL);
+        CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) != NULL);
+        CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+        CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_SILENT);
+    }
+    /* encryption required and no keys with the accept: fails closed */
+    eap_cfg(&c);
+    c.encrypt = 1;
+    id = eap_up(&c);
+    eap_say(id, 1, "alice", 5);
+    ppp_auth_done(&S, asked.serial, PPP_LOGIN_ACCEPT, NULL);
+    pull();
+    CHECK(find(PPP_PROTO_IPCP, 0) == NULL);
+    CHECK_EQ_I(status()->end_reason, PPP_END_ENCRYPT_REQUIRED);
+
+    /* no name, or one that no User-Name holds */
+    for (i = 0; i < 2; i++) {
+        static uint8_t many[254];
+        memset(many, 'x', sizeof many);
+        eap_cfg(&c);
+        id = eap_up(&c);
+        eap_say(id, 1, many, i ? sizeof many : 0);
+        CHECK_EQ_I(asked_n, 0);
+        CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_FAILED);
+        CHECK_EQ_I(status()->counters.auth_why, PPP_AUTH_WHY_FORMAT);
+    }
+
+    /* malformed Responses are dropped: Length too long, too short, no Type,
+     * a first Response that is no identity. Padding behind Length is cut */
+    eap_cfg(&c);
+    id = eap_up(&c);
+    {
+        uint8_t p[12] = { 2, 0, 0, 13, 1, 'b', 'o', 'b', 0, 0, 0, 0 };
+        p[1] = id;
+        push(PPP_PROTO_EAP, p, sizeof p);
+        p[3] = 3; push(PPP_PROTO_EAP, p, sizeof p);
+        p[3] = 4; push(PPP_PROTO_EAP, p, sizeof p);
+        push(PPP_PROTO_EAP, p, 3);
+        push(PPP_PROTO_EAP, p, 0);
+        p[3] = 8; p[4] = 3; push(PPP_PROTO_EAP, p, sizeof p);
+        CHECK_EQ_I(asked_n, 0);
+        p[4] = 1; push(PPP_PROTO_EAP, p, sizeof p);
+        CHECK_EQ_I(asked_n, 1);
+        CHECK(asked.vlen == 8 && asked.ulen == 3);
+    }
+    /* what the server may not have put to the caller; the login still waits */
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, NULL, 0, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 4, 20), 19, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 4, 4), 4, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 4, 1501), 1501, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, (const uint8_t[]){ 3, 9, 0, 4 }, 4, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, (const uint8_t[]){ 2, 9, 0, 5, 1 }, 5, 0), -1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial + 1, eap_ask(9, 4, 22), 22, 0), -1);
+    CHECK_EQ_I(ppp_auth_pending(&S), asked.serial);
+    pull();
+    CHECK_EQ_I(n_out, 0);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 4, 22), 30, 0), 0);
+    pull();
+    f = find(PPP_PROTO_EAP, 1);
+    CHECK(f && f->n == 22);
+
+    /* a caller with a small MRU: the server is told, and a longer Request is
+     * not sent */
+    {
+        static const uint8_t small[] = { 1, 4, 576 >> 8, 576 & 255, 5, 6, 1, 2, 3, 4 };
+        eap_cfg(&c);
+        c.eap_first = 1;
+        start(&c);
+        lcp_up(small, sizeof small);
+        f = find(PPP_PROTO_EAP, 1);
+        CHECK(f != NULL);
+        if (f) eap_say(f->d[1], 1, "bob", 3);
+        CHECK_EQ_I(asked.mtu, 576);
+        CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 13, 577), 577, 0), -1);
+        CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 13, 576), 576, 0), 0);
+    }
+    /* EAP offers nothing to a login by another method */
+    pending_cfg(&c, PPP_AUTH_PAP);
+    start(&c);
+    lcp_up(peer_lcp, sizeof peer_lcp);
+    eap_say(1, 1, "bob", 3);
+    pap_request(3, "bob", "x");
+    CHECK_EQ_I(asked.method, PPP_AUTH_PAP);
+    CHECK_EQ_I(asked_n, 1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(9, 4, 22), 22, 0), -1);
+}
+
+/* how often the Request with this Identifier goes out in ms, a second at a time */
+static int eap_repeats(uint8_t id, uint32_t ms)
+{
+    int n = 0, i;
+    uint32_t t;
+    for (t = 0; t < ms; t += 1000) {
+        ppp_tick(&S, 1000);
+        pull();
+        for (i = 0; i < n_out; i++) n += out[i].proto == PPP_PROTO_EAP && out[i].d[0] == 1 && out[i].d[1] == id;
+    }
+    return n;
+}
+
+static void test_eap_timing(void)
+{
+    ppp_config_t c;
+    uint8_t id;
+
+    /* a silent caller: five repeats, ten seconds apart, then the end */
+    eap_cfg(&c);
+    id = eap_up(&c);
+    CHECK_EQ_I(eap_repeats(id, 9000), 0);
+    CHECK_EQ_I(eap_repeats(id, 1000), 1);
+    CHECK_EQ_I(eap_repeats(id, 49000), 4);
+    CHECK_EQ_I(status()->end_reason, PPP_END_NONE);
+    CHECK_EQ_I(eap_repeats(id, 1000), 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_TIMEOUT);
+    /* a lost Request or Response: the repeat is answered and it goes on. While
+     * the server has the turn nothing is repeated */
+    id = eap_up(&c);
+    CHECK_EQ_I(eap_repeats(id, 20000), 2);
+    eap_say(id, 1, "bob", 3);
+    CHECK_EQ_I(asked_n, 1);
+    CHECK_EQ_I(eap_repeats(id, 30000), 0);
+    /* the server's own time for one Request, and only for that one */
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(77, 6, 6), 6, 30), 0);
+    pull();
+    CHECK_EQ_I(eap_repeats(77, 29000), 0);
+    CHECK_EQ_I(eap_repeats(77, 1000), 1);
+    eap_say(77, 6, "1234", 4);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(78, 6, 6), 6, 0), 0);
+    pull();
+    CHECK_EQ_I(eap_repeats(78, 10000), 1);
+    /* never sooner than a full packet each way takes on the line */
+    c.comp_reset_ms = 28000;
+    id = eap_up(&c);
+    CHECK_EQ_I(eap_repeats(id, 27000), 0);
+    CHECK_EQ_I(eap_repeats(id, 1000), 1);
+    eap_say(id, 1, "bob", 3);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(79, 4, 22), 22, 2), 0);
+    pull();
+    CHECK_EQ_I(eap_repeats(79, 27000), 0);
+    CHECK_EQ_I(eap_repeats(79, 1000), 1);
+    /* a time without end is cut to the login's own, which is over at 240 s
+     * whoever has the turn */
+    eap_say(79, 4, "x", 1);
+    CHECK_EQ_I(ppp_auth_challenge(&S, asked.serial, eap_ask(80, 4, 22), 22, 0xffffffffu), 0);
+    pull();
+    CHECK_EQ_I(eap_repeats(80, 183000), 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_NONE);
+    CHECK_EQ_I(eap_repeats(80, 1000), 0);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_TIMEOUT);
+    c.comp_reset_ms = 0;
+    id = eap_up(&c);
+    eap_say(id, 1, "bob", 3);
+    eap_repeats(id, 240000);
+    CHECK_EQ_I(status()->end_reason, PPP_END_AUTH_TIMEOUT);
+    CHECK_EQ_I(ppp_auth_pending(&S), 0);
 }
 
 static void test_encrypt_needs_keys(void)
@@ -3085,6 +3554,10 @@ int main(void)
     test_pending_pap();
     test_pending_chap();
     test_pending_mppe_required();
+    test_eap_negotiation();
+    test_eap_accept();
+    test_eap_refusals();
+    test_eap_timing();
     test_ipcp();
     test_data_and_lcp_codes();
     test_bare_control_octets();

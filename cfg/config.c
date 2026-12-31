@@ -153,6 +153,7 @@ const cfg_key_t cfg_keys[] = {
     INT(S_RADIUS, "timeout", radius_timeout, 1, 10),
     INT(S_RADIUS, "tries", radius_tries, 1, 5),
     ONOFF(S_RADIUS, "require_message_authenticator", radius_require_ma),
+    ONOFF(S_RADIUS, "eap_first", radius_eap_first),
     ONOFF(S_RADIUS, "accounting", radius_acct),
     INT(S_RADIUS, "accounting_port", radius_acct_port, 1, 65535),
     INT(S_RADIUS, "accounting_interval", radius_acct_every, 0, 1440),
