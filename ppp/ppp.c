@@ -582,6 +582,10 @@ static void handle_frame(ppp_t *p)
         }
         return;
     }
+    if (proto == PPP_PROTO_CBCP && p->cb_state != CB_OFF) {
+        cbcp_input(p, info, n);
+        return;
+    }
     /* RFC 1661 3.5: network-layer traffic only after authentication */
     if (p->phase != PPP_PHASE_NETWORK) {
         p->cnt.rx_discards++;
@@ -770,6 +774,8 @@ void ppp_lower_up(ppp_t *p)
     p->end_reason = PPP_END_NONE;
     p->pending_close = PPP_END_NONE;
     p->peer_name[0] = 0;
+    memset(&p->cb, 0, sizeof p->cb);
+    p->cb_state = CB_OFF;
     p->b->peer_ip = 0;
     p->b->our_ip = p->b->cfg.our_ip;
 
@@ -883,6 +889,7 @@ void ppp_tick(ppp_t *p, uint32_t ms)
         mp_tick(b, b_ms);
     }
     auth_tick(p, ms);
+    cbcp_tick(p, ms);
     keepalive_tick(p, ms);
     run_pending(p);
 }

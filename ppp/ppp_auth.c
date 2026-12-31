@@ -169,7 +169,7 @@ static void auth_finish(ppp_t *p, uint8_t id, int ok, int via,
         request_close(p, PPP_END_AUTH_FAILED);
         return;
     }
-    network_start(p);
+    login_accepted(p);
 }
 
 /* validate the common header; returns the data length or -1 */

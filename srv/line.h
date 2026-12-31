@@ -39,7 +39,21 @@
 
 #define LINE_BLOCK 80
 
-typedef struct { int fd; int dev; int sleeps; /* knows line_sleep */ } line_t;
+/* What a dev line tells in the hook octet. Drivers without a ringing port
+ * give 0 and 1 only, and are sent none of line_ring's commands. */
+enum { LINE_OFFHOOK = 0x01, LINE_CAN_RING = 0x10, LINE_RINGS = 0x20, LINE_ANSWERED = 0x40, LINE_FAULT = 0x80 };
+/* line_ring: ring now ('R', 'r'), the audio path open on hook ('T', 't') */
+enum { LINE_RING = 1, LINE_ONHOOK = 2 };
+#define LINE_TAIL 5     /* blocks that what was sent may take to reach the wires */
+
+typedef struct {
+    int fd;
+    int dev;
+    uint8_t state;              /* the hook octet of the last block */
+    uint8_t on;                 /* what line_ring has turned on */
+    int tail;
+    int sleeps;                 /* knows line_sleep */
+} line_t;
 
 /* 0, or -1 with errno; spec as above */
 int  line_open(line_t *l, const char *spec);
@@ -71,6 +85,14 @@ int  line_set_wideband(line_t *l, int wide);
  * would encode it, a factor of 2/7 in amplitude. Times 7/2, rounded away
  * from zero, limited to +/-32767. line_read2 applies it. */
 int16_t line_lin_sample(int16_t codec);
+/* Told to the line driver of the box for port (0, 1): that the port may ring
+ * at hz, 20 or 25 (attribute ring or ring2), which also forgets a fault, and
+ * the voltage on hook (standby or standby2). Returns at once: the driver's
+ * thread does the work. 0, or errno: of the first EOPNOTSUPP for a line chip
+ * that this driver does not ring with at hz, ENOENT without such a driver. */
+int  line_set_ring(int port, int hz);
+int  line_set_standby_v(int port, int volts);
+extern const char *line_driver_dir;     /* for tests: the directory of the driver in /sys */
 /* Which G.711 law the codewords are in (0 mu-law, 1 A-law). The box's driver
  * has to know to set its codec; it is told in one octet, 'u' or 'a', a write
  * the driver tells from a block by its length. Other back ends carry
@@ -83,6 +105,11 @@ int  line_set_law(line_t *l, int alaw);
 int  line_sleep(line_t *l);
 /* Blocks again, the first of them at once. 0, or -1 with errno. */
 int  line_wake(line_t *l);
+/* Once per block: what the port has to do (LINE_RING ...), told to the
+ * driver where it changes. The audio path stays open LINE_TAIL blocks
+ * longer, for the audio before it. Off hook both end at once. 0, or -1 with
+ * errno. */
+int  line_ring(line_t *l, int want, int offhook);
 void line_close(line_t *l);
 
 #endif

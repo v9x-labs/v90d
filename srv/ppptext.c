@@ -40,7 +40,7 @@ const char *ppp_proto_name(uint16_t proto, char buf[8])
 {
     static const struct { uint16_t proto; char name[7]; } t[] = {
         { PPP_PROTO_LCP, "LCP" }, { PPP_PROTO_CCP, "CCP" }, { PPP_PROTO_IPCP, "IPCP" }, { PPP_PROTO_PAP, "PAP" },
-        { PPP_PROTO_CHAP, "CHAP" }, { PPP_PROTO_SPAP, "SPAP" }, { PPP_PROTO_EAP, "EAP" }, { 0x8057, "IPv6CP" } };
+        { PPP_PROTO_CHAP, "CHAP" }, { PPP_PROTO_SPAP, "SPAP" }, { PPP_PROTO_EAP, "EAP" }, { 0x8057, "IPv6CP" }, { PPP_PROTO_CBCP, "CBCP" } };
     unsigned i;
     sbuf_t b;
     for (i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].proto == proto) return t[i].name;
@@ -52,12 +52,14 @@ const char *ppp_code_name(uint16_t proto, uint8_t code)
 {
     static const char *const cp[] = { "Configure-Request", "Configure-Ack", "Configure-Nak", "Configure-Reject", "Terminate-Request", "Terminate-Ack", "Code-Reject",
                                       "Protocol-Reject", "Echo-Request", "Echo-Reply", "Discard-Request", "Identification", "Time-Remaining", "Reset-Request", "Reset-Ack",
-                                      "Authenticate-Request", "Authenticate-Ack", "Authenticate-Nak", "Challenge", "Response", "Success", "Failure" };
+                                      "Authenticate-Request", "Authenticate-Ack", "Authenticate-Nak", "Challenge", "Response", "Success", "Failure",
+                                      "Request", "Response", "Ack" };
     unsigned at = 0, n = 0;     /* the names of the protocol's codes: from at, n of them */
     switch (proto) {
     case PPP_PROTO_PAP: at = 15; n = 3; break;
     case PPP_PROTO_EAP: if (code == 1) return "Request";       /* fall through */
     case PPP_PROTO_CHAP: at = 18; n = 4; break;
+    case PPP_PROTO_CBCP: at = 22; n = 3; break;
     case PPP_PROTO_LCP: n = 13; break;
     case PPP_PROTO_CCP: n = code == 14 || code == 15 ? 15 : 7; break;
     case PPP_PROTO_IPCP: n = 7; break;

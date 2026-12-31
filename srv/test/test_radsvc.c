@@ -84,10 +84,12 @@ static void step(double tone)
     if (modem_on) c_tx = caller_tick_pcm(&C, x, s_tx);
     else c_tx = tone;
     if (++now % 80 == 0) {
+        char number[PPP_CB_NUMBER_MAX + 1]; unsigned d;
         radsrv_poll(&F);
         if (G.port) radacct_poll(&G);
         loop_ms = (uint32_t)(now / 8);
-        seen = (S.tel.state << 2) | (!!S.in_call << 1) | !!srv_ip_up(&S) | (!!S2.in_call << 8);
+        seen = (S.tel.state << 2) | (!!S.in_call << 1) | !!srv_ip_up(&S) | (!!S2.in_call << 8)
+               | ((S.in_call && ppp_callback(&S.dce.ppp, number, &d)) << 9);
         /* asked only after a change, as the daemon's loop does */
         if (loop_changed || W.n || W.timed || S.tel.hold_answer || seen != seen_was) {
             loop_changed = 0; seen_was = seen;

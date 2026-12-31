@@ -3,10 +3,10 @@
  *
  * Kept of a packet: the time, the direction, the protocol, the length and
  * the 4-octet header, and the rest only where it is known to hold no name,
- * password, challenge or text: the options of LCP, IPCP and CCP, the error
- * number that some Terminate-Requests carry, and an Identification that is a
- * version ("MSRASV5.10") and nothing else. When the call has ended, the name
- * of a user whose login was accepted is added.
+ * password, challenge or text: the options of LCP, IPCP and CCP, CBCP's
+ * callback fields, the error number that some Terminate-Requests carry,
+ * and an Identification that is a version ("MSRASV5.10") and nothing else. When
+ * the call has ended, the name of a user whose login was accepted is added.
  * ppplog_add looks at each packet itself, whatever its source left out.
  * LCP's echoes are counted and not kept.
  *
@@ -30,7 +30,7 @@
 #define PPPLOG_MAX     ((size_t)PPPLOG_PORTS * PPPLOG_CALLS * PPPLOG_BLOCKS * PPPLOG_BLOCK)
 
 /* Which lines: a group of protocols */
-enum { PPPLOG_ALL = 0, PPPLOG_LCP, PPPLOG_LOGIN, PPPLOG_CCP, PPPLOG_IPCP, PPPLOG_GROUPS };
+enum { PPPLOG_ALL = 0, PPPLOG_LCP, PPPLOG_LOGIN, PPPLOG_CCP, PPPLOG_IPCP, PPPLOG_CBCP, PPPLOG_GROUPS };
 
 typedef struct {
     int      out;               /* 1 to the client */
@@ -78,13 +78,15 @@ void ppplog_end(int port, uint32_t call, const ppplog_sum_t *sum, const char *us
 /* the figures of a call that has ended, NULL without; user gets the name, PPP_NAME_MAX + 1 octets */
 const ppplog_sum_t *ppplog_sum(int port, uint32_t call, char *user);
 /* What came of an option, from the packets of the call's log. The texts are
- * "" where there is nothing to say, and note may hold the user's name. */
-enum { PPPLOG_GRANTED, PPPLOG_CHANGED, PPPLOG_REFUSED, PPPLOG_NOT_ASKED, PPPLOG_NO_ANSWER, PPPLOG_INFO, PPPLOG_OUTCOMES };
+ * "" where there is nothing to say, and note may hold the user's name.
+ * NOT_USED: one was asked for and then left out, though nobody refused it. */
+enum { PPPLOG_GRANTED, PPPLOG_CHANGED, PPPLOG_REFUSED, PPPLOG_NOT_ASKED, PPPLOG_NOT_USED, PPPLOG_NO_ANSWER, PPPLOG_INFO, PPPLOG_OUTCOMES };
 typedef struct {
     int  group;                 /* 0 link, 1 login, 2 addresses, 3 compression and encryption, 4 other protocols */
     int  result;                /* PPPLOG_GRANTED and the others */
+    int  callback;              /* 1: LCP's callback option */
     char label[32], client[64], server[64];     /* its name, and what each side asked first */
-    char note[128];             /* the value, the direction, or who refused and why */
+    char note[160];             /* the value, the direction, or who refused and why */
 } ppplog_option_t;
 /* the next option of a call: 1, or 0 at the end; *at is 0 for the first */
 int  ppplog_option(int port, uint32_t call, unsigned *at, const char *user, ppplog_option_t *o);

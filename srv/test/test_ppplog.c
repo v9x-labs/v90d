@@ -69,7 +69,7 @@ static void test_text(void)
     T(0, LCP, 1, "Request: ACCM=ffffffff (all escaped)", 2, 6, 255, 255, 255, 255);
     T(0, LCP, 3, "Nak~: Auth=PAP", 3, 4, 0xc0, 0x23);
     T(0, LCP, 1, "Request: ACCM=000a0000;Option 99=1 octets;Callback=555-0102", 2, 6, 0, 10, 0, 0, 99, 3, 1, 13, 11, 3, '5', '5', '5', '-', '0', '1', '0', '2');
-    T(0, LCP, 1, "Request: Callback=user's number;Callback=type 4;Short sequence", 13, 3, 0, 13, 5, 4, 1, 2, 18, 2);
+    T(0, LCP, 1, "Request: Callback=number set by the server;Callback=type 4;Short sequence", 13, 3, 0, 13, 5, 4, 1, 2, 18, 2);
     T(1, LCP, 7, "Code-Reject!: Identification", 12, 2, 0, 18, 1, 2, 3, 4);
     T(1, LCP, 7, "Code-Reject!: Code=200", 200, 2, 0, 18, 1, 2, 3, 4);
     T(1, LCP, 8, "Protocol-Reject!: CCP", 0x80, 0xfd, 1, 1, 0, 4);
@@ -89,6 +89,14 @@ static void test_text(void)
     T(1, IPCP, 3, "Nak~: Client IP=10.64.64.2;DNS 1=192.0.2.1;DNS 2=192.0.2.2", 3, 6, 10, 64, 64, 2, 129, 6, 192, 0, 2, 1, 131, 6, 192, 0, 2, 2);
     T(0, IPCP, 1, "Request: Client IP=10.64.64.2", 3, 6, 10, 64, 64, 2);
     T(1, IPCP, 4, "Reject!: WINS 1=0.0.0.0;WINS 2=0.0.0.0", 130, 6, 0, 0, 0, 0, 132, 6, 0, 0, 0, 0);
+    T(1, CBCP, 1, "Request: No callback;Client's number;Number set by the server", 1, 2, 2, 5, 0, 1, 0, 3, 3, 0);
+    T(0, CBCP, 2, "Response: Client's number=555-0102;Delay=4 s", 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0);
+    T(1, CBCP, 3, "Ack+: Client's number=555-0102;Delay=4 s", 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0);
+    T(1, CBCP, 1, "Request: Number from list=5550103", 4, 12, 0, 1, '5', '5', '5', '0', '1', '0', '3', 0);
+    T(0, CBCP, 2, "Response: Number from list=5550103;Delay=9 s", 4, 12, 9, 1, '5', '5', '5', '0', '1', '0', '3', 0);
+    T(0, CBCP, 2, "Response: Number set by the server;Delay=5 s", 3, 3, 5);
+    T(1, CBCP, 3, "Ack+: Number set by the server;Delay=5 s", 3, 3, 5);
+    T(0, CBCP, 2, "Response: Client's number=?scr", 2, 9, 0, 1, '<', 's', 'c', 'r', 0);
 #undef T
     add(1, 1, CCP, 14, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Request"));
     add(1, 1, CCP, 15, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Ack"));

@@ -47,7 +47,7 @@ static struct {
     uint32_t ip;
     uint8_t out[8192]; size_t n;    /* what waits for the modem */
 } L[2];
-static struct { const char *user; uint8_t disc; int multilink; unsigned mru, mrru; } K;
+static struct { const char *user, *back; uint8_t disc; int multilink; unsigned mru, mrru; } K;     /* back: asks for a callback at this number */
 #define KEEP 1024
 static struct { int have; uint8_t flags; size_t n; uint8_t d[1600]; } keep[KEEP];
 static uint32_t c_next, c_seq;
@@ -107,6 +107,7 @@ static void frame(int i)
                 o[k++] = 17; o[k++] = 4; o[k++] = (uint8_t)(K.mrru >> 8); o[k++] = (uint8_t)K.mrru;
                 memcpy(o + k, "\x13\x09\x03\x02\0\0\0\0", 8); o[k + 8] = K.disc; k += 9;
             }
+            if (K.back) { const size_t m = strlen(K.back); o[k++] = 13; o[k++] = (uint8_t)(3 + m); o[k++] = PPP_CB_E164; memcpy(o + k, K.back, m); k += m; }
             put_cp(i, proto, PPP_CONF_REQ, 1, o, k);
         }
     } else if (proto == PPP_PROTO_LCP && d[0] == PPP_CONF_ACK) {
@@ -170,7 +171,7 @@ static void client_reset(void)
     for (i = 0; i < 2; i++) if (P[i].m) { v90m_destroy(P[i].m); v90m_async_destroy(P[i].a); }
     memset(P, 0, sizeof P); memset(L, 0, sizeof L); memset(keep, 0, sizeof keep);
     c_next = c_seq = 0;
-    K.user = "alice"; K.disc = 1; K.multilink = 1; K.mru = 0; K.mrru = 1500;
+    K.user = "alice"; K.back = NULL; K.disc = 1; K.multilink = 1; K.mru = 0; K.mrru = 1500;
 }
 /* line p goes off hook and dials */
 static void client_dial(int p, unsigned mods, const char *number)

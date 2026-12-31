@@ -102,6 +102,8 @@ typedef struct {
     uint8_t  user[253]; size_t ulen;     /* User-Name, for the accounting; ulen 0 = none */
     uint8_t  cls[RADIUS_CLASS_MAX]; size_t clen;   /* the Class attributes as they came, one after the other */
     int      class_lost;         /* more Class than cls holds: the rest is left out */
+    char     back[PPP_CB_NUMBER_MAX + 1];    /* Callback-Number and */
+    char     back_id[PPP_CB_NUMBER_MAX + 1]; /* Callback-Id (ppp_callback_text) */
     ppp_login_keys_t keys;       /* with an accept */
 } radius_result_t;
 
@@ -140,6 +142,7 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
 #define RADIUS_CAUSE_PORT_ERROR    8
 #define RADIUS_CAUSE_NAS_REQUEST   10
 #define RADIUS_CAUSE_UNAVAILABLE   15
+#define RADIUS_CAUSE_CALLBACK      16
 typedef struct {
     int         status;          /* RADIUS_START, _STOP or _INTERIM */
     const char *id;              /* Acct-Session-Id */

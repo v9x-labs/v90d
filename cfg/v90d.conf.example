@@ -45,12 +45,22 @@ give_dns = on
 vj = on
 # shorter protocol, address and control fields (RFC 1661)
 field_compression = on
+# on: users can be called back after their login (RFC 1570, and CBCP). Needs
+# [calling]. Default: off
+callback = off
+# seconds from the end of the first call to the callback, 3..255
+#callback_wait = 3
+# show: a number from the client or from RADIUS is only shown and logged. match:
+# it must be one of the line called on, in [calling]. line: the line whose
+# number it is is called
+#callback_number = show
 # on: a user with two modems can join both lines into one connection
 # (RFC 1990). Needs auth = login, and links=2 for the user. Default: off
 multilink = off
-# up to 16 users: name, then secret. links=2 after it lets the user join both
-# lines with multilink, 1 is the default. Quote anything with blanks; inside
-# quotes use \" \\ and \xHH.
+# up to 16 users: name, then secret, then what the user may have.
+# callback=optional: called back when the client asks for it; callback=required:
+# after every login. links=2, after callback: the user may join both lines with
+# multilink, 1 is the default. Quote anything with blanks; inside quotes use \" \\ and \xHH.
 user = alice wonderland
 user = "bob smith" "correct horse \"battery\" staple"
 
@@ -83,8 +93,21 @@ law = ulaw
 # the number callers must dial: 1 to 20 characters out of 0-9 * #, or `any`
 # (default): every number connects.
 number = 6387825442
-# us (default) or eu: dial tone, ringback and busy cadences
+# the region: us (default, North America) or eu (Europe): dial tone, ringback
+# and busy tone, and what `region` stands for below
 tones = us
+# the voltage while on hook, 30 to 48 V
+standby_voltage = 48
+# region (default); us: 2 s of ringing every 6 s; eu: 1 s every 5 s
+cadence = region
+# the frequency of the ringing in Hz: 20 (default) or 25, whatever the region
+ring_frequency = 20
+# what the telephone or modem on the line understands, sent after the first
+# ring: region (default: mdmf or etsi); off; North America, Bell 202: sdmf
+# (the number alone), mdmf; Europe, V.23: etsi
+caller_id = region
+# on (default) or off: the date and time go with the number
+send_date = on
 # percent of calls that get a busy signal instead of an answer
 busy_chance = 0
 # mean minutes of connect time before the line drops at random, 0 = never
@@ -240,3 +263,23 @@ post_url = ""
 # the login; http and https without a user: post_secret is a bearer token
 post_user = ""
 post_secret = ""
+
+[calling]
+# on: the box can ring its own ports, from Phone Lines > Calling or when one
+# port dials the other. Only where the line driver can ring. Default: off
+enabled = off
+# what the other port dials to reach this one: 2 to 15 digits; empty
+# (default): it cannot be dialled. Also the caller ID number of its calls
+port1_number = ""
+port2_number = ""
+# up to 3 further numbers of a port, with commas, for callback_number
+#port1_also = 5550101, 5550103
+#port2_also = 5550102
+# rings before the call counts as not answered (1..10)
+rings = 6
+# shown (default), private or unavailable
+identity = shown
+# the number (up to 20 digits) and name (up to 50 characters) sent when the
+# box itself calls
+number = ""
+name = ""

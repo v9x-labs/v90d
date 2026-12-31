@@ -27,7 +27,7 @@ edit() {
 done
 
 # the line driver's portable part lives in fw/drv, where its tests are
-for f in pump proslic slic daa; do
+for f in pump proslic slic slicring daa; do
     put "$here/../drv/$f.c" "$tree/drivers/misc/v90line/$f.c"
     put "$here/../drv/$f.h" "$tree/drivers/misc/v90line/$f.h"
 done
