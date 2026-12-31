@@ -27,10 +27,11 @@ edit() {
 done
 
 # the line driver's portable part lives in fw/drv, where its tests are
-for f in pump proslic slic daa; do
+for f in pump proslic slic daa core2; do
     put "$here/../drv/$f.c" "$tree/drivers/misc/v90line/$f.c"
     put "$here/../drv/$f.h" "$tree/drivers/misc/v90line/$f.h"
 done
+put "$here/../../core/xchg.h" "$tree/drivers/misc/v90line/xchg.h"
 put "$here/../drv/qspi.c" "$tree/drivers/mtd/devices/dvf99-qspi-core.c"
 put "$here/../drv/qspi.h" "$tree/drivers/mtd/devices/qspi.h"
 

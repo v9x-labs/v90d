@@ -737,6 +737,7 @@ make -C fw test-release # the firmware file, the flash tools and the loader agai
 | `ppp/` | the PPP server |
 | `tel/` | tones, dialling, the call's life |
 | `dce/` | modem, link layer and PPP tied into one call |
+| `core/` | the program of the HT80x's second processor core: the modem and V.42 of a call |
 | `srv/` | the daemon: calls, network, NAT, the per-port services, the bulletin board and service calls, the RADIUS client |
 | `term/` | the terminal menu: screen, art, the BBS directory and the Telnet BBS Guide's details (shared with Netstalgia) |
 | `lists/` | Netstalgia's signed lists in the image: the bulletin boards, the numbers to services |

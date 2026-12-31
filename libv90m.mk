@@ -28,7 +28,8 @@ LIBV90M_INC      ?= -I$(LIBV90M)/include
 FAX_V34          ?= 0
 LIBV90M_FAX_A    := libv90modem-fax$(if $(filter 1,$(FAX_V34)),-v34).a
 LIBV90M_A        ?= $(LIBV90M_OUT)/host/$(LIBV90M_FAX_A)
-# the daemon on the box is built for size (-Os), as it always was
+# the daemon on the box is built for size (-Os), as it always was, and with
+# the library's hot functions in a section of their own (core/hot.h)
 LIBV90M_A_ARM    ?= $(LIBV90M_OUT)/arm-os/$(LIBV90M_FAX_A)
 # test side: every internal header and symbol, and the simulator; the fax
 # library as an archive of its own
@@ -54,4 +55,4 @@ $(LIBV90M_OUT)/host/%.a: .libv90m-force
 $(LIBV90M_OUT)/arm/%.a: .libv90m-force
 	@$(MAKE) -s -C $(LIBV90M) BUILD=$(LIBV90M_OUT)/arm CC=$(LIBV90M_ARM_CC) EXTRA_CPPFLAGS="$(LIBV90M_DEFS)" $@
 $(LIBV90M_OUT)/arm-os/%.a: .libv90m-force
-	@$(MAKE) -s -C $(LIBV90M) BUILD=$(LIBV90M_OUT)/arm-os CC=$(LIBV90M_ARM_CC) CFLAGS="-std=c99 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror" FAX_V34=$(FAX_V34) EXTRA_CPPFLAGS="$(LIBV90M_DEFS)" $@
+	@$(MAKE) -s -C $(LIBV90M) BUILD=$(LIBV90M_OUT)/arm-os CC=$(LIBV90M_ARM_CC) CFLAGS="-std=c99 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror" FAX_V34=$(FAX_V34) EXTRA_CPPFLAGS="$(LIBV90M_DEFS) -include $(V90D_ROOT)/core/hot.h" $@

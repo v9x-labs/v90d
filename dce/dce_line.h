@@ -174,7 +174,9 @@ typedef struct {
     int         rec_phase;     /* dce_line_rec_phase, kept up only for a line that is away (dce.h) */
 } dce_now_t;
 
-/* The line half's object. Contents are private, except now. */
+/* The line half's object. Contents are private, except now. In whole pages
+ * of memory: the second processor core is given them (core/core.c). */
+#define DCE_PAGE 4096
 typedef struct {
     dce_now_t   now;
     dce_line_cfg_t cfg;
@@ -227,7 +229,7 @@ typedef struct {
     unsigned long octets_down, octets_up;
     union { v90m_align a; uint8_t b[V90M_MEM_SIZE]; } modem_mem;
     union { v90m_align a; uint8_t b[V90M_EC_MEM_SIZE]; } v42_mem;
-} dce_line_t;
+} __attribute__((aligned(DCE_PAGE))) dce_line_t;
 
 /* d: every octet 0. owner and ctx must stay valid as long as the call. */
 void dce_line_init_zeroed(dce_line_t *d, const dce_line_cfg_t *cfg, const dce_owner_t *owner, void *ctx);

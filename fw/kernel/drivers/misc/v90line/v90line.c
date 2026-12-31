@@ -71,6 +71,8 @@
 #include "pump.h"
 #include "slic.h"
 #include "daa.h"
+#include "core2.h"
+#include "v90core.h"
 
 /* TDM block */
 #define T_ENABLE	0x00
@@ -228,6 +230,8 @@ struct v90line {
 
 /* the second channel of a dual part, as its owner left it */
 enum { CH_DOWN = 0, CH_UP = 1, CH_FAILED = -1 };
+
+static struct v90line *the_line;	/* for the second core */
 
 static inline u8 idle_of(int alaw) { return alaw ? 0xd5 : 0xff; }
 static inline u8 pcmmode_of(int alaw, int lin)
@@ -508,6 +512,10 @@ static irqreturn_t line_irq(int irq, void *data)
 		pump_tick(&p->pump, rx, tx[j], CHUNK);
 		ready[j] = pump_ready(&p->pump);
 	}
+	v90core_irq();
+	for (j = 0; j < PORTS; j++)
+		if (v90core_port_state(j) > 0)
+			ready[j] = 1;
 	spin_unlock(&l->lock);
 	for (i = 0; i < CHUNK; i++) {
 		for (j = 0; j < PORTS; j++)
@@ -530,6 +538,7 @@ static void pump_restart(struct v90port *p, int hook)
 
 	spin_lock_irqsave(&p->l->lock, flags);
 	p->hook = hook;
+	v90core_drop(p->idx);
 	pump_start(&p->pump, idle_of(p->law), LATENCY);
 	p->fresh = 1;
 	spin_unlock_irqrestore(&p->l->lock, flags);
@@ -543,6 +552,7 @@ static void port_format(struct v90port *p, int law, int lin)
 	spin_lock_irqsave(&p->l->lock, flags);
 	p->law = law;
 	p->lin = lin;
+	v90core_drop(p->idx);
 	pump_start(&p->pump, idle_of(law), LATENCY);
 	p->fresh = 1;
 	spin_unlock_irqrestore(&p->l->lock, flags);
@@ -908,6 +918,24 @@ static struct v90port *line_of(struct file *f)
 	return container_of(f->private_data, struct v90port, misc);
 }
 
+/* a block, or a record of the second core's, can be read */
+static int line_ready(struct v90port *p)
+{
+	unsigned long flags;
+	int r;
+
+	spin_lock_irqsave(&p->l->lock, flags);
+	r = v90core_port_state(p->idx);
+	r = r ? r > 0 : pump_ready(&p->pump);
+	spin_unlock_irqrestore(&p->l->lock, flags);
+	return r;
+}
+
+pump_t *v90line_pump(int port)
+{
+	return the_line && the_line->port[port].lin ? &the_line->port[port].pump : NULL;
+}
+
 static int line_sleep(struct v90port *p)
 {
 	unsigned long flags;
@@ -952,7 +980,7 @@ static int line_release(struct inode *inode, struct file *f)
 static ssize_t line_read(struct file *f, char __user *buf, size_t n, loff_t *off)
 {
 	struct v90port *p = line_of(f);
-	u8 blk[PUMP_READ_LINEAR];
+	u8 blk[1 + C2_RECORD];
 	s16 smp[PUMP_BLOCK];
 	unsigned long flags;
 	unsigned int len = 0;
@@ -968,19 +996,27 @@ static ssize_t line_read(struct file *f, char __user *buf, size_t n, loff_t *off
 			spin_unlock_irqrestore(&p->l->lock, flags);
 			return -EINVAL;
 		}
-		got = pump_read(&p->pump, smp);
-		if (got) {
+		got = v90core_port_state(p->idx);
+		if (got > 0 && n < sizeof(blk)) {
+			spin_unlock_irqrestore(&p->l->lock, flags);
+			return -EINVAL;
+		}
+		if (got > 0) {
+			blk[0] = p->fxo ? READ_ONCE(p->fxo_bits) : p->hook;
+			got = v90core_record(p->idx, blk + 1);
+			len = sizeof(blk);
+		} else if (!got && (got = pump_read(&p->pump, smp))) {
 			len = pump_block_out(p->hook, p->lin, smp, blk);
 			if (p->fxo)
 				blk[0] = READ_ONCE(p->fxo_bits);
 			p->fresh = 0;
 		}
 		spin_unlock_irqrestore(&p->l->lock, flags);
-		if (got)
+		if (got > 0)
 			break;
 		if (f->f_flags & O_NONBLOCK)
 			return -EAGAIN;
-		if (wait_event_interruptible(p->wq, pump_ready(&p->pump)))
+		if (wait_event_interruptible(p->wq, line_ready(p)))
 			return -ERESTARTSYS;
 	}
 	if (copy_to_user(buf, blk, len))
@@ -1027,7 +1063,7 @@ static __poll_t line_poll(struct file *f, poll_table *pt)
 	struct v90port *p = line_of(f);
 
 	poll_wait(f, &p->wq, pt);
-	return EPOLLOUT | EPOLLWRNORM | (pump_ready(&p->pump) ? EPOLLIN | EPOLLRDNORM : 0);
+	return EPOLLOUT | EPOLLWRNORM | (line_ready(p) ? EPOLLIN | EPOLLRDNORM : 0);
 }
 
 static const struct file_operations line_fops = {
@@ -1568,6 +1604,9 @@ static int line_probe(struct platform_device *pdev)
 			goto undo;
 		}
 	}
+	the_line = l;
+	if (v90core_register(dev))	/* the calls run without it */
+		dev_warn(dev, "no /dev/v90core\n");
 	dev_info(dev, "PCM highway running, bit clock = PLL3 / %u\n", l->tdm_div);
 	return 0;
 undo:

@@ -36,10 +36,18 @@
 #ifndef V90D_SRV_LINE_H
 #define V90D_SRV_LINE_H
 #include <stdint.h>
+#include "linsample.h"
 
 #define LINE_BLOCK 80
 
-typedef struct { int fd; int dev; int sleeps; /* knows line_sleep */ } line_t;
+typedef struct {
+    int fd;
+    int dev;
+    int sleeps;                 /* knows line_sleep */
+    int answered;               /* the block line_read2 gave last has its answer already: the second
+                                 * processor core gave it, it is in sent, and none is to be written */
+    uint8_t sent[LINE_BLOCK];
+} line_t;
 
 /* 0, or -1 with errno; spec as above */
 int  line_open(line_t *l, const char *spec);
@@ -64,13 +72,6 @@ int  line_set_linear(line_t *l, int on);
 /* the line chip's receive band filter: wide != 0 for the 3800 Hz edge. Only
  * a dev line (the OBi helper) acts; the local codec path tunes its own. */
 int  line_set_wideband(line_t *l, int wide);
-/* A linear sample as the codec gives it, put on the modem's scale (the
- * 16-bit scale of the G.711 tables, 0 dBm0 = 15770 RMS). Measured on the
- * unit (HARDWARE.md, "Linear PCM and the gain knobs"): the Si3217x hands
- * out the same signal 10.9 dB lower in linear format than its compander
- * would encode it, a factor of 2/7 in amplitude. Times 7/2, rounded away
- * from zero, limited to +/-32767. line_read2 applies it. */
-int16_t line_lin_sample(int16_t codec);
 /* Which G.711 law the codewords are in (0 mu-law, 1 A-law). The box's driver
  * has to know to set its codec; it is told in one octet, 'u' or 'a', a write
  * the driver tells from a block by its length. Other back ends carry

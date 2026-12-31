@@ -73,19 +73,12 @@ int line_exchange(line_t *l, const uint8_t tx[LINE_BLOCK], int have_tx, uint8_t 
     return 1;
 }
 
-int16_t line_lin_sample(int16_t codec)
-{
-    long v = codec, a = v < 0 ? -v : v;
-    a = (a * 7 + 1) / 2;
-    if (a > 32767) a = 32767;
-    return (int16_t)(v < 0 ? -a : a);
-}
-
 int line_read2(line_t *l, uint8_t rx[LINE_BLOCK], int16_t lin[LINE_BLOCK], int *linear, int *offhook)
 {
-    uint8_t in[1 + 2 * LINE_BLOCK];
+    uint8_t in[1 + 3 * LINE_BLOCK];
     int i;
     *linear = 0;
+    l->answered = 0;
     if (!l->dev) {
         int r = all(l->fd, in, 1 + LINE_BLOCK, 0);
         if (r <= 0) return r;
@@ -95,7 +88,10 @@ int line_read2(line_t *l, uint8_t rx[LINE_BLOCK], int16_t lin[LINE_BLOCK], int *
         ssize_t r;
         do r = read(l->fd, in, sizeof in); while (r < 0 && errno == EINTR);
         if (r <= 0) return (int)r;
-        if (r == 1 + 2 * LINE_BLOCK) *linear = 1;
+        if (r == 1 + 3 * LINE_BLOCK) {
+            memcpy(l->sent, in + 1 + 2 * LINE_BLOCK, LINE_BLOCK);
+            *linear = l->answered = 1;
+        } else if (r == 1 + 2 * LINE_BLOCK) *linear = 1;
         else if (r != 1 + LINE_BLOCK) { errno = EPROTO; return -1; }
     }
     *offhook = in[0] != 0;
