@@ -187,7 +187,7 @@ static void place_call(const char *num, int wait_ms)
     long i;
     hook = 1; run_ms(400);
     CHECK(c_rx_pw > 200.0 * 200.0);                 /* dial tone is heard */
-    CHECK_EQ_I(S.status.line, ST_LINE_RINGING);
+    CHECK_EQ_I(S.status.line, ST_LINE_DIALTONE);
     dial(num);
     for (i = 0; i < (long)wait_ms * 8 && S.tel.state != TEL_ANSWERED && S.tel.state != TEL_BUSY &&
                 S.tel.state != TEL_INTERCEPT; i++) step(0);
@@ -1090,7 +1090,7 @@ static void test_not_answered(void)
     line_init();
     srv_init(&S, &c, 5, lan_rx, NULL);
     place_call("5551234", 5000);
-    CHECK_EQ_I(S.tel.state, TEL_BUSY);
+    CHECK_EQ_I(S.tel.state, TEL_BUSY); run_ms(20); CHECK_EQ_I(S.status.line, ST_LINE_BUSY);
     run_ms(2000);
     CHECK(c_rx_pw > 100.0 * 100.0 || 1);
     hang_up();
@@ -1100,7 +1100,7 @@ static void test_not_answered(void)
     CHECK(h && !h->neg.valid);
 
     place_call("5550000", 5000);
-    CHECK_EQ_I(S.tel.state, TEL_INTERCEPT);
+    CHECK_EQ_I(S.tel.state, TEL_INTERCEPT); run_ms(20); CHECK_EQ_I(S.status.line, ST_LINE_WRONG);
     hang_up();
     h = status_call(&S.status, 0);
     CHECK(h && h->tel_result == ST_TEL_WRONG_NUMBER && strcmp(h->dialed, "5550000") == 0);
@@ -2205,7 +2205,8 @@ static void test_operator_hangup(void)
     c.rings = 3;
     srv_reconfigure(&S, &c);
     hook = 1; run_ms(400);
-    dial("5551234");
+    dial("555"); CHECK_EQ_I(S.status.line, ST_LINE_DIALLING);
+    dial("1234");
     for (i = 0; i < 4L * FS && S.tel.state != TEL_CONNECTING; i++) step(0);
     CHECK_EQ_I(S.tel.state, TEL_CONNECTING);
     CHECK_EQ_I(S.status.line, ST_LINE_RINGING);
@@ -3546,16 +3547,20 @@ static void test_tun_mss(void)
  * encrypt. The kernel then fragments a packet or tells its sender. */
 static void test_call_mtu(void)
 {
-    static const struct { int auth, mru, peer, up, want; } t[] = {
-        { CFG_AUTH_LOGIN, 1500, 1500, 1, 1496 },
-        { CFG_AUTH_LOGIN, 1500, 1500, 0, 1496 },
-        { CFG_AUTH_LOGIN, 1500, 1400, 1, 1396 },
-        { CFG_AUTH_LOGIN, 1500, 576, 1, 572 },
-        { CFG_AUTH_LOGIN, 1500, 576, 0, 1496 },          /* not agreed yet, or the call has ended */
-        { CFG_AUTH_LOGIN, 576, 1500, 1, 572 },           /* the port's own setting is the smaller */
-        { CFG_AUTH_LOGIN, 1500, 68, 1, 68 },             /* IPv4 has no smaller one (RFC 791) */
-        { CFG_AUTH_NONE, 1500, 1500, 1, 1500 },
-        { CFG_AUTH_NONE, 1500, 576, 1, 576 },
+    static const struct { int auth, mru, peer, up, want, mrru; } t[] = {
+        { CFG_AUTH_LOGIN, 1500, 1500, 1, 1496, 0 },
+        { CFG_AUTH_LOGIN, 1500, 1500, 0, 1496, 0 },
+        { CFG_AUTH_LOGIN, 1500, 1400, 1, 1396, 0 },
+        { CFG_AUTH_LOGIN, 1500, 576, 1, 572, 0 },
+        { CFG_AUTH_LOGIN, 1500, 576, 0, 1496, 0 },          /* not agreed yet, or the call has ended */
+        { CFG_AUTH_LOGIN, 576, 1500, 1, 572, 0 },           /* the port's own setting is the smaller */
+        { CFG_AUTH_LOGIN, 1500, 68, 1, 68, 0 },             /* IPv4 has no smaller one (RFC 791) */
+        { CFG_AUTH_NONE, 1500, 1500, 1, 1500, 0 },
+        { CFG_AUTH_NONE, 1500, 576, 1, 576, 0 },
+        /* multilink: MPPE's octets fit on top when the client puts together that much */
+        { CFG_AUTH_LOGIN, 1500, 1500, 1, 1500, 1614 }, { CFG_AUTH_LOGIN, 1500, 1500, 1, 1498, 1502 }, { CFG_AUTH_LOGIN, 1500, 1500, 1, 1496, 1500 },
+        { CFG_AUTH_LOGIN, 1400, 1500, 1, 1400, 1614 }, { CFG_AUTH_LOGIN, 1500, 576, 1, 1500, 1614 }, { CFG_AUTH_NONE, 1500, 1500, 1, 1500, 1614 },
+        { CFG_AUTH_LOGIN, 1500, 1500, 0, 1496, 1614 }, { CFG_AUTH_LOGIN, 1400, 1500, 1, 1400, 1500 }, { CFG_AUTH_LOGIN, 1400, 1500, 1, 1398, 1402 },
     };
     unsigned i;
     cfg_t c;
@@ -3571,6 +3576,7 @@ static void test_call_mtu(void)
         S.dce.ppp.peer_mru = (uint16_t)t[i].peer;
         S.dce.ppp.b = &S.dce.ppp.own;
         S.dce.ppp.own.link = &S.dce.ppp;
+        S.dce.ppp.own.mp.mrru = (uint16_t)t[i].mrru;
         CHECK_EQ_I(srv_call_mtu(&S), t[i].want);
     }
 }
@@ -3597,7 +3603,7 @@ static void test_mtu_event(void)
     start_modem(0, "alice", "wonderland");
     CHECK(wait_ip(40000) >= 0);
     caller_mru = 0;
-    CHECK_EQ_I(mtu_last, 572);
+    CHECK_EQ_I(mtu_last, 572); CHECK_EQ_I(S.dce.ppp.b->cfg.mss_max, 532);
     CHECK(mtu_told > 0);
     told = mtu_told;
     run_ms(3000);

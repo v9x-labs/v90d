@@ -7,6 +7,7 @@
 #include "ppptext.h"
 
 enum { LCP_PROTOCOL_REJECT = 8, LCP_ECHO_REQUEST, LCP_ECHO_REPLY, LCP_DISCARD, LCP_IDENTIFICATION };
+enum { BAP_LINK_TYPE = 1, BAP_NUMBER, BAP_NO_NUMBER, BAP_REASON, BAP_LINK, BAP_STATUS };
 enum { REC_HEAD = 8, REC_MAX = REC_HEAD + PPP_TRACE_MAX, REC_OUT = 1 };
 
 /* Records one after the other in d: ms (4 octets, high first), protocol (2),
@@ -114,7 +115,7 @@ static const option_t options[] = {
     { PPP_PROTO_LCP, 1, 2, PLAIN, "MTU" }, { PPP_PROTO_LCP, 2, 4, ACCM, "ACCM" }, { PPP_PROTO_LCP, 3, 3, LOGIN, "Auth" },
     { PPP_PROTO_LCP, 4, 0, PLAIN, "LQR" }, { PPP_PROTO_LCP, 5, 0, PLAIN, "Magic" }, { PPP_PROTO_LCP, 7, 0, PLAIN, "PFC" }, { PPP_PROTO_LCP, 8, 0, PLAIN, "ACFC" },
     { PPP_PROTO_LCP, 13, 1, CALLBACK, "Callback" }, { PPP_PROTO_LCP, 17, 2, PLAIN, "MRRU" }, { PPP_PROTO_LCP, 18, 0, PLAIN, "Short sequence" },
-    { PPP_PROTO_LCP, 19, 1, ENDPOINT, "Endpoint" },
+    { PPP_PROTO_LCP, 19, 1, ENDPOINT, "Endpoint" }, { PPP_PROTO_LCP, 23, 2, PLAIN, "Link number" }, { PPP_PROTO_BACP, 1, 4, PLAIN, "Favored-Peer" },
     { PPP_PROTO_IPCP, 2, 4, VJ, "VJ" }, { PPP_PROTO_IPCP, 3, 4, ADDRESS, "IP" }, { PPP_PROTO_IPCP, 129, 4, ADDRESS, "DNS 1" },
     { PPP_PROTO_IPCP, 130, 4, ADDRESS, "WINS 1" }, { PPP_PROTO_IPCP, 131, 4, ADDRESS, "DNS 2" }, { PPP_PROTO_IPCP, 132, 4, ADDRESS, "WINS 2" },
     { PPP_PROTO_CCP, 18, 4, MPPE, "MPPE" }, { PPP_PROTO_CCP, 21, 0, PLAIN, "BSD" }, { PPP_PROTO_CCP, 24, 2, DEFLATE, "Deflate draft" },
@@ -132,8 +133,13 @@ static const option_t *option_of(uint16_t proto, uint8_t type)
 /* 1: the packet is a list of options */
 static int has_options(uint16_t proto, uint8_t code)
 {
-    return (proto == PPP_PROTO_LCP || proto == PPP_PROTO_IPCP || proto == PPP_PROTO_CCP) && code >= PPP_CONF_REQ && code <= PPP_CONF_REJ;
+    if (proto == PPP_PROTO_CBCP) return code >= 1 && code <= 3;
+    if (proto == PPP_PROTO_BAP) return code >= PPP_BAP_CALL && code <= PPP_BAP_CALL_STATUS + 1;
+    return (proto == PPP_PROTO_LCP || proto == PPP_PROTO_IPCP || proto == PPP_PROTO_CCP || proto == PPP_PROTO_BACP) && code >= PPP_CONF_REQ && code <= PPP_CONF_REJ;
 }
+
+/* where a packet's options begin: BAP's responses have a code before them */
+static size_t options_at(uint16_t proto, uint8_t code) { return proto == PPP_PROTO_BAP && !(code & 1) ? 5 : 4; }
 
 /* ---- what is kept of a packet --------------------------------------------- */
 
@@ -142,8 +148,9 @@ static size_t value_kept(uint16_t proto, uint8_t type, const uint8_t *val, size_
 {
     const option_t *o = option_of(proto, type);
     size_t k = o ? o->keep : 0;
-    /* two kinds of callback have a telephone number */
-    if (o && o->kind == CALLBACK && n && (val[0] == 1 || val[0] == 3)) return n;
+    if (proto == PPP_PROTO_BAP) return type == BAP_REASON ? 0 : n;
+    /* CBCP has a delay and a telephone number; so have two kinds of LCP's callback */
+    if (proto == PPP_PROTO_CBCP || (o && o->kind == CALLBACK && n && (val[0] == 1 || val[0] == 3))) return n;
     return k < n ? k : n;
 }
 
@@ -171,6 +178,8 @@ static size_t keep(uint16_t proto, const uint8_t *pkt, size_t n, uint8_t *out)
         memcpy(out + 4, pkt + 4, k - 4);
         return k;
     }
+    pos = options_at(proto, pkt[0]);
+    out[4] = pkt[4];
     while (n - pos >= 2 && pkt[pos + 1] >= 2 && pkt[pos + 1] <= n - pos) {
         vlen = pkt[pos + 1] - 2u;
         k = value_kept(proto, pkt[pos], pkt + pos + 2, vlen);
@@ -287,7 +296,8 @@ uint16_t ppplog_about(const ppplog_line_t *l)
 
 int ppplog_group(uint16_t proto)
 {
-    return proto == PPP_PROTO_LCP ? PPPLOG_LCP : proto == PPP_PROTO_CCP ? PPPLOG_CCP : proto == PPP_PROTO_IPCP ? PPPLOG_IPCP :
+    return proto == PPP_PROTO_LCP ? PPPLOG_LCP : proto == PPP_PROTO_CCP ? PPPLOG_CCP : proto == PPP_PROTO_IPCP ? PPPLOG_IPCP : proto == PPP_PROTO_CBCP ? PPPLOG_CBCP :
+           proto == PPP_PROTO_BACP || proto == PPP_PROTO_BAP ? PPPLOG_BAP :
            proto >= 0xc000 ? PPPLOG_LOGIN : PPPLOG_ALL;
 }
 
@@ -301,6 +311,39 @@ static void put_number(sbuf_t *b, const uint8_t *s, size_t n)
         int ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || strchr("+*#-()., ", c);
         sb_putc(b, ok ? (char)c : '?');
     }
+}
+
+static void put_cbcp(sbuf_t *b, int type, const uint8_t *v, size_t n)
+{
+    static const char *const what[] = { "No callback", "Client's number", "Number set by the server", "Number from list" };
+    sb_puts(b, what[type - 1]);
+    if (type == 1) return;
+    /* the delay in seconds, the kind of address, the number */
+    if (n > 2 && v[2]) { sb_putc(b, '='); put_number(b, v + 2, n - 2); }
+    if (n && v[0]) ppp_put(b, ";Delay=%u s", v[0]);
+}
+
+/* an option of BAP (RFC 2125 section 6) */
+static void put_bap(sbuf_t *b, int type, const uint8_t *v, size_t n)
+{
+    size_t i;
+    unsigned last = 0;
+    if (type == BAP_LINK_TYPE && n == 3) ppp_put(b, "Link=%s %u kbit/s", v[2] & 4 ? "modem" : v[2] & 1 ? "ISDN" : "other", be16(v));
+    else if (type == BAP_NUMBER) {
+        sb_puts(b, "Number=");
+        for (i = 0; n - i >= 2 && v[i + 1] >= 2 && v[i + 1] <= n - i; i += v[i + 1]) {
+            if (v[i] == 1 && v[i + 1] == 3) last = v[i + 2];
+            if (v[i] == 2) put_number(b, v + i + 2, v[i + 1] - 2u);
+        }
+        if (last) ppp_put(b, " (last %u)", last);
+    } else if (type == BAP_NO_NUMBER) sb_puts(b, "Number known");
+    else if (type == BAP_REASON) ppp_put(b, "Reason=%u octets", (unsigned)n);
+    else if (type == BAP_LINK && n == 2) ppp_put(b, "Link number=%u", be16(v));
+    else if (type == BAP_STATUS && n == 2) {
+        const char *s = !v[0] ? "joined" : v[0] == 17 ? "busy" : v[0] == 19 ? "no answer" : NULL;
+        if (s) ppp_put(b, "Status=%s", s); else ppp_put(b, "Status=failed (%u)", v[0]);
+        if (v[1]) sb_puts(b, ";Tries again");
+    } else ppp_put(b, "Option %u=%u octets", (unsigned)type, (unsigned)n);
 }
 
 /* the login method in LCP's option 3, n is 2 or more */
@@ -318,6 +361,8 @@ static void put_option(sbuf_t *b, const ppplog_line_t *l, uint8_t type, const ui
     uint32_t x = n == 2 ? be16(v) : n == 4 ? be32(v) : 0;
     char pr[8];
 
+    if (proto == PPP_PROTO_CBCP && type >= 1 && type <= 4) { put_cbcp(b, type, v, n); return; }
+    if (proto == PPP_PROTO_BAP) { put_bap(b, type, v, n); return; }
     /* RFC 1144's own form of VJ, before RFC 1332: without the number of slots */
     if (o && o->kind == VJ && n == 2 && x == 0x002d) { sb_puts(b, o->name); return; }
     if (o && (o->kind > MPPE ? n < (o->kind == LOGIN ? 2u : 1u) : o->keep && n != o->keep)) o = NULL;
@@ -362,7 +407,7 @@ static void put_option(sbuf_t *b, const ppplog_line_t *l, uint8_t type, const ui
     case LOGIN: sb_puts(b, login_name(v, n, pr)); break;
     case CALLBACK:
         if ((v[0] == 1 || v[0] == 3) && n > 1) put_number(b, v + 1, n - 1);
-        else if (v[0] == 6 || !v[0]) sb_puts(b, v[0] ? "CBCP" : "user's number");
+        else if (v[0] == 6 || !v[0]) sb_puts(b, v[0] ? "CBCP" : "number set by the server");
         else ppp_put(b, "type %u", v[0]);
         break;
     default: sb_u64(b, x); break;
@@ -394,12 +439,20 @@ int ppplog_text(const ppplog_line_t *l, char *message, char *buf, size_t n)
     sb_init(&b, buf, n);
     len = be16(p + 2);
     if (has_options(l->proto, p[0])) {
+        const size_t from = pos = options_at(l->proto, p[0]);
+        if (from == 5) {
+            static const char *const answer[] = { "Ack", "Nak", "Reject", "Full-Nak" };
+            static const int kinds[] = { PPPLOG_GOOD, PPPLOG_NAK, PPPLOG_BAD, PPPLOG_NAK };
+            if (l->n < 5) pos = l->n;
+            else if (p[4] < 4) { sb_puts(&b, answer[p[4]]); kind = kinds[p[4]]; }
+            else ppp_put(&b, "Code=%u", p[4]);
+        }
         while ((size_t)l->n - pos >= 2 && p[pos + 1] >= 2 && p[pos + 1] <= l->n - pos) {
-            if (pos > 4) sb_putc(&b, ';');
+            if (b.len) sb_putc(&b, ';');
             put_option(&b, l, p[pos], p + pos + 2, p[pos + 1] - 2u);
             pos += p[pos + 1];
         }
-        if (len > pos) sb_puts(&b, pos > 4 ? ";More, not kept" : "More, not kept");
+        if (len > pos) sb_puts(&b, b.len ? ";More, not kept" : "More, not kept");
     } else if (l->proto != PPP_PROTO_LCP) ;
     else if (p[0] == PPP_CODE_REJ && l->n >= 5) {
         name = ppp_code_name(l->proto, p[4]);
@@ -421,6 +474,7 @@ typedef struct {
     const uint8_t *v, *first;   /* the value that was asked last or agreed, and the one asked first */
     size_t  n, first_n;
     int     whole;              /* 1: refused with a Protocol-Reject */
+    int     ended;              /* 1: the other side ended the protocol instead of answering */
 } found_t;
 
 /* the bits of an option with four octets, for a mask */
@@ -446,7 +500,7 @@ static found_t find(int port, uint32_t call, int by_client, uint16_t proto, uint
     found_t f;
     ppplog_line_t l;
     size_t at = 0, n = 0;
-    int nak = 0;
+    int nak = 0, closing = 0;   /* closing: the side that asks has ended the protocol, and the answer is an Ack */
     memset(&f, 0, sizeof f);
     while (ppplog_next(port, call, &at, &l)) {
         const int request = !!l.out != by_client;      /* else an answer to it */
@@ -454,8 +508,15 @@ static found_t find(int port, uint32_t call, int by_client, uint16_t proto, uint
         if (l.n < 4) continue;
         if (l.proto == PPP_PROTO_LCP && l.pkt[0] == LCP_PROTOCOL_REJECT && l.n >= 6 && be16(l.pkt + 4) == proto && !request && f.state != NEVER) { f.state = REFUSED; f.whole = 1; }
         if (l.proto != proto) continue;
+        if (l.pkt[0] == PPP_TERM_REQ || l.pkt[0] == PPP_TERM_ACK) {
+            if (request) closing |= l.pkt[0] == PPP_TERM_REQ;
+            else if (f.state == ASKED && proto != PPP_PROTO_LCP && (l.pkt[0] == PPP_TERM_REQ || !closing)) f.ended = 1;
+            continue;
+        }
+        if (l.pkt[0] >= PPP_CONF_ACK && l.pkt[0] <= PPP_CONF_REJ && !request) f.ended = 0;
         v = in_list(&l, type, mask, &n);
         if (l.pkt[0] == PPP_CONF_REQ && request) {
+            closing = 0;
             if (v) {
                 f.state = ASKED; f.v = v; f.n = n; f.whole = 0;
                 if (!f.first) { f.first = v; f.first_n = n; }
@@ -466,6 +527,7 @@ static found_t find(int port, uint32_t call, int by_client, uint16_t proto, uint
         else if (!request && v && l.pkt[0] == PPP_CONF_ACK) { f.state = AGREED; f.v = v; f.n = n; }
         else if (!request && v && l.pkt[0] == PPP_CONF_REJ) f.state = REFUSED;
     }
+    if (f.state == ASKED && f.ended) f.state = REFUSED;
     return f;
 }
 
@@ -482,6 +544,7 @@ static void put_value(sbuf_t *b, uint16_t proto, uint8_t type, uint8_t mask, con
 
     /* the older form of VJ does not name the slots: 16 */
     if (proto == PPP_PROTO_IPCP && type == 2 && n == 2) { sb_puts(b, "16"); return; }
+    if (proto == PPP_PROTO_LCP && type == 23 && n == 2) { ppp_put(b, "link number %u", be16(v)); return; }
     if (mask && n == 4) { memcpy(w, v, 4); w[3] &= mask; v = w; }
     memset(&l, 0, sizeof l);
     l.proto = proto;
@@ -506,7 +569,8 @@ static const row_t rows[] = {
     { G_LINK, R_OPTION, 1, 0, BOTH | WAYS | VALUE, "MTU (MRU)", 0 }, { G_LINK, R_OPTION, 2, 0, BOTH | WAYS | VALUE, "ACCM", 0 },
     { G_LINK, R_OPTION, 5, 0, BOTH, "Magic", 0 }, { G_LINK, R_OPTION, 7, 0, BOTH | WAYS | PAIR, "PFC", "PFC, ACFC" },
     { G_LINK, R_OPTION, 8, 0, BOTH | WAYS, "ACFC", 0 }, { G_LINK, R_OPTION, 13, 0, BOTH, "Callback (CBCP)", 0 },
-    { G_LINK, R_OPTION, 17, 0, BOTH | WAYS, "Multilink (MRRU)", 0 }, { G_LINK, R_OPTION, 18, 0, BOTH | WAYS, "Short sequence", 0 },
+    { G_LINK, R_OPTION, 17, 0, BOTH | WAYS | VALUE, "Multilink (MRRU)", 0 }, { G_LINK, R_OPTION, 18, 0, BOTH | WAYS, "Short sequence", 0 },
+    { G_LINK, R_OPTION, 23, 0, BOTH | SEEN, "Bandwidth (BAP)", 0 },
     { G_LINK, R_OPTION, 19, 0, BOTH, "Endpoint", 0 }, { G_LINK, R_OPTION, 4, 0, BOTH, "Link quality (LQR)", 0 },
     { G_LINK, R_UNKNOWN, 0, 0, BOTH | SEEN, 0, 0 }, { G_LINK, R_SOFTWARE, 0, 0, SEEN, "Client software", 0 },
     { G_LOGIN, R_LOGIN, 3, 0, 0, "Method", 0 }, { G_LOGIN, R_OPTION, 3, 0, CLIENT | SEEN, "Login of the server", 0 },
@@ -527,7 +591,8 @@ static const char *why(int port, uint32_t call, const row_t *r, const found_t *c
     const uint8_t type = r->type;
     char pr[8];
     if (proto == PPP_PROTO_LCP) {
-        if (type >= 17 && type <= 19) return "multilink is off";
+        if (type == 13) return find(port, call, 0, PPP_PROTO_LCP, 3, 0).first ? "callback is off" : "it needs a login";
+        if ((type >= 17 && type <= 19) || type == 23) return "multilink is off";
         if (type == 7 || type == 8) return "turned off";
         return type == 1 || type == 2 || type == 5 ? NULL : "not supported";
     }
@@ -547,8 +612,18 @@ static const char *why(int port, uint32_t call, const row_t *r, const found_t *c
     return "turned off";
 }
 
+/* whether the client was allowed a further line: an Ack to its Call-Request or Callback-Request */
+static int line_allowed(int port, uint32_t call)
+{
+    ppplog_line_t l;
+    size_t at = 0;
+    while (ppplog_next(port, call, &at, &l))
+        if (l.out && l.proto == PPP_PROTO_BAP && l.n >= 5 && (l.pkt[0] == PPP_BAP_CALL + 1 || l.pkt[0] == PPP_BAP_CALLBACK + 1) && l.pkt[4] == PPP_BAP_ACK) return 1;
+    return 0;
+}
+
 /* the row of one option, 0 when it is not to be shown */
-static int option_row(int port, uint32_t call, const row_t *r, uint8_t type, ppplog_option_t *o)
+static int option_row(int port, uint32_t call, const row_t *r, uint8_t type, int other, ppplog_option_t *o)
 {
     const uint16_t proto = row_proto[r->group];
     const int mtu = proto == PPP_PROTO_LCP && type == 1, accm = proto == PPP_PROTO_LCP && type == 2;
@@ -558,7 +633,7 @@ static int option_row(int port, uint32_t call, const row_t *r, uint8_t type, ppp
     found_t f[2];
     row_t at = *r;
     sbuf_t b;
-    int k, on, changed = 0;
+    int k, on, changed = 0, dropped;    /* dropped: asked for, then left out though not refused */
 
     at.type = type;
     for (k = 0; k < 2; k++) {
@@ -575,14 +650,17 @@ static int option_row(int port, uint32_t call, const row_t *r, uint8_t type, ppp
         changed |= strcmp(value[k], asked[k]) != 0;
         if (accm && f[k].n == 4 && (!be32(f[k].v) || be32(f[k].v) == 0xffffffffu)) strcpy(value[k], be32(f[k].v) ? "all escaped" : "none escaped");
     }
-    if (f[0].state == NEVER && f[1].state == NEVER && (r->flags & SEEN)) return 0;
+    dropped = (f[0].state == NEVER && f[0].first) || (f[1].state == NEVER && f[1].first);
+    if (f[0].state == NEVER && f[1].state == NEVER && !dropped && (r->flags & SEEN)) return 0;
+    o->callback = proto == PPP_PROTO_LCP && type == 13;
     on = f[0].state == AGREED || f[1].state == AGREED;
     o->result = on ? changed ? PPPLOG_CHANGED : PPPLOG_GRANTED : f[0].state == REFUSED || f[1].state == REFUSED ? PPPLOG_REFUSED :
-                f[0].state == ASKED || f[1].state == ASKED ? PPPLOG_NO_ANSWER : PPPLOG_NOT_ASKED;
+                f[0].state == ASKED || f[1].state == ASKED ? PPPLOG_NO_ANSWER : dropped ? PPPLOG_NOT_USED : PPPLOG_NOT_ASKED;
     sb_init(&b, o->note, sizeof o->note);
     if (on) {
         const int both = mtu || (f[0].state == AGREED && f[1].state == AGREED), one = f[1].state == AGREED;
         const int show = changed || (r->flags & VALUE);
+        if (proto == PPP_PROTO_LCP && type == 17) sb_puts(&b, "packets up to ");
         if (both && !strcmp(value[0], value[1])) sb_puts(&b, show ? value[0] : r->flags & WAYS ? "both ways" : "");
         else if (both && (r->flags & WAYS)) ppp_put(&b, "%s to client, %s from client", value[1], value[0]);
         else if (!both) {
@@ -592,11 +670,14 @@ static int option_row(int port, uint32_t call, const row_t *r, uint8_t type, ppp
     }
     for (k = 1; k >= 0; k--) {
         if (f[k].state != REFUSED) continue;
-        reason = k ? why(port, call, &at, &f[k]) : f[k].whole ? "CCP not supported" : NULL;
+        reason = f[k].ended ? proto == PPP_PROTO_CCP ? "ended CCP" : "ended IPCP" : k ? why(port, call, &at, &f[k]) : f[k].whole ? "CCP not supported" : NULL;
         if (b.len) sb_puts(&b, "; ");
         if (on) ppp_put(&b, "%s client refused ", k ? "to" : "from");
         ppp_put(&b, k ? "by server%s%s" : "by client%s%s", reason ? ": " : "", reason ? reason : "");
     }
+    if (on && proto == PPP_PROTO_LCP && type == 23 && other && line_allowed(port, call)) ppp_put(&b, "%sline %u added", b.len ? "; " : "", (unsigned)other);
+    if (o->result == PPPLOG_NOT_USED && proto == PPP_PROTO_LCP && (type == 18 || type == 19) &&
+        find(port, call, !f[0].first, PPP_PROTO_LCP, 17, 0).state != AGREED) sb_puts(&b, "no multilink");
     if (mtu && !on) sb_puts(&b, b.len ? "; 1500 by default" : "1500 by default");
     sb_end(&b);
     return 1;
@@ -695,7 +776,7 @@ static int protocol_row(int port, uint32_t call, unsigned *proto, ppplog_option_
     while (ppplog_next(port, call, &at, &l)) {
         const unsigned q = ppplog_about(&l);
         const int reject = q != l.proto;
-        if (q < *proto || q > best || q == PPP_PROTO_LCP || q == PPP_PROTO_IPCP || q == PPP_PROTO_CCP || (q >= 0xc000 && !reject)) continue;
+        if (q < *proto || q > best || q == PPP_PROTO_LCP || q == PPP_PROTO_IPCP || q == PPP_PROTO_CCP || q == PPP_PROTO_CBCP || (q >= 0xc000 && !reject)) continue;
         if (q < best) { best = q; no = 0; out = in = 0; }
         if (reject) no |= 1u << !!l.out;
         if (!!l.out == reject) in = 1; else out = 1;       /* a reject names what the other side asked */
@@ -714,7 +795,7 @@ static int protocol_row(int port, uint32_t call, unsigned *proto, ppplog_option_
 }
 
 /* the row that *at stands for, 0 when it is not to be shown; *at then stands for the next */
-static int make_row(int port, uint32_t call, unsigned *at, const char *user, ppplog_option_t *o)
+static int make_row(int port, uint32_t call, unsigned *at, const char *user, int other, ppplog_option_t *o)
 {
     const row_t *r = &rows[*at >> 16];
     unsigned sub = *at & 0xffffu;
@@ -726,12 +807,12 @@ static int make_row(int port, uint32_t call, unsigned *at, const char *user, ppp
     if (r->label) strcpy(o->label, r->label);
     *at = ((*at >> 16) + 1u) << 16;
     switch (r->kind) {
-    case R_OPTION: return option_row(port, call, r, r->type, o);
+    case R_OPTION: return option_row(port, call, r, r->type, other, o);
     case R_LOGIN: return login_row(port, call, user, o);
     case R_SOFTWARE: return software_row(port, call, o);
     case R_PROTOCOL: have = protocol_row(port, call, &sub, o); break;
     default:
-        have = unknown_option(port, call, row_proto[r->group], &sub) && option_row(port, call, r, (uint8_t)sub, o);
+        have = unknown_option(port, call, row_proto[r->group], &sub) && option_row(port, call, r, (uint8_t)sub, other, o);
         sb_init(&b, o->label, sizeof o->label); ppp_put(&b, "Option %u", sub); sb_end(&b);
         break;
     }
@@ -739,15 +820,15 @@ static int make_row(int port, uint32_t call, unsigned *at, const char *user, ppp
     return have;
 }
 
-int ppplog_option(int port, uint32_t call, unsigned *at, const char *user, ppplog_option_t *o)
+int ppplog_option(int port, uint32_t call, unsigned *at, const char *user, int other, ppplog_option_t *o)
 {
     while (*at >> 16 < ROWS) {
         const row_t *r = &rows[*at >> 16];
         ppplog_option_t two;
         unsigned next;
-        if (!make_row(port, call, at, user, o)) continue;
+        if (!make_row(port, call, at, user, other, o)) continue;
         next = *at;
-        if ((r->flags & PAIR) && make_row(port, call, &next, user, &two) && o->result == two.result &&
+        if ((r->flags & PAIR) && make_row(port, call, &next, user, other, &two) && o->result == two.result &&
             !strcmp(o->client, two.client) && !strcmp(o->server, two.server) && !strcmp(o->note, two.note)) {
             strcpy(o->label, r->pair);
             *at = next;

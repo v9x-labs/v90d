@@ -13,6 +13,8 @@
 #define IPCP 0x8021
 #define CCP  0x80fd
 #define CBCP 0xc029
+#define BACP 0xc02b
+#define BAP 0xc02d
 
 static int room = 1;
 static int spare(void) { return room; }
@@ -69,7 +71,7 @@ static void test_text(void)
     T(0, LCP, 1, "Request: ACCM=ffffffff (all escaped)", 2, 6, 255, 255, 255, 255);
     T(0, LCP, 3, "Nak~: Auth=PAP", 3, 4, 0xc0, 0x23);
     T(0, LCP, 1, "Request: ACCM=000a0000;Option 99=1 octets;Callback=555-0102", 2, 6, 0, 10, 0, 0, 99, 3, 1, 13, 11, 3, '5', '5', '5', '-', '0', '1', '0', '2');
-    T(0, LCP, 1, "Request: Callback=user's number;Callback=type 4;Short sequence", 13, 3, 0, 13, 5, 4, 1, 2, 18, 2);
+    T(0, LCP, 1, "Request: Callback=number set by the server;Callback=type 4;Short sequence", 13, 3, 0, 13, 5, 4, 1, 2, 18, 2);
     T(1, LCP, 7, "Code-Reject!: Identification", 12, 2, 0, 18, 1, 2, 3, 4);
     T(1, LCP, 7, "Code-Reject!: Code=200", 200, 2, 0, 18, 1, 2, 3, 4);
     T(1, LCP, 8, "Protocol-Reject!: CCP", 0x80, 0xfd, 1, 1, 0, 4);
@@ -89,6 +91,26 @@ static void test_text(void)
     T(1, IPCP, 3, "Nak~: Client IP=10.64.64.2;DNS 1=192.0.2.1;DNS 2=192.0.2.2", 3, 6, 10, 64, 64, 2, 129, 6, 192, 0, 2, 1, 131, 6, 192, 0, 2, 2);
     T(0, IPCP, 1, "Request: Client IP=10.64.64.2", 3, 6, 10, 64, 64, 2);
     T(1, IPCP, 4, "Reject!: WINS 1=0.0.0.0;WINS 2=0.0.0.0", 130, 6, 0, 0, 0, 0, 132, 6, 0, 0, 0, 0);
+    T(1, CBCP, 1, "Request: No callback;Client's number;Number set by the server", 1, 2, 2, 5, 0, 1, 0, 3, 3, 0);
+    T(0, CBCP, 2, "Response: Client's number=555-0102;Delay=4 s", 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0);
+    T(1, CBCP, 3, "Ack+: Client's number=555-0102;Delay=4 s", 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0);
+    T(1, CBCP, 1, "Request: Number from list=5550103", 4, 12, 0, 1, '5', '5', '5', '0', '1', '0', '3', 0);
+    T(0, CBCP, 2, "Response: Number from list=5550103;Delay=9 s", 4, 12, 9, 1, '5', '5', '5', '0', '1', '0', '3', 0);
+    T(0, CBCP, 2, "Response: Number set by the server;Delay=5 s", 3, 3, 5);
+    T(1, CBCP, 3, "Ack+: Number set by the server;Delay=5 s", 3, 3, 5);
+    T(0, CBCP, 2, "Response: Client's number=?scr", 2, 9, 0, 1, '<', 's', 'c', 'r', 0);
+    T(1, LCP, 1, "Request: MRRU=1500;Link number=2", 17, 4, 5, 0xdc, 23, 4, 0, 2);
+    T(0, BACP, 1, "Request: Favored-Peer=5", 1, 6, 0, 0, 0, 5);
+    T(0, BAP, 1, "Call-Request: Link=modem 56 kbit/s;Number known", 1, 5, 0, 56, 4, 3, 2);
+    T(1, BAP, 2, "Call-Response+: Ack;Number=3 (last 1)", 0, 2, 8, 1, 3, 1, 2, 3, '3');
+    T(1, BAP, 2, "Call-Response~: Full-Nak", 3);
+    T(0, BAP, 3, "Callback-Request: Link=modem 56 kbit/s;Number=50102 (last 5);Reason=3 octets", 1, 5, 0, 56, 4, 2, 12, 1, 3, 5, 2, 7, '5', '0', '1', '0', '2', 4, 5, 'x', 'y', 'z');
+    T(1, BAP, 4, "Callback-Response!: Reject", 2);
+    T(0, BAP, 5, "Link-Drop-Query-Request: Link number=2", 5, 4, 0, 2);
+    T(1, BAP, 6, "Link-Drop-Query-Response~: Nak", 1);
+    T(1, BAP, 7, "Call-Status-Indication: Status=no answer", 6, 4, 19, 0);
+    T(0, BAP, 7, "Call-Status-Indication: Status=failed (255);Tries again", 6, 4, 255, 1);
+    T(0, BAP, 8, "Call-Status-Response+: Ack", 0);
 #undef T
     add(1, 1, CCP, 14, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Request"));
     add(1, 1, CCP, 15, 3, NULL, 0); CHECK(!strcmp(last(1), "Reset-Ack"));
@@ -118,7 +140,7 @@ static void test_secrets(void)
     add(2, 0, CCP, 14, 3, pw, sizeof pw - 1);
     {   /* the values of options that may hold text, and a list that breaks off */
         static const struct { uint16_t proto; uint8_t type, first; } o[] = {
-            { LCP, 13, 4 }, { LCP, 13, 2 }, { LCP, 19, 1 }, { LCP, 99, 0 }, { LCP, 5, 1 }, { LCP, 3, 0xc2 }, { IPCP, 1, 1 }, { IPCP, 200, 1 }, { CCP, 0, 1 }, { CCP, 18, 1 } };
+            { LCP, 13, 4 }, { LCP, 13, 2 }, { LCP, 19, 1 }, { LCP, 99, 0 }, { LCP, 5, 1 }, { LCP, 3, 0xc2 }, { IPCP, 1, 1 }, { IPCP, 200, 1 }, { CCP, 0, 1 }, { CCP, 18, 1 }, { BACP, 2, 1 } };
         uint8_t d[40];
         for (k = 0; k < (int)(sizeof o / sizeof *o); k++) {
             d[0] = o[k].type; d[1] = 3 + 13; d[2] = o[k].first; memcpy(d + 3, "alicesesame77", 13);
@@ -126,6 +148,7 @@ static void test_secrets(void)
         }
         memcpy(d, "\x01\x04\x05\xdc\x63\x20sesame77", 14); add(2, 0, LCP, 1, 1, d, 14); add(2, 0, CBCP, 2, 1, d, 14);
     }
+    add(2, 0, BAP, 1, 1, "\x04\x0d" "alicesesame", 13); add(2, 1, BAP, 2, 1, "\x01\x04\x0d" "alicesesame", 14);
     {   /* octets behind the packet's own length */
         uint8_t p[40] = { 1, 1, 0, 4 };
         memcpy(p + 4, pw, sizeof pw - 1);
@@ -145,7 +168,7 @@ static void test_secrets(void)
 /* every short length and every broken option list gives printable text */
 static void test_broken(void)
 {
-    static const uint16_t protos[] = { LCP, IPCP, CCP, CBCP, PAP, 0x8057 };
+    static const uint16_t protos[] = { LCP, IPCP, CCP, CBCP, PAP, 0x8057, BACP, BAP };
     uint32_t s = 1; int i; size_t k;
     for (i = 0; i < 60000; i++) {
         uint8_t p[PPP_TRACE_MAX]; size_t n = (s >> 8) % (sizeof p + 1), len = n + ((s >> 20) & 1) * 100;
@@ -154,9 +177,9 @@ static void test_broken(void)
         if (n) p[0] = (uint8_t)(p[0] % 17);
         if (n > 3) { p[2] = (uint8_t)(len >> 8); p[3] = (uint8_t)len; if (i & 1) p[4 % n] &= 31; }
         if (n > 5 && i & 2) p[5] = (uint8_t)(p[5] % 9);
-        ppplog_add(0, 3, i & 1, (uint32_t)i, protos[i % 6], p, n);
+        ppplog_add(0, 3, i & 1, (uint32_t)i, protos[i % 8], p, n);
         /* and straight to the text, past what the store takes off */
-        l.out = 0; l.ms = 0; l.proto = protos[i % 6]; l.n = (uint8_t)n; l.pkt = p;
+        l.out = 0; l.ms = 0; l.proto = protos[i % 8]; l.n = (uint8_t)n; l.pkt = p;
         {
             char b[PPPLOG_TEXT], m[PPPLOG_MESSAGE];
             ppplog_text(&l, m, b, sizeof b);
@@ -167,7 +190,7 @@ static void test_broken(void)
         if (i % 97 == 0) for (t = last(3); *t; t++) if (*t < 32 || *t > 126) { CHECK(0); return; }
         if (i % 97 == 0) {
             ppplog_option_t o; unsigned at = 0, n = 0;
-            while (ppplog_option(0, 3, &at, "alice", &o) && ++n < 2000) {
+            while (ppplog_option(0, 3, &at, "alice", 2, &o) && ++n < 2000) {
                 CHECK(o.group >= 0 && o.group < 5 && o.result >= 0 && o.result < PPPLOG_OUTCOMES && o.label[0]);
                 for (t = o.client; *t; t++) if (*t < 32 || *t > 126) { CHECK(0); return; }
             }

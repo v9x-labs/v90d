@@ -10,12 +10,20 @@
 #include "radsvc.h"
 #include "radsrv.h"
 #include "mlclient.h"
+#include "callsvc.h"
+#include "callback.h"
+#include "bap.h"
+
+/* line p rings: the modem picks up and answers */
+static void client_answer(int p, unsigned mods) { client_modem(p, V90M_ROLE_ANSWER, mods); }
 
 static srv_t S[2];
 static cfg_t C;
 int n_ports = 2, loop_changed;
 uint32_t loop_ms;
-static wake_t W;
+static wake_t W, w_back, w_bap, w_call;
+static char said[300];
+static void on_log(int port, const char *t) { snprintf(said, sizeof said, "%d:%s", port + 1, t); }
 static int seen;                        /* of the ports, as port_state() of the daemon */
 void logf_(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 static radsrv_t F;
@@ -51,6 +59,7 @@ static void mtu(void *ctx)
     if (net[d].mtu != m) { net[d].mtu = m; net[d].set++; }
 }
 
+static int rung[2];     /* samples of ringing on the port */
 static void go(void)
 {
     int p, k;
@@ -58,10 +67,14 @@ static void go(void)
         for (k = 0; k < 80; k++) {
             client_sample(p);
             P[p].hear = v90m_g711_decode(0, srv_tick_lin(&S[p], P[p].off, P[p].off ? P[p].say : 0));
+            rung[p] += !!(srv_line(&S[p]) & RINGOUT_RING);
         }
         client_block(p);
     }
     loop_ms += 10;
+    if (wake_step(&w_back, callback_wait, loop_ms)) callback_poll(loop_ms);
+    if (wake_step(&w_bap, bap_wait, loop_ms)) bap_poll(loop_ms);
+    if (wake_step(&w_call, callsvc_wait, loop_ms)) callsvc_poll(loop_ms);
     if (!F.port) return;
     radsrv_poll(&F); radacct_poll(&G);
     for (p = k = 0; p < 2; p++) k = k << 6 | (int)S[p].tel.state << 2 | !!S[p].in_call << 1 | !!srv_ip_up(&S[p]);
@@ -101,6 +114,13 @@ static void setup(int two)
         radsvc_apply(&C);
     }
     srv_set_pair(&S[0], &S[1], (const uint8_t *)"\x02\0\0\0\0\x09", swapped);
+    {
+        srv_t *both[2] = { &S[0], &S[1] };
+        callsvc_init(both, 2); callsvc_apply(&C);
+        callback_init(both, 2); callback_apply();
+        bap_init(both, 2); bap_on_log(on_log);
+        said[0] = 0;
+    }
     go_ms(100);
 }
 
@@ -188,11 +208,13 @@ static void test_join(unsigned m1, unsigned m2)
     call(0, m1); hang_up(0); CHECK_EQ_I(status_call(&S[0].status, 0)->ml_line, 0);
 }
 
+static void settings(void);
 /* The device of the connection has the client's MRRU from the first line on
  * and until the last one is gone, whichever that is. */
 static void test_mtu(void)
 {
     uint8_t p[1500];
+    int i;
     setup(1);
     CHECK(net[0].mtu == 1500 && net[1].mtu == 1500);
     /* a line whose own MRU is less: long packets go in fragments */
@@ -217,6 +239,17 @@ static void test_mtu(void)
     CHECK_EQ_I(net[1].mtu, 1500); CHECK_EQ_I(net[1].set, 0);
     hang_up(0); hang_up(1);
     CHECK_EQ_I(net[0].mtu, 1500); CHECK_EQ_I(net[0].set, 2); CHECK_EQ_I(net[1].set, 0);
+
+    /* on a port that may encrypt, MPPE's octets fit on top of 1500 with an MRRU of 1614 and not with 1500 */
+    for (i = 0; i < 2; i++) {
+        setup(1); C.logins = CFG_LOGIN_PAP | CFG_LOGIN_MSCHAPV2; C.mppe = CFG_MPPE_REQUEST; settings();
+        net[0].mtu = srv_call_mtu(&S[0]); CHECK_EQ_I(net[0].mtu, 1496);
+        K.mrru = i ? 1500 : PPP_MAX_MRRU; K.pap = 1;
+        call(0, V90M_MOD_V34); CHECK_EQ_I(net[0].mtu, i ? 1496 : 1500); CHECK_EQ_I(S[0].dce.ppp.b->cfg.mss_max, i ? 1456 : 1460);
+        call(1, V90M_MOD_V34); CHECK_EQ_I(status(1)->links, 2); traffic(0, 0, 20);
+        CHECK_EQ_I(net[0].mtu, i ? 1496 : 1500); CHECK_EQ_I(S[0].dce.ppp.b->cfg.mss_max, i ? 1456 : 1460);
+        hang_up(0); hang_up(1); CHECK_EQ_I(net[0].mtu, 1496);
+    }
 }
 
 static void *no_memory(size_t n) { (void)n; return NULL; }
@@ -355,6 +388,206 @@ static void test_radius(void)
     radsvc_stop();
 }
 
+/* new settings for both ports and the services */
+static void settings(void)
+{
+    int i;
+    for (i = 0; i < 2; i++) { cfg_t v; cfg_for_port(&C, i, &v); srv_reconfigure(&S[i], &v); }
+    callsvc_apply(&C); callback_apply();
+}
+/* the client sends a BAP request on line p and waits for what comes back */
+static int ask(int p, int type, int id, const char *o, size_t n)
+{
+    int i, was = B.n;
+    B.p[4] = 0xff;
+    put_cp(p, PPP_PROTO_BAP, (uint8_t)type, (uint8_t)id, (const uint8_t *)o, n);
+    for (i = 0; i < 300 && B.n == was; i++) go();
+    CHECK(B.n == was + 1 && B.p[0] == type + 1 && B.p[1] == id);
+    return B.p[4];
+}
+#define LINK "\x01\x05\x00\x38\x04"
+static void first_line(void)
+{
+    K.bap = 1; call(0, V90M_MOD_V34); go_ms(1000);
+    CHECK(L[0].login == 2 && B.open); CHECK_EQ_I(status(0)->links, 1);
+}
+
+/* the client asks before its second modem dials */
+static void test_call_request(void)
+{
+    static const uint8_t same[] = { PPP_BAP_ACK, 2, 8, 1, 3, 1, 2, 3, '3' }, own[] = { PPP_BAP_ACK, 2, 14, 1, 3, 7, 2, 9, '5', '5', '5', '0', '1', '9', '9' };
+    /* a port that takes any number: the one the client has dialled */
+    setup(1); C.call_on = 1; settings(); callsvc_line(1, 1, 0); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_ACK); CHECK(!memcmp(B.p + 4, same, sizeof same));
+    CHECK(!strcmp(said, "1:Call-Request of \"alice\" for line 2: Ack, the number dialled on line 1"));
+    /* our own calls stay away until it has come */
+    CHECK(callsvc_cannot(1) && strstr(callsvc_cannot(1), "waits")); CHECK_EQ_I(S[1].status.ml_wait, 1);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_ACK);
+    call(1, V90M_MOD_V34); CHECK_EQ_I(status(0)->links, 2); traffic(0, 0, 20);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 2, LINK, 5), PPP_BAP_FULL_NAK);
+    CHECK_EQ_I(ask(0, PPP_BAP_LINK_DROP, 3, "\x05\x04\x00\x02", 4), PPP_BAP_ACK);
+    hang_up(1); CHECK_EQ_I(status(0)->links, 1); CHECK(callsvc_cannot(1) == NULL); CHECK_EQ_I(S[1].status.ml_wait, 0);
+    /* nobody comes: the line is free again after a minute, and with the call */
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 4, LINK "\x03\x02", 7), PPP_BAP_ACK); CHECK_EQ_I(B.p[3], 5);
+    CHECK(callsvc_cannot(1) != NULL); go_ms(58000); CHECK(callsvc_cannot(1) != NULL); go_ms(3000); CHECK(callsvc_cannot(1) == NULL);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 5, LINK, 5), PPP_BAP_ACK); CHECK(callsvc_cannot(1) != NULL);
+    hang_up(0); CHECK(callsvc_cannot(1) == NULL);
+
+    /* the other port has a number of its own, longer or shorter than the one dialled */
+    setup(1); strcpy(C.port2.line_number, "5550199"); settings(); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_ACK); CHECK(!memcmp(B.p + 4, own, sizeof own));
+    CHECK(!strcmp(said, "1:Call-Request of \"alice\" for line 2: Ack, number 5550199"));
+    setup(1); strcpy(C.port2.line_number, "19995550199"); settings(); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_NAK); CHECK_EQ_I(B.p[3], 5);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 2, LINK "\x03\x02", 7), PPP_BAP_ACK);
+
+    /* the number is a board's there, or the line is in use, or not for PPP */
+    setup(1); strcpy(C.services[0].number, "5550123"); C.services[0].mode = CFG_SVC_RAW; strcpy(C.services[0].host, "10.0.0.9"); C.services[0].port = 23; C.n_services = 1; settings();
+    CHECK_EQ_I(srv_takes_login(&S[1], "5550123"), 0); CHECK_EQ_I(srv_takes_login(&S[1], "5550124"), 1);
+    setup(1); first_line(); P[1].off = 1; go_ms(300);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_NAK); CHECK(!strcmp(said, "1:Call-Request of \"alice\" for line 2: Nak, the line is in use"));
+    P[1].off = 0;
+    setup(1); C.port2.service = CFG_SERVICE_DREAMCAST; settings(); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_NAK);
+    /* a user who must be called back */
+    setup(1); first_line(); C.callback = 1; C.users[0].back = CFG_BACK_REQUIRED; settings();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_REJ); CHECK(callsvc_cannot(1) == NULL || !strstr(callsvc_cannot(1), "waits"));
+    /* a user with one line, and a client without option 23 */
+    setup(0); K.bap = 1; call(0, V90M_MOD_V34); go_ms(1000); CHECK(L[0].login == 2 && !B.open);
+}
+
+static int rings(int p, int ms)
+{
+    for (rung[p] = 0; ms > 0 && !rung[p]; ms -= 10) go();
+    return rung[p] > 0;
+}
+static void two_numbers(void)
+{
+    C.call_on = 1; strcpy(C.call_number[0], "5550101"); strcpy(C.call_number[1], "5550102"); settings();
+    callsvc_line(0, 1, 0); callsvc_line(1, 1, 0);
+}
+/* the first link up and a call to line 2 asked for */
+#define AT "\x02\x0c\x01\x03\x07\x02\x07" "50102"
+static void call_me(int id)
+{
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, id, LINK AT, 5 + 12), PPP_BAP_ACK); CHECK_EQ_I(B.p[3], 5);
+}
+
+/* the client asks to be called on its second line */
+static void test_callback_request(void)
+{
+    const st_call_t *h;
+    int i;
+    setup(1); two_numbers(); first_line(); B.status = -1;
+    call_me(1); CHECK(!strcmp(said, "1:Callback-Request of \"alice\" for line 2: Ack, at 50102"));
+    CHECK(rings(1, 3000));
+    /* the request again does not ring twice, another one has to wait */
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 1, LINK AT, 17), PPP_BAP_ACK);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 2, LINK AT, 17), PPP_BAP_NAK); CHECK_EQ_I(ask(0, PPP_BAP_CALL, 3, LINK, 5), PPP_BAP_NAK);
+    client_answer(1, V90M_MOD_V34);
+    for (i = 0; i < 4000 && B.status < 0; i++) go();
+    CHECK_EQ_I(B.status, 0); CHECK_EQ_I(status(0)->links, 2); CHECK(!L[1].network);
+    CHECK(!strcmp(said, "2:second line for the client on line 1: joined"));
+    traffic(0, 0, 30); CHECK(L[1].frags > 0);
+    /* the first line goes and comes back the same way */
+    hang_up(0); CHECK_EQ_I(status(1)->links, 1); traffic(1, 30, 40);
+    CHECK_EQ_I(ask(1, PPP_BAP_CALLBACK, 9, LINK, 5), PPP_BAP_ACK); CHECK(rings(0, 3000)); B.status = -1;
+    client_answer(0, V90M_MOD_V34);
+    for (i = 0; i < 4000 && B.status < 0; i++) go();
+    CHECK_EQ_I(B.status, 0); CHECK_EQ_I(status(1)->links, 2);
+    hang_up(1); hang_up(0);
+    h = status_call(&S[1].status, 0);
+    CHECK(h && h->outgoing && h->source == ST_SRC_BAP && !strcmp(h->back_user, "alice") && h->ml_line == 1);
+
+    /* nobody answers */
+    setup(1); two_numbers(); C.call_rings = 2; settings(); first_line(); B.status = -1;
+    call_me(1); go_ms(20000); CHECK_EQ_I(B.status, 19); CHECK_EQ_I(status(0)->links, 1);
+    CHECK(!strcmp(said, "2:second line for the client on line 1: no answer"));
+    /* the first call ends while the second line rings */
+    call_me(2); CHECK(rings(1, 3000)); hang_up(0); CHECK_EQ_I(S[1].tel.state, TEL_ONHOOK);
+    /* five calls in ten minutes */
+    setup(1); two_numbers(); C.call_rings = 1; settings(); first_line();
+    for (i = 1; i <= 5; i++) { call_me(i); go_ms(8000); }
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 6, LINK AT, 17), PPP_BAP_NAK); CHECK(strstr(said, "too many calls"));
+
+    /* who answers is another user, or another computer: hung up */
+    for (i = 0; i < 2; i++) {
+        int k;
+        setup(1); two_numbers(); first_line(); B.status = -1; call_me(1); CHECK(rings(1, 3000));
+        if (i) K.disc = 2; else K.user = "bob";
+        client_answer(1, V90M_MOD_V34);
+        for (k = 0; k < 4000 && B.status < 0; k++) go();
+        CHECK_EQ_I(B.status, 255); CHECK_EQ_I(srv_ip_up(&S[1]), 0); CHECK_EQ_I(status(0)->links, 1); CHECK_EQ_I(srv_ip_up(&S[0]), 1);
+        CHECK(!strcmp(said, "2:second line for the client on line 1: answered, but did not join"));
+    }
+
+    /* never: calling off, a number that has to be the line's and is not */
+    setup(1); two_numbers(); C.call_on = 0; settings(); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 1, LINK AT, 17), PPP_BAP_REJ);
+    setup(1); two_numbers(); C.callback_number = CFG_BACKNUM_MATCH; settings(); first_line();
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 1, LINK "\x02\x08\x01\x03\x01\x02\x03" "3", 13), PPP_BAP_REJ);
+    CHECK_EQ_I(ask(0, PPP_BAP_CALLBACK, 2, LINK "\x02\x08\x01\x03\x01\x02\x03" "3" AT, 25), PPP_BAP_ACK);
+}
+
+/* the client on line p asks to be called on its other line at number */
+static int ask_at(int p, int id, const char *number)
+{
+    char o[40] = LINK "\x02\x00\x01\x03\x07\x02";
+    const size_t n = strlen(number);
+    o[6] = (char)(7 + n); o[11] = (char)(2 + n); memcpy(o + 12, number, n);
+    return ask(p, PPP_BAP_CALLBACK, id, o, 12 + n);
+}
+static void bap_on(int p, const char *user)
+{
+    K.user = user; K.bap = 1; memset(&B, 0, sizeof B);
+    call(p, V90M_MOD_V34); go_ms(1000); CHECK(L[p].login == 2 && B.open);
+}
+static void more_numbers(int which)
+{
+    setup(1); two_numbers(); C.callback_number = which;
+    strcpy(C.call_also[0][0], "5550191"); strcpy(C.call_also[1][0], "18005550199"); strcpy(C.call_also[1][1], "5550198"); settings();
+}
+/* each line has further numbers, and the client's has to be one of its other line's */
+static void test_further_numbers(void)
+{
+    static const struct { const char *number; int fits[2]; } T[] = {
+        { "5550101", { 1, 0 } }, { "5550191", { 1, 0 } }, { "555-0191", { 1, 0 } }, { "191", { 1, 0 } }, { "5550102", { 0, 1 } }, { "50102", { 0, 1 } },
+        { "18005550199", { 0, 1 } }, { "0199", { 0, 1 } }, { "5550198", { 0, 1 } }, { "3", { 0, 0 } }, { "95550102", { 0, 0 } }, { "", { 0, 0 } } };
+    static const int which[] = { CFG_BACKNUM_MATCH, CFG_BACKNUM_LINE };
+    unsigned i, k;
+    int p;
+    for (k = 0; k < 2; k++) {
+        more_numbers(which[k]);
+        for (i = 0; i < sizeof T / sizeof *T; i++) for (p = 0; p < 2; p++) CHECK_EQ_I(callback_fits(p, T[i].number), T[i].fits[p]);
+        for (p = 0; p < 2; p++) {
+            more_numbers(which[k]); bap_on(p, "alice");
+            CHECK_EQ_I(ask_at(p, 1, p ? "5550102" : "5550191"), PPP_BAP_REJ); CHECK(strstr(said, "the number is not the line's"));
+            CHECK_EQ_I(ask_at(p, 2, p ? "5550191" : "5550199"), PPP_BAP_ACK); CHECK(rings(!p, 3000));
+        }
+    }
+    more_numbers(CFG_BACKNUM_SHOW);
+    for (i = 0; i < sizeof T / sizeof *T; i++) CHECK(callback_fits(0, T[i].number) && callback_fits(1, T[i].number));
+}
+
+/* a callback that was agreed on line p and calls the other one keeps that line, and not its own */
+static void test_line_awaited(void)
+{
+    int p, i;
+    for (p = 0; p < 2; p++) {
+        more_numbers(CFG_BACKNUM_LINE); C.callback = 1; C.callback_wait = 200; C.users[0].back = CFG_BACK_OPTIONAL; settings();
+        K.back = p ? "5550191" : "5550198"; client_dial(p, V90M_MOD_V34, "5550123");
+        for (i = 0; i < 6000 && !L[p].ended; i++) go();
+        CHECK(L[p].login == 2 && L[p].ended && !L[p].network); hang_up(p); K.back = NULL;
+        CHECK_EQ_I(callback_waits(!p), 1); CHECK_EQ_I(callback_waits(p), 0);
+        bap_on(p, "bob");
+        CHECK_EQ_I(ask(p, PPP_BAP_CALL, 1, LINK, 5), PPP_BAP_NAK); CHECK(strstr(said, "Nak, the line waits for a callback"));
+        CHECK_EQ_I(ask_at(p, 2, p ? "5550101" : "5550102"), PPP_BAP_NAK); CHECK(strstr(said, "Nak, the line waits for a callback"));
+        hang_up(p); bap_on(!p, "bob");
+        CHECK_EQ_I(ask(!p, PPP_BAP_CALL, 3, LINK, 5), PPP_BAP_ACK);
+        hang_up(!p); CHECK_EQ_I(callback_cancel(!p), 1); CHECK_EQ_I(callback_waits(!p), 0);
+    }
+}
+
 int main(void)
 {
     test_join(V90M_MOD_V34, V90M_MOD_V34);
@@ -363,6 +596,10 @@ int main(void)
     test_memory();
     test_apart();
     test_again();
+    test_call_request();
+    test_callback_request();
+    test_further_numbers();
+    test_line_awaited();
     test_radius();
     F.port = 0; setup(0);
     T_REPORT("test_multilink");

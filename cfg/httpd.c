@@ -1003,7 +1003,7 @@ static void vpn_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
  * or say why not. */
 /* POST /hangup, its body port=N&call=M (the button's hidden fields): the
  * call goes to the owner (hangup_call) if it is still that line's call and
- * can be ended, and the browser back to the Lines; 409 when it is not, 400
+ * can be ended, or a callback waits there, and the browser back to the Lines; 409 when it is not, 400
  * for a port the box lacks or a body that is not that */
 #define HANGUP_BODY_MAX 32
 static void hangup_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
@@ -1012,9 +1012,42 @@ static void hangup_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
     int port = 0;
     uint32_t number = 0;
     if (call_query(c->tx, c->body_want, &port, &number)) st = port == 1 ? h->status : port == 2 ? h->status2 : NULL;
-    if (!st || !st->can_hang_up || number != st->calls_total + 1u) { respond_text(h, c, st ? 409 : 400, NULL, NULL, 0, now); return; }
+    if (!st || !(st->can_hang_up || status_back_waits(st)) || number != st->calls_total + 1u) { respond_text(h, c, st ? 409 : 400, NULL, NULL, 0, now); return; }
     h->hangup_call[port - 1] = number;
     respond_text(h, c, 303, "Location: /\r\n", NULL, 0, now);
+}
+
+/* POST /calling/dial, its body number=DIGITS&from=N: the digits, * and # of
+ * the number, a # as the browser writes it (%23); blanks are left out */
+#define POST_DIAL 20            /* post_login */
+#define DIAL_BODY_MAX 96
+static int dial_number(const char *q, size_t n, char out[CFG_SVC_NUMBER_MAX + 1], size_t *end)
+{
+    size_t i = 7, o = 0;
+    if (n < 7 || memcmp(q, "number=", 7)) return 0;
+    for (; i < n && q[i] != '&'; i++) {
+        char ch = q[i];
+        if (ch == '+') continue;
+        if (ch == '%' && n - i > 2 && q[i + 1] == '2' && (q[i + 2] == '3' || q[i + 2] == 'A' || q[i + 2] == 'a')) { ch = q[i + 2] == '3' ? '#' : '*'; i += 2; }
+        if (!((ch >= '0' && ch <= '9') || ch == '*' || ch == '#') || o == CFG_SVC_NUMBER_MAX) return 0;
+        out[o++] = ch;
+    }
+    out[o] = 0;
+    *end = i < n ? i + 1 : n;
+    return o > 0;
+}
+static void dial_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
+{
+    static const char *const name[] = { "from" };
+    const char *why;
+    char number[CFG_SVC_NUMBER_MAX + 1];
+    size_t at;
+    uint32_t from;
+    if (!dial_number(c->tx, c->body_want, number, &at)) { respond_text(h, c, 400, NULL, "Number: up to 15 digits, * and #.", 0, now); return; }
+    if (!num_query(c->tx + at, c->body_want - at, name, 1, &from) || from > (h->status2 ? 2u : 1u)) { respond_text(h, c, 400, NULL, NULL, 0, now); return; }
+    why = h->dial ? h->dial(h->dial_ctx, number, (int)from) : "This server does not ring its phone lines.";
+    if (why) respond_text(h, c, 409, NULL, why, 0, now);
+    else respond_text(h, c, 303, "Location: /calling\r\n", NULL, 0, now);
 }
 
 /* ---- the received faxes (httpd_on_fax) -------------------------------------- */
@@ -1100,6 +1133,7 @@ static void post_done(httpd_t *h, httpd_conn_t *c, uint32_t now)
     if (c->post_login == 2) { vpn_done(h, c, now); return; }
     if (c->post_login == 3) { hangup_done(h, c, now); return; }
     if (c->post_login == 4) { dcnow_post(h, c, now); return; }
+    if (c->post_login == POST_DIAL) { dial_done(h, c, now); return; }
     if (c->post_login >= 5) { fax_done(h, c, c->post_login - 4, now); return; }
     {
         /* the port is the page's: a post to a port-2 page says port=2, any
@@ -1549,6 +1583,11 @@ static void handle(httpd_t *h, httpd_conn_t *c, size_t n, uint32_t now)
         if (admin_door(h, c, n, method, now)) take_body(h, c, n, HANGUP_BODY_MAX, 3, now);
         return;
     }
+    if (plen == 13 && memcmp(uri, "/calling/dial", 13) == 0) {
+        if (method != M_POST) { respond_text(h, c, 405, "Allow: POST\r\n", NULL, method == M_HEAD, now); return; }
+        if (admin_door(h, c, n, method, now)) take_body(h, c, n, DIAL_BODY_MAX, POST_DIAL, now);
+        return;
+    }
     if (plen == 6 && memcmp(uri, "/login", 6) == 0) {
         char *body = c->tx + HTTPD_HDR_RESERVE;
         if (method == M_OTHER) { respond_text(h, c, 405, ALLOW_FORM, NULL, 0, now); return; }
@@ -1841,6 +1880,8 @@ void httpd_on_dcnow(httpd_t *h, const httpd_dcnow_t *d)
     if (d) h->dcnow = *d;
     else memset(&h->dcnow, 0, sizeof h->dcnow);
 }
+
+void httpd_on_dial(httpd_t *h, const char *(*fn)(void *ctx, const char *number, int from), void *ctx) { h->dial = fn; h->dial_ctx = ctx; }
 
 void httpd_on_fax(httpd_t *h, const httpd_fax_t *f)
 {

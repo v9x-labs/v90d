@@ -13,9 +13,11 @@
 #define LCP_OPT_MAGIC    5
 #define LCP_OPT_PFC      7
 #define LCP_OPT_ACFC     8
+#define LCP_OPT_CALLBACK 13  /* RFC 1570 2.3 */
 #define LCP_OPT_MRRU     17  /* Multilink's MRU (RFC 1990 5.1.1) */
 #define LCP_OPT_SHORT    18  /* 12-bit sequence numbers (RFC 1990 5.1.2) */
 #define LCP_OPT_DISC     19  /* Endpoint Discriminator (RFC 1990 5.1.3) */
+#define LCP_OPT_LINK_DISC 23 /* Link Discriminator (RFC 2125 2.1) */
 /* LCP codes beyond the common seven (RFC 1661 section 5) */
 #define LCP_PROTO_REJ    8
 #define LCP_ECHO_REQ     9
@@ -118,7 +120,9 @@ int tx_frame(ppp_t *p, uint16_t proto,
 void tx_cp(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id,
            const uint8_t *a, size_t an, const uint8_t *b, size_t bn);
 void tx_purge_compressed(ppp_t *p);
-void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id);
+#define TX_NEXT_MAX 32          /* octets of data that tx_cp_next takes */
+void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id,
+                const uint8_t *a, size_t an);
 void fsm_send(ppp_fsm_t *f, uint8_t code, uint8_t id,
               const uint8_t *a, size_t an, const uint8_t *b, size_t bn);
 int negotiate(ppp_fsm_t *f, judge_fn judge,
@@ -161,6 +165,18 @@ void auth_start(ppp_t *p);
 void auth_tick(ppp_t *p, uint32_t ms);
 void pap_input(ppp_t *p, const uint8_t *pkt, size_t n);
 void chap_input(ppp_t *p, const uint8_t *pkt, size_t n);
+
+/* ppp_cbcp.c */
+enum { CB_OFF = 0, CB_ASKED, CB_ACKED };
+int cb_judge(ppp_t *p, const uint8_t *val, size_t vlen, uint8_t *sugg, size_t *slen);
+void login_accepted(ppp_t *p);
+void cbcp_input(ppp_t *p, const uint8_t *pkt, size_t n);
+void cbcp_tick(ppp_t *p, uint32_t ms);
+
+/* ppp_bap.c */
+extern const ppp_fsm_ops_t bacp_ops;
+void bap_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n);
+void bap_tick(ppp_bundle_t *b, uint32_t ms);
 
 /* ppp_ipcp.c */
 extern const ppp_fsm_ops_t ipcp_ops;

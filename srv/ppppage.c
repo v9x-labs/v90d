@@ -1,6 +1,7 @@
 /* The PPP pages: see ppppage.h. */
 #include <string.h>
 #include "ppppage.h"
+#include "callback.h"
 #include "httpd.h"
 #include "page.h"
 #include "ppp_mppe.h"
@@ -63,6 +64,13 @@ static void counters(sbuf_t *b, const ppp_counters_t *k)
 
 /* the beginning of a link to a log, with room for more in its address */
 static void log_ref(sbuf_t *b, const char *file, int p, uint32_t call) { put(b, "<a href=\"/ppp/%s?port=%u&amp;call=%u", file, p + 1, call); }
+/* "Line 1, call 12", a link while its log is kept */
+static void call_name(sbuf_t *b, int p, uint32_t call)
+{
+    const int link = ppplog_count(p, call) != NULL;
+    if (link) { log_ref(b, "log", p, call); sb_puts(b, "\">"); }
+    put(b, link ? "Line %u, call %u</a>" : "Line %u, call %u", p + 1, call);
+}
 static int under_way(int p, uint32_t call) { return S[p]->in_call && call == S[p]->status.calls_total + 1u; }
 static const st_call_t *call_of(int p, uint32_t number)
 {
@@ -100,19 +108,163 @@ void ppppage_ended(int p)
 /* blanks up to `width` from where the line began, one at least */
 static void column(sbuf_t *b, size_t from, size_t width) { do sb_putc(b, ' '); while (b->len < from + width); }
 
-static const char *const outcome_name[PPPLOG_OUTCOMES] = { "Granted", "Changed", "Refused", "Not asked", "No answer", "Info" };
-static const char *const outcome_class[PPPLOG_OUTCOMES] = { "ack", "nak", "rej", "no", "nak", "no" };
+static const char *const outcome_name[PPPLOG_OUTCOMES] = { "Granted", "Changed", "Refused", "Not asked", "Not used", "No answer", "Info" };
+static const char *const outcome_class[PPPLOG_OUTCOMES] = { "ack", "nak", "rej", "no", "no", "nak", "no" };
+
+/* ---- callback in the log of a call ---- */
+
+/* a call's part in a callback, from the call log or, under way, from its line */
+typedef struct {
+    int      second;            /* 1: the call back to the client, 0: the one before it, or no callback */
+    int      state, why, line;  /* ST_BACK_*, ST_WHY_* of st_call_t */
+    int      port;              /* of the other call */
+    uint32_t other;             /* and its number, 0 = none */
+    const char *user;
+} back_t;
+
+static back_t back_of(int p, uint32_t call)
+{
+    const srv_t *s = S[p];
+    const st_call_t *c = call_of(p, call);
+    if (call == s->status.calls_total + 1u) return (back_t){ s->back_try > 0, s->back_state, s->back_why, s->back_line, s->link_port - 1, s->link_call, s->back_user };
+    if (c) return (back_t){ c->back_try > 0, c->back_state, c->back_why, c->back_line, c->link_port - 1, c->link_call, c->back_user };
+    return (back_t){ 0, 0, 0, 0, 0, 0, "" };
+}
+/* its user's name; user is the one who logged in. The record has the beginning of a long name */
+static const char *back_name(const back_t *k, const char *user) { return strncmp(user, k->user, STATUS_DIALED_MAX) ? k->user : user; }
+
+/* the state and its reason, "callback given up: cancelled here" */
+static void back_says(sbuf_t *b, int state, int why, int line, const char *user)
+{
+    st_back_t v;
+    memset(&v, 0, sizeof v);
+    v.state = state; v.why = why; v.line = line; v.tries = ST_BACK_TRIES;
+    strncpy(v.user, user, sizeof v.user - 1);
+    status_back_words(b, &v, ST_WORDS_LOG);
+}
+
+/* the number in a CBCP packet's first option, after the delay and the kind of address, "" without */
+static const char *cbcp_number(const ppplog_line_t *l, char out[PPP_CB_NUMBER_MAX + 1])
+{
+    const size_t end = l->n > 5 && 4u + l->pkt[5] < l->n ? 4u + l->pkt[5] : l->n;
+    out[0] = 0;
+    if (end > 8) ppp_callback_text(out, l->pkt + 8, end - 8);
+    return out;
+}
+
+/* "calls 202, the line's number" of the first call; nothing when the number is not known any more */
+static void back_number(sbuf_t *b, int p, uint32_t call, const back_t *k)
+{
+    static const char *const src[] = { "the line's number", "RADIUS", "the client's number" };
+    const st_back_t *v = callback_view(p);
+    const st_call_t *to = k->other ? call_of(k->port, k->other) : NULL;
+    const char *number = to ? to->dialed : "";
+    char given[PPP_CB_NUMBER_MAX + 1];
+    int from = ST_BACKSRC_LINE;
+    ppplog_line_t l;
+    size_t at = 0;
+
+    if (k->state != ST_BACK_AGREED && k->state != ST_BACK_GIVEN_UP) return;
+    if (v->state && v->first == call) {
+        number = v->number[0] ? v->number : v->line_number;
+        if (v->number[0]) from = v->source;
+    } else while (ppplog_next(p, call, &at, &l))
+        if (l.out && l.proto == PPP_PROTO_CBCP && l.n > 5 && l.pkt[0] == 3 && cbcp_number(&l, given)[0]) { number = given; from = ST_BACKSRC_CLIENT; }
+    if (!number[0]) return;
+    sb_puts(b, number == v->number && v->is_id ? "calls ID " : "calls ");
+    for (; *number; number++) sb_putc(b, *number >= 0x20 && *number <= 0x7e ? *number : '?');
+    if (k->line && k->line != p + 1) put(b, " on line %u", (unsigned)k->line);
+    put(b, ", %s", src[from]);
+}
+
+/* the other call of k: "call 10", or "line 2, call 10" when it is not on line p; a link in a page while its log is kept */
+static void call_link(sbuf_t *b, int p, const back_t *k, int text)
+{
+    const int link = !text && ppplog_count(k->port, k->other);
+    if (link) { log_ref(b, "log", k->port, k->other); sb_puts(b, "\">"); }
+    if (k->port != p) put(b, "line %u, ", k->port + 1);
+    put(b, link ? "call %u</a>" : "call %u", k->other);
+}
+
+/* 1: CBCP ended with "no callback" */
+static int chose_none(int p, uint32_t call)
+{
+    ppplog_line_t l;
+    size_t at = 0;
+    int none = 0;
+    while (ppplog_next(p, call, &at, &l)) if (l.out && l.proto == PPP_PROTO_CBCP && l.n > 4 && l.pkt[0] == 3) none = l.pkt[4] == 1;
+    return none;
+}
+
+/* 1: the server called on line p */
+static int placed(int p, uint32_t call)
+{
+    const st_call_t *c = call_of(p, call);
+    return c ? c->outgoing : under_way(p, call) && S[p]->originate;
+}
+
+/* the option as ppplog_option gives it, and of callback what came of it */
+static int next_option(int p, uint32_t call, unsigned *at, const char *user, int other, const back_t *k, ppplog_option_t *o)
+{
+    sbuf_t b;
+    if (!ppplog_option(p, call, at, user, other, o)) return 0;
+    if (!o->callback) return 1;
+    if (!k->second && !k->state) {
+        if (chose_none(p, call)) strcpy(o->note, "no callback");
+        else if (o->result == PPPLOG_REFUSED && placed(p, call)) strcpy(o->note, "by server: the server called");
+        return 1;
+    }
+    sb_init(&b, o->note, sizeof o->note);
+    if (k->second) {
+        if (o->result == PPPLOG_REFUSED) sb_puts(&b, "by server");
+        else o->result = PPPLOG_INFO;
+    } else if (k->state == ST_BACK_AGREED || k->state == ST_BACK_GIVEN_UP) {
+        if (o->result != PPPLOG_GRANTED && o->result != PPPLOG_CHANGED) o->result = PPPLOG_INFO;    /* the server requires it */
+        back_number(&b, p, call, k);
+        if (k->state == ST_BACK_GIVEN_UP) { if (b.len) sb_puts(&b, "; "); back_says(&b, k->state, k->why, k->line, k->user); }
+    } else {
+        if (k->state != ST_BACK_UNUSED) o->result = PPPLOG_REFUSED;     /* else the client went on without one */
+        back_says(&b, k->state, k->why, k->line, k->user);
+    }
+    sb_end(&b);
+    return 1;
+}
+
+/* 1: the callback was picked up, whatever ended it */
+static int picked_up(const st_call_t *c) { return c->tel_result == ST_TEL_ANSWERED || c->tel_result == ST_TEL_DROPPED || c->tel_result == ST_TEL_SESSION_LIMIT || c->tel_result == ST_TEL_IDLE; }
+
+/* behind the note of the callback option: the other call, and how it went */
+static void other_call(sbuf_t *b, int p, const back_t *k, const char *sep, int text)
+{
+    const st_call_t *c = k->other ? call_of(k->port, k->other) : NULL;
+    char t[120];
+    sbuf_t w;
+    if (!k->other) return;
+    if (k->second) { put(b, "%scallback agreed in ", sep); call_link(b, p, k, text); return; }
+    if (under_way(k->port, k->other) || (c && picked_up(c))) {
+        put(b, "%scalled back in ", sep); call_link(b, p, k, text);
+        if (!c || c->back_state != ST_BACK_FAILED) return;
+        sb_init(&w, t, sizeof t); back_says(&w, c->back_state, c->back_why, c->back_line, c->back_user); sb_end(&w);
+        put(b, text ? "; %s" : "; %h", t);
+    } else if (c && c->tel_result == ST_TEL_NO_ANSWER && k->state != ST_BACK_GIVEN_UP) {
+        put(b, "%sno answer in ", sep); call_link(b, p, k, text); put(b, ", try %u of %u", (unsigned)c->back_try, ST_BACK_TRIES);
+    }
+}
 
 /* the table of what both sides asked and what came of it, from the packets of a call that has a log */
 static void option_table(sbuf_t *b, int p, uint32_t call, const char *user, int text)
 {
     static const char *const group[] = { "Link (LCP)", "Login", "Addresses (IPCP)", "Compression and encryption (CCP)", "Other protocols" };
     unsigned count[PPPLOG_OUTCOMES] = { 0 }, at = 0;
+    const back_t back = back_of(p, call);
     ppplog_option_t o;
     const char *sep = "";
+    const st_call_t *c = call_of(p, call);
+    /* the line that is or was joined with this one */
+    const int other = c ? c->ml_line : S[p]->with_call && call == S[p]->status.calls_total + 1u ? 2 - p : 0;
     int i, last = -1;
 
-    while (ppplog_option(p, call, &at, user, &o)) count[o.result]++;
+    while (next_option(p, call, &at, user, other, &back, &o)) count[o.result]++;
     if (!text) sb_puts(b, "<div class=plbar>");
     for (i = 0; i < PPPLOG_INFO; i++) {
         if (!count[i]) continue;
@@ -122,7 +274,7 @@ static void option_table(sbuf_t *b, int p, uint32_t call, const char *user, int 
     }
     sb_puts(b, text ? "\n\nOption                  Client asked            Server asked            Result\n"
                     : "</div><table class=po><tr class=h><th>Option</th><th>Client asked</th><th>Server asked</th><th>Result</th></tr>\n");
-    for (at = 0; ppplog_option(p, call, &at, user, &o); ) {
+    for (at = 0; next_option(p, call, &at, user, other, &back, &o); ) {
         const size_t from = b->len + (o.group != last && text ? strlen(group[o.group]) + 2u : 0u);
         if (o.group != last) put(b, text ? "\n%s\n" : "<tr class=g><td colspan=4>%s~", group[o.group]);
         last = o.group;
@@ -130,12 +282,16 @@ static void option_table(sbuf_t *b, int p, uint32_t call, const char *user, int 
             sb_puts(b, o.label); column(b, from, 24);
             sb_puts(b, o.client[0] ? o.client : "-"); column(b, from, 48);
             sb_puts(b, o.server[0] ? o.server : "-"); column(b, from, 72);
-            put(b, o.note[0] ? "%s, %s\n" : "%s\n", outcome_name[o.result], o.note);
+            put(b, o.note[0] ? "%s, %s" : "%s", outcome_name[o.result], o.note);
+            if (o.callback) other_call(b, p, &back, o.note[0] ? "; " : ", ", 1);
+            sb_putc(b, '\n');
         } else {
             put(b, "<tr><th>%s</th><td>", o.label);
             put(b, o.client[0] ? "<b>%h</b></td><td>" : "&ndash;%h</td><td>", o.client);
             put(b, o.server[0] ? "<b>%h</b></td><td>" : "&ndash;%h</td><td>", o.server);
-            put(b, "<span class=\"b %s\">%s</span> %h~", outcome_class[o.result], outcome_name[o.result], o.note);
+            put(b, "<span class=\"b %s\">%s</span> %h", outcome_class[o.result], outcome_name[o.result], o.note);
+            if (o.callback) other_call(b, p, &back, o.note[0] ? "; " : "", 0);
+            put(b, "~");
         }
     }
     if (!text) sb_puts(b, "</table>");
@@ -249,6 +405,37 @@ static void session(sbuf_t *b, int p, const ppp_status_t *st)
     put(b, "~</table></section>\n");
 }
 
+/* the last callback of a client on this line */
+static void callback_section(sbuf_t *b, int p)
+{
+    static const char *const src[] = { "Line", "RADIUS", "Client" }, *const by[] = { "", "Users", "RADIUS" };
+    static const char *const cells[] = { "</th><td>" };
+    const st_back_t *v = callback_view(p);
+    const st_call_t *c;
+    const char *number = v->number[0] ? v->number : v->line_number;
+    int st = v->state;
+
+    if (st == ST_BACK_NONE) return;
+    ppp_cells = cells;
+    sb_puts(b, "<section id=callback><h2>Callback<a href=\"/ppp#callback\">Settings</a></h2><table>\n");
+    put(b, st == ST_BACK_UP ? "^State|<i class=led></i>" : st >= ST_BACK_REFUSED ? "^State|<span class=fail>" : "^State|");
+    status_back_words(b, v, ST_WORDS_PAGE);
+    if (st >= ST_BACK_REFUSED) sb_puts(b, "</span>");
+    if (st == ST_BACK_CALLING) put(b, ", for %d", v->for_s);
+    else if (v->at_utc && st != ST_BACK_WAITING && st != ST_BACK_AGREED) put(b, " &middot; %t", v->at_utc);
+    put(b, "~^User|%h~^Client asked for|%s~", v->user, !v->asked ? "No callback" : v->asked == PPP_CB_CBCP + 1 ? "Callback (CBCP)" : "Callback");
+    if (number[0]) put(b, v->is_id && v->number[0] ? "^Number|ID %h~^Source|%s~" : "^Number|%h~^Source|%s~", number, src[v->source]);
+    put(b, v->required ? "^Callback|Required~^Required by|%s~" : "^Callback|Optional~", by[v->required]);
+    put(b, "^First call|");
+    call_name(b, p, v->first);
+    c = call_of(p, v->first);
+    if (under_way(p, v->first)) sb_puts(b, ", under way");
+    else if (c && c->start_time) put(b, ", ended %t", c->start_time + c->duration_s);
+    if (v->second) { put(b, "~^Called back|"); call_name(b, v->line - 1, v->second); }
+    if (v->tries) put(b, "~^Try|%u of %u", v->tries, ST_BACK_TRIES);
+    put(b, "~</table></section>\n");
+}
+
 /* the newest call of the call log that had PPP, 0 without */
 static uint32_t last_call(int p)
 {
@@ -304,6 +491,9 @@ static int status_page(int p, char *buf, size_t cap)
     if (with && s->with_call) put(&b, "-%u-%u", s->with_call, st.links);
     sb_puts(&b, "\"><div class=head><h1>PPP</h1><span class=muted>Every 5 seconds &nbsp; | &nbsp; <a href=\"\">Refresh</a></span></div>");
     page_help(&b, HELP_STATUS);
+    if (callback_view(p)->state != ST_BACK_NONE)
+        put(&b, "<p><b>Callback</b><br>The client logs in and hangs up, then the server calls. That call is a call of its own and needs the same login again. "
+                "The server tries %u times, 30 seconds apart.</p>", ST_BACK_TRIES);
     if (with && s->with_call)
         sb_puts(&b, "<p><b>One connection, two lines</b><br>Both modems carry parts of the same packets. Login, address, compression and encryption are shared.</p>"
                     "<p><b>When a line ends</b><br>The connection goes on with the other one.</p>");
@@ -312,6 +502,7 @@ static int status_page(int p, char *buf, size_t cap)
         sb_puts(&b, p ? "<div class=tabs><a href=/ppp/status>Line 1</a><a class=sel>Line 2</a></div><br>"
                       : "<div class=tabs><a class=sel>Line 1</a><a href=/ppp/status2>Line 2</a></div><br>");
     session(&b, p, with ? &st : NULL);
+    callback_section(&b, p);
     sb_puts(&b, PAGE_RAIL_END);
     if (with) {
         if (s->with_call) links(&b, p);
@@ -332,8 +523,10 @@ static void head_of(sbuf_t *b, int p, uint32_t call, const char *user, uint32_t 
 {
     const st_call_t *c = call_of(p, call);
     const uint32_t at = c ? c->start_time : under_way(p, call) ? S[p]->call_start : 0;
+    const back_t back = back_of(p, call);
     put(b, "Line %u, call %u", p + 1, call);
-    if (user[0]) put(b, text ? ", %s" : ", %h", user);
+    if (back.second && back.user[0]) put(b, text ? ", callback to %s" : ", callback to %h", back_name(&back, user));
+    else if (user[0]) put(b, text ? ", %s" : ", %h", user);
     if (at) { sb_puts(b, ", "); sb_time(b, at, ' ', " UTC"); }
     if (up_ms) put(b, ", up after %f s", (up_ms + 50u) / 100u);
 }
@@ -366,7 +559,7 @@ enum { COL_CLIENT = 10, COL_SERVER = 46 };      /* where the file's columns begi
 /* the heading over the lines of a protocol */
 static void heading(sbuf_t *b, uint16_t proto, int text)
 {
-    static const char *const what[PPPLOG_GROUPS] = { "", ", link", ", login", ", compression", ", addresses" };
+    static const char *const what[PPPLOG_GROUPS] = { "", ", link", ", login", ", compression", ", addresses", ", callback", ", second line" };
     char pr[8];
     put(b, text ? "\n%s%s\n" : "<tr class=g><td colspan=3>%s%s~", ppp_proto_name(proto, pr), what[ppplog_group(proto)]);
 }
@@ -385,14 +578,28 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
     sb_putc(b, '\n');
 }
 
+/* below a CBCP Ack without a number: the one that is called */
+static void acked_number(sbuf_t *b, int p, uint32_t call, const ppplog_line_t *l, int text)
+{
+    const back_t back = back_of(p, call);
+    const size_t from = b->len;
+    char t[PPP_CB_NUMBER_MAX + 40], number[PPP_CB_NUMBER_MAX + 1];
+    sbuf_t w;
+    if (!l->out || l->proto != PPP_PROTO_CBCP || l->n < 6 || l->pkt[0] != 3 || l->pkt[4] == 1 || cbcp_number(l, number)[0]) return;
+    sb_init(&w, t, sizeof t); back_number(&w, p, call, &back); sb_end(&w);
+    if (!t[0]) return;
+    if (!text) { put(b, "<tr class=d><td></td><td></td><td>%h~", t); return; }
+    column(b, from, COL_SERVER); put(b, "%s\n", t);
+}
+
 #define HELP_LOG \
     "<details class=adv><summary>What the words mean</summary><section><div class=\"help cols\">" \
-    "<p><b>LCP</b> sets up the link<br><b>PAP, CHAP, MS-CHAP</b> login<br><b>IPCP</b> addresses, DNS, WINS<br><b>CCP</b> compression and encryption</p>" \
+    "<p><b>LCP</b> sets up the link<br><b>PAP, CHAP, MS-CHAP</b> login<br><b>CBCP</b> callback<br><b>IPCP</b> addresses, DNS, WINS<br><b>BACP, BAP</b> the client adds or drops a line<br><b>CCP</b> compression and encryption</p>" \
     "<p><b>Request</b> wants these settings<br><b>Ack</b> agrees to all<br><b>Nak</b> knows the option, wants this value instead<br><b>Reject</b> leave the option out</p>" \
     "<p><b>MTU</b> (MRU) largest packet its sender takes, 1500 unless asked otherwise<br><b>ACCM</b> control characters that are escaped, 0 = none<br>" \
     "<b>Auth</b> login method<br><b>Magic</b> random number that shows a looped line<br><b>PFC</b> protocol field 1 octet instead of 2<br>" \
     "<b>ACFC</b> address and control fields left out</p>" \
-    "<p><b>VJ</b> TCP/IP header compression, number of connections<br><b>MRRU</b> largest packet over multilink<br><b>Endpoint</b> which device it is, for multilink<br>" \
+    "<p><b>VJ</b> TCP/IP header compression, number of connections<br><b>MRRU</b> largest packet its sender puts together from the parts on all lines, may differ each way<br><b>Endpoint</b> which device it is, for multilink<br><b>Link number</b> names the line for BAP<br>" \
     "<b>Deflate, MPPC</b> data compression<br><b>MPPE</b> encryption, key in bits</p>" \
     "<p><b>Short sequence</b> shorter numbers of the multilink packets<br><b>LQR</b> reports of the link's quality</p>" \
     "<p>Passwords, challenges and keys are never kept. The Call Log keeps the last calls and their messages in memory: a restart empties it.</p></div></section></details>\n"
@@ -400,7 +607,7 @@ static void default_mtu(sbuf_t *b, int p, uint32_t call, int text)
 /* the log as a page, or with text set as the file */
 static int log_page(int p, uint32_t call, int group, int text, char *buf, size_t cap)
 {
-    static const char *const tab[PPPLOG_GROUPS] = { "All", "LCP", "Login", "CCP", "IPCP" };
+    static const char *const tab[PPPLOG_GROUPS] = { "All", "LCP", "Login", "CCP", "IPCP", "CBCP", "BAP" };
     static const char *const kind[] = { "", " class=ack", " class=nak", " class=rej" };     /* by PPPLOG_PLAIN and the others */
     /* room for the longest line with its tags, a heading, and the page's end */
     const size_t room = text ? PPPLOG_TEXT + 400u : 2u * PPPLOG_TEXT + 1000u + sizeof HELP_LOG + sizeof PAGE_END;
@@ -471,6 +678,7 @@ static int log_page(int p, uint32_t call, int group, int text, char *buf, size_t
         } else put(&b, l.out ? "<tr><td>%m</td><td></td><td><b%s>%s</b> " : "<tr><td>%m</td><td><b%s>%s</b> ", l.ms, kind[i], message);
         put_options(&b, line, text);
         put(&b, text ? "\n" : l.out ? "~" : "</td><td>~");
+        acked_number(&b, p, call, &l, text);
         shown++;
     }
     sb_puts(&b, text ? "\n" : "</table><p class=muted>");

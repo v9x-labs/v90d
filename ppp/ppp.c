@@ -108,6 +108,19 @@ void run_pending(ppp_t *p)
 /* ---------------------------------------------------------------- */
 /* transmit path */
 
+/* the same for a BAP packet of n octets, Length included: up to the text of
+ * a Reason (RFC 2125 6.4) */
+static size_t trace_shown_bap(const uint8_t *d, size_t n)
+{
+    size_t at = d[0] & 1 ? 4 : 5;           /* a response has a code before its options */
+
+    if (at > n)
+        at = n;
+    while (n - at >= 2 && d[at] != 4 && d[at + 1] >= 2 && d[at + 1] <= n - at)
+        at += d[at + 1];
+    return at;
+}
+
 /* How many of the n octets of a control packet the trace may show. A
  * caller can send anything, a login protocol nobody asked for or text in
  * an LCP packet, so the content is shown only where it is known to hold no
@@ -119,7 +132,8 @@ static size_t trace_shown(unsigned proto, const uint8_t *d, size_t n)
     if (n <= 4)
         return n;
     if (proto != PPP_PROTO_LCP && proto != PPP_PROTO_IPCP &&
-        proto != PPP_PROTO_CCP && proto != PPP_PROTO_CBCP)
+        proto != PPP_PROTO_CCP && proto != PPP_PROTO_CBCP &&
+        proto != PPP_PROTO_BACP && proto != PPP_PROTO_BAP)
         return 4;
     /* octets past the Length are padding (RFC 1661 section 5) */
     len = (size_t)d[2] << 8 | d[3];
@@ -129,6 +143,8 @@ static size_t trace_shown(unsigned proto, const uint8_t *d, size_t n)
         n = len;
     if (proto == PPP_PROTO_CBCP) {
         keep = n;                               /* callback types, delays and numbers */
+    } else if (proto == PPP_PROTO_BAP) {
+        keep = trace_shown_bap(d, n);
     } else if (d[0] >= PPP_CONF_REQ && d[0] <= PPP_CONF_REJ) {
         keep = n;                               /* options */
     } else if (d[0] == PPP_CODE_REJ) {
@@ -151,7 +167,9 @@ static size_t trace_shown(unsigned proto, const uint8_t *d, size_t n)
     return keep < n ? keep : n;
 }
 
-/* cfg.trace: a control packet in or out, in up to three pieces */
+/* cfg.trace: a control packet in or out, in up to three pieces. BACP and BAP
+ * are the bundle's (RFC 2125): a request may come on one link and its answer
+ * go out on the other, so every link has them in its trace. */
 static void trace(ppp_t *p, int out, uint16_t proto, const uint8_t *h, size_t hn,
                   const uint8_t *a, size_t an, const uint8_t *b, size_t bn)
 {
@@ -164,6 +182,13 @@ static void trace(ppp_t *p, int out, uint16_t proto, const uint8_t *h, size_t hn
     k = an < cap - n ? an : cap - n; if (k) memcpy(buf + n, a, k); n += k;
     k = bn < cap - n ? bn : cap - n; if (k) memcpy(buf + n, b, k); n += k;
     n = trace_shown(proto, buf, n);
+    if ((proto == PPP_PROTO_BACP || proto == PPP_PROTO_BAP) && p->b->n_links > 1) {
+        for (k = 0; k < p->b->n_links; k++) {
+            const ppp_t *l = p->b->links[k];
+            if (l->cfg.trace) l->cfg.trace(l->cfg.ctx, out, l->uptime_ms, proto, buf, n, len);
+        }
+        return;
+    }
     p->cfg.trace(p->cfg.ctx, out, p->uptime_ms, proto, buf, n, len);
 }
 
@@ -309,14 +334,15 @@ void tx_purge_compressed(ppp_t *p)
     p->tx_tail = wr;
 }
 
-/* A control packet without data that goes out next, in front of what is
+/* A control packet with an octets of data that goes out next, in front of what is
  * waiting (its place among data frames means nothing). */
-void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id)
+void tx_cp_next(ppp_t *p, uint16_t proto, uint8_t code, uint8_t id,
+                const uint8_t *a, size_t an)
 {
-    uint8_t tmp[40];
+    uint8_t tmp[2 * (4 + 4 + TX_NEXT_MAX + 2) + 2];     /* header, data and FCS escaped, two flags */
     size_t held = p->tx_tail - p->tx_head, start, cut, n;
 
-    tx_cp(p, proto, code, id, NULL, 0, NULL, 0);
+    tx_cp(p, proto, code, id, a, an, NULL, 0);
     if (p->tx_tail - p->tx_head <= held)
         return;                             /* no room: it was dropped */
     start = p->tx_head + held;
@@ -341,7 +367,8 @@ void ncp_send(ppp_fsm_t *f, uint8_t code, uint8_t id,
 {
     ppp_bundle_t *u = (ppp_bundle_t *)f->ctx;
 
-    tx_cp(u->link, f == &u->ipcp ? PPP_PROTO_IPCP : PPP_PROTO_CCP, code, id, a, an, b, bn);
+    tx_cp(u->link, f == &u->ipcp ? PPP_PROTO_IPCP : f == &u->ccp ? PPP_PROTO_CCP : PPP_PROTO_BACP,
+          code, id, a, an, b, bn);
 }
 
 /* ---------------------------------------------------------------- */
@@ -447,6 +474,7 @@ void network_start(ppp_t *p)
     if (bundle_join(p))
         return;
     b->mp.mrru = p->mp_mrru;
+    b->bap.on = p->bap;
     p->mp_last = 0xffffff;      /* the number before the first, 0 */
     p->mp_stalled = 0;
     p->mp_hold_ms = 0;
@@ -489,6 +517,9 @@ void network_stop(ppp_bundle_t *b)
     b->peer_ip = 0;
     ppp_fsm_down(&b->ccp);
     ppp_fsm_close(&b->ccp);
+    ppp_fsm_down(&b->bacp);
+    ppp_fsm_close(&b->bacp);
+    memset(&b->bap, 0, sizeof b->bap);
     mp_end(b);
     b->ccp_wait_ms = 0;         /* a wait for the caller's CCP request ends too */
 }
@@ -551,6 +582,23 @@ static void handle_frame(ppp_t *p)
         lcp_release(p);
     }
 
+    if (proto == PPP_PROTO_LCP && !p->link_disc_seen && p->cfg.link_disc && p->cfg.multilink &&
+        n >= 4 && info[0] == PPP_CONF_REQ && get16(info + 2) >= 4 && get16(info + 2) <= n) {
+        size_t pos = 0, vlen;
+        uint8_t type;
+        const uint8_t *val;
+
+        /* option 23 is sent only to a peer that has it */
+        while (ppp_fsm_next_option(info + 4, get16(info + 2) - 4u, &pos, &type, &val, &vlen))
+            p->link_disc_seen |= type == LCP_OPT_LINK_DISC;
+        if (p->link_disc_seen && (p->lcp.state == PPP_FSM_REQ_SENT || p->lcp.state == PPP_FSM_ACK_RCVD ||
+                                  p->lcp.state == PPP_FSM_ACK_SENT)) {
+            /* our request went out without it: a new one */
+            ppp_fsm_down(&p->lcp);
+            ppp_fsm_up(&p->lcp);
+        }
+    }
+
     if (proto == PPP_PROTO_LCP) {
         int was_open = p->lcp.state == PPP_FSM_OPENED;
 
@@ -580,6 +628,10 @@ static void handle_frame(ppp_t *p)
         } else {
             p->cnt.rx_discards++;
         }
+        return;
+    }
+    if (proto == PPP_PROTO_CBCP && p->cb_state != CB_OFF) {
+        cbcp_input(p, info, n);
         return;
     }
     /* RFC 1661 3.5: network-layer traffic only after authentication */
@@ -655,6 +707,10 @@ void bundle_input(ppp_t *p, uint16_t proto, const uint8_t *info, size_t n)
         else
             protocol_reject(p, proto, info, n);
         break;
+    case PPP_PROTO_BACP:
+    case PPP_PROTO_BAP:
+        bap_input(p, proto, info, n);
+        break;
     default:
         net_input(b, proto, info, n, 0);        /* cleartext off the wire */
         break;
@@ -698,6 +754,7 @@ void bundle_init(ppp_t *p)
     b->cfg = p->cfg;
     fsm_setup(&b->cfg, &b->ipcp, &ipcp_ops, b, b->scratch, sizeof b->scratch);
     fsm_setup(&b->cfg, &b->ccp, &ccp_ops, b, b->scratch, sizeof b->scratch);
+    fsm_setup(&b->cfg, &b->bacp, &bacp_ops, b, b->scratch, sizeof b->scratch);
 }
 
 void ppp_init(ppp_t *p, const ppp_config_t *cfg)
@@ -752,7 +809,7 @@ void ppp_set_timers(ppp_t *p, uint32_t restart_ms, uint32_t comp_reset_ms)
         return;                 /* its packets go out on the other link */
     b->cfg.restart_ms = p->cfg.restart_ms;
     b->cfg.comp_reset_ms = comp_reset_ms;
-    b->ipcp.restart_ms = b->ccp.restart_ms = p->cfg.restart_ms;
+    b->ipcp.restart_ms = b->ccp.restart_ms = b->bacp.restart_ms = p->cfg.restart_ms;
 }
 
 void ppp_lower_up(ppp_t *p)
@@ -770,6 +827,9 @@ void ppp_lower_up(ppp_t *p)
     p->end_reason = PPP_END_NONE;
     p->pending_close = PPP_END_NONE;
     p->peer_name[0] = 0;
+    memset(&p->cb, 0, sizeof p->cb);
+    p->cb_state = CB_OFF;
+    p->link_disc_seen = 0;
     p->b->peer_ip = 0;
     p->b->our_ip = p->b->cfg.our_ip;
 
@@ -881,8 +941,10 @@ void ppp_tick(ppp_t *p, uint32_t ms)
         ccp_tick(b, b_ms);
         encrypt_tick(b, b_ms);
         mp_tick(b, b_ms);
+        bap_tick(b, b_ms);
     }
     auth_tick(p, ms);
+    cbcp_tick(p, ms);
     keepalive_tick(p, ms);
     run_pending(p);
 }

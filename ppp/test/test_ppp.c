@@ -3069,6 +3069,170 @@ static void test_fuzz(void)
     CHECK(status()->counters.rx_frames > 0);
 }
 
+/* ---- callback ---- */
+static ppp_callback_t may; static int refuse; static char cb_user[65];
+static int on_cb(void *ctx, const char *user, ppp_callback_t *cb)
+{
+    (void)ctx; snprintf(cb_user, sizeof cb_user, "%s", user);
+    *cb = may; return refuse ? -1 : 0;
+}
+static int any_to;
+static int cb_to(void *ctx, const char *number) { (void)ctx; return any_to || strcmp(number, "555-0102") == 0 || strcmp(number, "5550102") == 0; }
+static const uint8_t lcp_cbcp[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 3, 6 };
+static const uint8_t lcp_login[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 3, 0 };
+static const uint8_t lcp_e164[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 10, 3, '5', '5', '5', '0', '1', '0', '2' };
+
+/* LCP and the login of a link where callback may be asked for */
+static void cb_login(const uint8_t *lcp, size_t n, unsigned allow, const char *number)
+{
+    ppp_config_t c; frame_t *ch;
+    base_cfg(&c); c.callback = 1; c.callback_cb = on_cb; c.callback_to = cb_to;
+    memset(&may, 0, sizeof may); may.allow = (uint8_t)allow; strcpy(may.number, number);
+    start(&c); lcp_up(lcp, n);
+    ch = find(PPP_PROTO_CHAP, 1); CHECK(ch != NULL); if (!ch) return;
+    chap_answer(ch, "alice", "wonderland"); pull();
+}
+static int got(const frame_t *f, const uint8_t *d, size_t n) { return f && f->n == n + 4 && memcmp(f->d + 4, d, n) == 0; }
+
+static void test_callback(void)
+{
+    static const uint8_t all[] = { 1, 2, 2, 5, 0, 1, 0, 3, 3, 0 }, none[] = { 1, 2 }, fixed[] = { 3, 3, 0 }, fixed9[] = { 3, 3, 9 };
+    static const uint8_t mine[] = { 2, 13, 4, 1, '5', '5', '5', '-', '0', '1', '0', '2', 0 }, other[] = { 2, 9, 4, 1, '9', '1', '1', '1', 0 };
+    static const uint8_t dial[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 4, 1, '5' }, ip[] = { 3, 6, 10, 0, 0, 2 };
+    char num[PPP_CB_NUMBER_MAX + 1]; unsigned delay; ppp_config_t c; frame_t *f; uint8_t id; int i;
+
+    /* CBCP: all three offered, a number of the caller's taken, the lost Ack
+     * sent again, the caller ends the link */
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_NO | PPP_CB_ANY | PPP_CB_SET, "5550101");
+    CHECK(!strcmp(cb_user, "alice"));
+    f = find(PPP_PROTO_CBCP, 1); CHECK(got(f, all, sizeof all)); if (!f) return;
+    id = f->d[1];
+    CHECK(find(PPP_PROTO_IPCP, PPP_CONF_REQ) == NULL);
+    push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 1, ip, sizeof ip); pull(); CHECK(find(PPP_PROTO_IPCP, PPP_CONF_ACK) == NULL);
+    push_cp(PPP_PROTO_CBCP, 2, (uint8_t)(id + 1), mine, sizeof mine); pull(); CHECK(find(PPP_PROTO_CBCP, 3) == NULL);
+    push_cp(PPP_PROTO_CBCP, 2, id, mine, sizeof mine); pull();
+    f = find(PPP_PROTO_CBCP, 3); CHECK(got(f, mine, sizeof mine) && f->d[1] == id);
+    push_cp(PPP_PROTO_CBCP, 2, id, mine, sizeof mine); pull(); CHECK(find(PPP_PROTO_CBCP, 3) != NULL);
+    CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!strcmp(num, "555-0102")); CHECK_EQ_I(delay, 4);
+    push_cp(PPP_PROTO_LCP, PPP_TERM_REQ, 9, NULL, 0); pull();
+    CHECK(find(PPP_PROTO_LCP, PPP_TERM_ACK) != NULL); CHECK_EQ_I(status()->end_reason, PPP_END_PEER_TERMINATED);
+    CHECK_EQ_I(ppp_callback(&S, num, &delay), 1);
+    ppp_lower_down(&S); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1);
+    ppp_lower_up(&S); CHECK_EQ_I(ppp_callback(&S, num, &delay), 0);
+
+    /* a caller who stays is put off after 5 s */
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_SET, "5550101");
+    f = find(PPP_PROTO_CBCP, 1); CHECK(got(f, fixed, sizeof fixed)); if (!f) return;
+    push_cp(PPP_PROTO_CBCP, 2, f->d[1], fixed9, sizeof fixed9); pull();
+    CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!num[0]); CHECK_EQ_I(delay, 9);
+    ppp_tick(&S, 4900); pull(); CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) == NULL);
+    ppp_tick(&S, 200); pull(); CHECK(find(PPP_PROTO_LCP, PPP_TERM_REQ) != NULL); CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK);
+
+    /* no callback for this user: CBCP says so and the call goes on */
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, 0, "");
+    f = find(PPP_PROTO_CBCP, 1); CHECK(got(f, none, sizeof none)); if (!f) return;
+    push_cp(PPP_PROTO_CBCP, 2, f->d[1], none, sizeof none); pull();
+    CHECK(got(find(PPP_PROTO_CBCP, 3), none, sizeof none)); CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    CHECK(find(PPP_PROTO_IPCP, PPP_CONF_REQ) != NULL); CHECK_EQ_I(ppp_callback(&S, num, &delay), 0);
+
+    /* a user who must be called back: "none" and a foreign number are not
+     * taken, and a silent caller is asked ten times */
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_ANY, "");
+    for (i = 0; i < 5; i++) {
+        f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+        if (i & 1) push_cp(PPP_PROTO_CBCP, 2, f->d[1], none, sizeof none);
+        else push_cp(PPP_PROTO_CBCP, 2, f->d[1], other, sizeof other);
+        pull(); CHECK(find(PPP_PROTO_CBCP, 3) == NULL);
+    }
+    CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK_REFUSED); CHECK_EQ_I(ppp_callback(&S, num, &delay), 0);
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_SET, "5550101");
+    for (i = 1; i < 10; i++) { ppp_tick(&S, 3000); pull(); CHECK(find(PPP_PROTO_CBCP, 1) != NULL); }
+    ppp_tick(&S, 3000); CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK_REFUSED);
+
+    /* RFC 1570: the place known from the login, and the number in LCP */
+    cb_login(lcp_login, sizeof lcp_login, PPP_CB_SET, "5550101");
+    CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!num[0] && find(PPP_PROTO_CBCP, 1) == NULL);
+    CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK); CHECK(find(PPP_PROTO_CHAP, 3) != NULL);
+    cb_login(lcp_e164, sizeof lcp_e164, PPP_CB_NO | PPP_CB_ANY, "");
+    CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!strcmp(num, "5550102"));
+    cb_login(lcp_e164, sizeof lcp_e164, 0, ""); CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    /* not asked for: a user who must be called back is, another goes on */
+    cb_login(peer_lcp, sizeof peer_lcp, PPP_CB_SET, "5550101"); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1);
+    cb_login(peer_lcp, sizeof peer_lcp, PPP_CB_NO | PPP_CB_SET, "5550101"); CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+    /* the number of the LCP option is not taken: the call goes on when the user may, else it ends */
+    any_to = 0;
+    {
+        static const uint8_t foreign[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 7, 3, '9', '1', '1', '1' }, empty[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 13, 3, 3 };
+        cb_login(foreign, sizeof foreign, PPP_CB_NO | PPP_CB_ANY, ""); CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK); CHECK_EQ_I(ppp_callback(&S, num, &delay), 0);
+        cb_login(foreign, sizeof foreign, PPP_CB_SET, ""); CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK_REFUSED); CHECK_EQ_I(ppp_callback(&S, num, &delay), 0);
+        any_to = 1; cb_login(foreign, sizeof foreign, PPP_CB_SET, ""); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!strcmp(num, "9111")); any_to = 0;
+        cb_login(empty, sizeof empty, PPP_CB_SET, ""); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!num[0]);
+    }
+    /* offered one kind, the client answers with the other; no number, any
+     * octets in it, and one of the longest length */
+    {
+        static const uint8_t none2[][5] = { { 2, 3, 7 }, { 2, 4, 7, 1 }, { 2, 5, 7, 1, 0 } };
+        uint8_t odd[80]; size_t k;
+        for (k = 0; k < 3; k++) {
+            cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_SET, ""); f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+            push_cp(PPP_PROTO_CBCP, 2, f->d[1], none2[k], none2[k][1]); pull(); CHECK(find(PPP_PROTO_CBCP, 3) != NULL);
+            CHECK_EQ_I(ppp_callback(&S, num, &delay), 1); CHECK(!num[0]); CHECK_EQ_I(delay, 7);
+        }
+        cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_NO | PPP_CB_ANY, ""); f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+        push_cp(PPP_PROTO_CBCP, 2, f->d[1], fixed9, sizeof fixed9); pull(); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1);
+        any_to = 1;
+        for (k = PPP_CB_NUMBER_MAX - 1; k <= PPP_CB_NUMBER_MAX + 1; k++) {
+            memset(odd, 0xff, sizeof odd); odd[0] = 2; odd[1] = (uint8_t)(4 + k + 1); odd[2] = 0; odd[3] = 1; odd[4] = '<'; odd[4 + k] = 0;
+            cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_NO | PPP_CB_ANY, ""); f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+            push_cp(PPP_PROTO_CBCP, 2, f->d[1], odd, odd[1]); pull(); CHECK_EQ_I(ppp_callback(&S, num, &delay), 1);
+            CHECK_EQ_I(strlen(num), k < PPP_CB_NUMBER_MAX ? k : PPP_CB_NUMBER_MAX);
+            CHECK(num[0] == '<' && (uint8_t)num[1] == 0xff); CHECK_EQ_I(num[strlen(num) - 1] == '~', k > PPP_CB_NUMBER_MAX);
+        }
+        any_to = 0;
+    }
+    refuse = 1; cb_login(peer_lcp, sizeof peer_lcp, 0, ""); refuse = 0;
+    CHECK_EQ_I(status()->end_reason, PPP_END_CALLBACK_REFUSED);
+
+    /* CBCP Responses that are not well formed change nothing */
+    cb_login(lcp_cbcp, sizeof lcp_cbcp, PPP_CB_ANY | PPP_CB_NO, "");
+    f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+    id = f->d[1];
+    {
+        static const struct { uint8_t n, d[12]; } bad[] = { { 0, { 0 } }, { 1, { 2 } }, { 2, { 2, 1 } }, { 4, { 2, 9, 0, 1 } } };
+        size_t k;
+        for (k = 0; k < sizeof bad / sizeof *bad; k++) {
+            push_cp(PPP_PROTO_CBCP, 2, id, bad[k].d, bad[k].n); pull();
+            CHECK(find(PPP_PROTO_CBCP, 0) == NULL); CHECK_EQ_I(status()->phase, PPP_PHASE_AUTHENTICATE);
+        }
+    }
+    {
+        static const uint8_t shorter[] = { 2, 2 }, text[] = { 2, 9, 4, 1, 'a', 'b', 'c', 'd', 0 };
+        push_cp(PPP_PROTO_CBCP, 2, id, shorter, sizeof shorter); pull(); f = find(PPP_PROTO_CBCP, 1); CHECK(f != NULL); if (!f) return;
+        push_cp(PPP_PROTO_CBCP, 2, f->d[1], text, sizeof text); pull(); CHECK(find(PPP_PROTO_CBCP, 1) != NULL && find(PPP_PROTO_CBCP, 3) == NULL);
+    }
+    /* Windows 98 is told by its first request, gets MS-CHAP v1, and a
+     * user without callback goes on */
+    base_cfg(&c); c.callback = 1; c.callback_cb = on_cb; memset(&may, 0, sizeof may);
+    c.auth = PPP_AUTH_MSCHAPV1 | PPP_AUTH_MSCHAPV2;
+    start(&c); lcp_up(win98_lcp, sizeof win98_lcp); CHECK_EQ_I(S.cnt.win98, 1); CHECK_EQ_I(S.auth_proto, PPP_AUTH_MSCHAPV1);
+    f = find(PPP_PROTO_CHAP, 1); CHECK(f != NULL); if (!f) return;
+    mschap1_answer(f, "alice", "wonderland", 1); pull();
+    f = find(PPP_PROTO_CBCP, 1); CHECK(got(f, none, sizeof none)); if (!f) return;
+    push_cp(PPP_PROTO_CBCP, 2, f->d[1], none, sizeof none); pull(); CHECK_EQ_I(status()->phase, PPP_PHASE_NETWORK);
+
+    /* other operations are Naked with 0; with callback off the option is
+     * rejected, as it is for a link without a login */
+    base_cfg(&c); c.callback = 1; start(&c); pull();
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, dial, sizeof dial); pull();
+    f = find(PPP_PROTO_LCP, PPP_CONF_NAK); CHECK(f && f->n == 7 && f->d[4] == 13 && f->d[5] == 3 && f->d[6] == 0);
+    for (i = 0; i < 2; i++) {
+        base_cfg(&c); if (i) { c.callback = 1; c.auth = 0; }
+        start(&c); pull();
+        push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, lcp_cbcp, sizeof lcp_cbcp); pull();
+        CHECK(find(PPP_PROTO_LCP, PPP_CONF_REJ) != NULL);
+    }
+}
+
 int main(void)
 {
     test_first_request();
@@ -3102,6 +3266,7 @@ int main(void)
     test_trace_secrets();
     test_vj_negotiation();
     test_vj_data();
+    test_callback();
     test_fuzz();
     T_REPORT("test_ppp");
 }

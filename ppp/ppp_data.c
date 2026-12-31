@@ -8,7 +8,7 @@
 static const uint8_t *clamp_syn(ppp_bundle_t *b, const uint8_t *pkt, size_t len);
 void net_input(ppp_bundle_t *b, uint16_t proto, const uint8_t *info, size_t n, int encrypted)
 {
-    if (n > PPP_MAX_MRU) {
+    if (n > (b->mp.mrru ? PPP_MAX_MRRU : PPP_MAX_MRU)) {
         b->link->cnt.rx_bad_header++;
         return;
     }
@@ -387,13 +387,17 @@ unsigned ppp_link_mss(const ppp_t *p)
     const ppp_bundle_t *b = p->b;
     unsigned ours = b->mp.mrru ? p->w_mrru : p->mru, m = bundle_mru(b) < ours ? bundle_mru(b) : ours;
     /* the header and the Protocol field of a packet that does not shrink;
-     * MPPC's are as long as MPPE's */
+     * MPPC's are as long as MPPE's. The IP packet itself has 1500 octets at
+     * most, whatever the bundle takes. */
     if (b->tx_alg == PPP_COMP_MPPE || b->rx_alg == PPP_COMP_MPPE ||
         b->tx_alg == PPP_COMP_MPPC || b->rx_alg == PPP_COMP_MPPC) m -= PPP_MPPE_OVERHEAD;
+    if (m > PPP_MAX_MRU) m = PPP_MAX_MRU;
     m = m > 40 ? m - 40 : 0;
     if (b->cfg.mss_max && m > b->cfg.mss_max) m = b->cfg.mss_max;
     return m;
 }
+
+void ppp_set_mss_max(ppp_t *p, unsigned mss) { p->b->cfg.mss_max = (uint16_t)mss; }
 
 /* a SYN either way: its MSS lowered to fit the link, in buf (a copy when the
  * packet is someone else's); the packet to use */
@@ -418,7 +422,7 @@ int ppp_send_ip(ppp_t *p, const uint8_t *pkt, size_t len)
      * until MPPE is up (IPCP can open before CCP does) */
     if (mppe_hold(b) && b->tx_alg != PPP_COMP_MPPE)
         return PPP_ERR_DOWN;
-    if (len > bundle_mru(b)) {
+    if (len > bundle_mru(b) || len > PPP_MAX_MRU) {
         b->cnt.tx_too_big++;
         return PPP_ERR_SIZE;
     }

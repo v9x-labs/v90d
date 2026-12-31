@@ -36,11 +36,12 @@ static uint8_t heard[2][BLK];       /* the daemon's last block on each line */
 static int c_got, c_bad;            /* the kernel's datagrams at the client */
 static uint32_t my_ip;              /* the address the client was given */
 
-/* datagram k: 40 to 1372 octets made from k, so that the longest IP packet
- * has the 1400 of the client's MRRU */
+/* datagram k: 40 octets and more made from k; every fifth has longest, 1372 for
+ * an IP packet with the 1400 of the client's MRRU */
+static size_t longest = 1372;
 static size_t mkd(int k, uint8_t *p)
 {
-    size_t n = k % 5 == 4 ? 1372 : 40 + (size_t)k * 131 % 1300, i;
+    size_t n = k % 5 == 4 ? longest : 40 + (size_t)k * 131 % 1300, i;
     for (i = 0; i < n; i++) p[i] = (uint8_t)(i * 31 + (size_t)k * 7);
     p[0] = (uint8_t)k;
     return n;
@@ -51,14 +52,14 @@ static void wr(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint
 /* what else the kernel sends of its own is no matter here */
 static void arrived(const uint8_t *p, size_t n)
 {
-    uint8_t w[1400];
+    uint8_t w[1700];
     if (n < 28 || p[0] != 0x45 || p[9] != 17 || (p[22] << 8 | p[23]) != PORT) return;
     c_got++;
     if (rd(p + 12) != LOCAL || rd(p + 16) != my_ip || mkd(p[28], w) != n - 28 || memcmp(w, p + 28, n - 28) != 0) c_bad++;
 }
 static void from_client(int k)
 {
-    uint8_t p[1400]; size_t n = mkd(k, p + 28) + 28, i; uint32_t s = 0;
+    uint8_t p[1700]; size_t n = mkd(k, p + 28) + 28, i; uint32_t s = 0;
     memset(p, 0, 28);
     p[0] = 0x45; p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; p[8] = 64; p[9] = 17;
     wr(p + 12, my_ip); wr(p + 16, LOCAL);
@@ -138,7 +139,7 @@ static void hang_up(int p) { P[p].off = 0; go_ms(1000); }
 static void traffic(const char *dev)
 {
     struct sockaddr_in to;
-    uint8_t b[1500], w[1400]; int k, i, got = 0, bad = 0;
+    uint8_t b[1700], w[1700]; int k, i, got = 0, bad = 0;
     const unsigned want = if_nametoindex(dev);
     memset(&to, 0, sizeof to); to.sin_family = AF_INET; to.sin_port = htons(PORT); to.sin_addr.s_addr = htonl(my_ip);
     c_got = c_bad = 0;
@@ -164,6 +165,18 @@ static void traffic(const char *dev)
     }
     printf("  %s, lines %d%d: %d datagrams from the client, %d to it, %.1f s\n", dev, P[0].off, P[1].off, got, c_got, i / 100.0);
     CHECK_EQ_I(got, 20); CHECK_EQ_I(bad, 0); CHECK_EQ_I(c_got, 20); CHECK_EQ_I(c_bad, 0);
+}
+/* A datagram that is longer than the device's MTU: the kernel takes it from
+ * the client whole. */
+static void over_mtu(const char *dev)
+{
+    uint8_t b[1700], w[1700]; ssize_t n = -1; int i;
+    longest = PPP_MAX_MRRU - 28;
+    CHECK(mtu_of(dev) < PPP_MAX_MRRU);
+    from_client(4);
+    for (i = 0; i < 300 && n < 0; i++) { go(); n = recv(udp, b, sizeof b, MSG_DONTWAIT); }
+    CHECK_EQ_I(n, PPP_MAX_MRRU - 28); CHECK(n > 0 && mkd(4, w) == (size_t)n && !memcmp(w, b, (size_t)n));
+    longest = 1372;
 }
 /* the connection of port 1: on ppp0 whichever line carries it */
 static void as_before(void)
@@ -242,6 +255,11 @@ int main(int argc, char **argv)
         hang_up(i);
         CHECK_EQ_I(mtu_of(dev), 1500);
     }
+    /* an MRRU of 1614: whole packets of 1500 octets, and longer ones from the client */
+    client_reset(); K.mrru = PPP_MAX_MRRU;
+    call(0); call(1); CHECK_EQ_I(mtu_of("ppp0"), 1500);
+    longest = 1472; traffic("ppp0"); over_mtu("ppp0");
+    hang_up(0); hang_up(1);
     CHECK(!dead); CHECK(slept[0] > 1 && slept[1] > 0);
     kill(pid, SIGTERM);
     for (i = 0; i < 400 && !dead; i++) go();

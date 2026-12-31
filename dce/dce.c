@@ -39,10 +39,28 @@ static int on_check(void *ctx, const ppp_login_t *l)
     return d->cfg.ppp.check_cb(d->cfg.ppp.ctx, l);
 }
 
+static int on_callback(void *ctx, const char *user, ppp_callback_t *cb)
+{
+    dce_t *d = ctx;
+    return d->cfg.ppp.callback_cb(d->cfg.ppp.ctx, user, cb);
+}
+
+static int on_callback_to(void *ctx, const char *number)
+{
+    dce_t *d = ctx;
+    return d->cfg.ppp.callback_to(d->cfg.ppp.ctx, number);
+}
+
 static struct ppp *on_other_link(void *ctx, unsigned *max)
 {
     dce_t *d = ctx;
     return d->cfg.ppp.other_link(d->cfg.ppp.ctx, max);
+}
+
+static void on_bap(void *ctx, const ppp_bap_request_t *q, ppp_bap_answer_t *a)
+{
+    dce_t *d = (dce_t *)ctx;
+    d->cfg.ppp.bap_cb(d->cfg.ppp.ctx, q, a);
 }
 
 static void on_took_over(void *ctx, void *from)
@@ -117,7 +135,10 @@ static void ppp_setup_(dce_t *d, int zeroed)
     pc.pap_cb = d->cfg.ppp.pap_cb ? on_pap : NULL;
     pc.check_cb = d->cfg.ppp.check_cb ? on_check : NULL;
     pc.trace = d->cfg.ppp.trace ? on_trace : NULL;
+    pc.callback_cb = d->cfg.ppp.callback_cb ? on_callback : NULL;
+    pc.callback_to = d->cfg.ppp.callback_to ? on_callback_to : NULL;
     pc.other_link = d->cfg.ppp.other_link ? on_other_link : NULL;
+    pc.bap_cb = d->cfg.ppp.bap_cb ? on_bap : NULL;
     pc.took_over = on_took_over;
     ppp_line_timers(d, &pc.restart_ms, &pc.comp_reset_ms);
     if (zeroed) ppp_init_zeroed(&d->ppp, &pc);
@@ -240,9 +261,11 @@ static dce_end_t reason_from_ppp(ppp_end_t e)
     case PPP_END_AUTH_FAILED:
     case PPP_END_AUTH_TIMEOUT:    return DCE_END_AUTH_FAILED;
     case PPP_END_PEER_TERMINATED: return DCE_END_PEER_CLOSED;
+    case PPP_END_CALLBACK:
     case PPP_END_LINKS:
     case PPP_END_MEMORY:
     case PPP_END_LOCAL_CLOSE:     return DCE_END_LOCAL;
+    case PPP_END_CALLBACK_REFUSED: return DCE_END_AUTH_FAILED;
     default:                      return DCE_END_PPP_FAILED;
     }
 }

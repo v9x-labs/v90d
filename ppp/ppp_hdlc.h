@@ -16,6 +16,10 @@
 #define PPP_FCS_GOOD  0xf0b8u   /* FCS after running over data plus FCS */
 
 #define PPP_MAX_MRU   1500
+/* The longest packet of a multilink bundle (RFC 1990 5.1.1), put together from
+ * its fragments: a whole IP packet of 1500 octets and what compression and
+ * encryption put round it fit. */
+#define PPP_MAX_MRRU  1614
 /* The largest decoded frame: 2 octets address and control, 2 protocol, the
  * information, 2 FCS. Compression and encryption may put 4 more round a
  * packet of a whole MRU, their header and the packet's own Protocol field,

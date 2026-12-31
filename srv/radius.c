@@ -17,6 +17,8 @@
 #define A_NAS_IP_ADDRESS   4
 #define A_NAS_PORT         5
 #define A_SERVICE_TYPE     6
+#define A_CALLBACK_NUMBER  19
+#define A_CALLBACK_ID      20
 #define A_FRAMED_PROTOCOL  7
 #define A_FRAMED_IP        8
 #define A_CLASS            25
@@ -486,7 +488,7 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
         r->bad_tunnel = 1; r->lns = 0;
         wipe(r->password, sizeof r->password);
     }
-    /* what MS-CHAP's logins need from an accept */
+    /* callback, and what MS-CHAP's logins need from an accept */
     for (at = 20; at < len; at += pkt[at + 1]) {
         const uint8_t *a = pkt + at;
         size_t al = a[1], k;
@@ -495,6 +497,9 @@ int radius_reply(const uint8_t *pkt, size_t n, const uint8_t *req,
             /* of several the one that is not Framed (2) counts */
             r->service = al == 6 && !a[2] && !a[3] && !a[4] && a[5] ? a[5] : -1;
         }
+        if (a[0] == A_CALLBACK_NUMBER)
+            ppp_callback_text(r->back, a + 2, al - 2);
+        if (a[0] == A_CALLBACK_ID) ppp_callback_text(r->back_id, a + 2, al - 2);
         if (a[0] != A_VENDOR_SPECIFIC || al < 2 + 4 + 2) continue;
         if ((((uint32_t)a[2] << 24) | ((uint32_t)a[3] << 16) | ((uint32_t)a[4] << 8) | a[5]) != MS_VENDOR)
             continue;

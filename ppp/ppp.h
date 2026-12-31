@@ -74,6 +74,8 @@
 #define PPP_PROTO_PAP   0xc023
 #define PPP_PROTO_CHAP  0xc223
 #define PPP_PROTO_CBCP  0xc029
+#define PPP_PROTO_BACP  0xc02b
+#define PPP_PROTO_BAP   0xc02d
 
 /* link phases, RFC 1661 section 3.2 */
 typedef enum {
@@ -123,9 +125,41 @@ typedef enum {
     PPP_END_ENCRYPT_REQUIRED,  /* encryption is required but MPPE was not agreed */
     PPP_END_MPPE_LOST,         /* the peer's MPPE count does not move
                                   (ppp_mppe_rx_late) */
+    PPP_END_CALLBACK,          /* callback agreed: we ended the link to call back */
+    PPP_END_CALLBACK_REFUSED,  /* the user is to be called back and that was not agreed,
+                                  or callback_cb turned the login away */
     PPP_END_LINKS,             /* the client has as many links as its user may have */
     PPP_END_MEMORY             /* no memory for the fragments of a second link */
 } ppp_end_t;
+
+/* Callback (RFC 1570 2.3; CBCP). With ppp_config_t.callback the peer's LCP
+ * option 13 is taken with operation 0, 3 or 6. After each accepted login
+ * callback_cb says what this user may have. Once callback is agreed the link
+ * is ended, by the peer after CBCP, else by us (PPP_END_CALLBACK), and the
+ * owner reads ppp_callback() and places the call. */
+#define PPP_CB_NUMBER_MAX 40    /* octets of a number kept, as it was given */
+#define PPP_CB_BY_LOGIN 0      /* operation: the login says where */
+#define PPP_CB_E164     3      /* the message is the number */
+#define PPP_CB_CBCP     6      /* negotiated by CBCP after the login */
+/* allow, what CBCP offers. With ANY or SET a client may answer with either. */
+#define PPP_CB_NO   1u         /* to go on without callback */
+#define PPP_CB_ANY  2u         /* callback, and the user may give a number */
+#define PPP_CB_SET  4u         /* callback, the server knows where */
+typedef struct {
+    uint8_t allow;             /* PPP_CB_NO and so on; 0: no callback */
+    uint8_t agreed;
+    uint8_t delay_s;           /* before the call, as the peer asked */
+    char    number[PPP_CB_NUMBER_MAX + 1];     /* ppp_callback_text() of the number the peer gave, "" none */
+} ppp_callback_t;
+/* The n octets at a, up to a NUL: a telephone number as somebody gave it, any
+ * octets. One that is too long is cut and ends in ~. */
+static inline void ppp_callback_text(char out[PPP_CB_NUMBER_MAX + 1], const uint8_t *a, size_t n)
+{
+    size_t k = 0;
+    for (; n > 0 && *a && k < PPP_CB_NUMBER_MAX; a++, n--) out[k++] = (char)*a;
+    if (n > 0 && *a) out[k - 1] = '~';
+    out[k] = 0;
+}
 
 /* Multilink (RFC 1990). With ppp_config_t.multilink each link offers it, and
  * a second link that logs in as the same user with the same endpoint
@@ -136,12 +170,51 @@ typedef enum {
  * are used only for a packet longer than that link's MRU. */
 #define PPP_MP_LINKS   2       /* the most links in a bundle */
 #define PPP_DISC_MAX   21      /* an endpoint discriminator: its class and up to 20 octets */
-/* Fragments that wait for others: a link of 33600 bit/s brings 4200 octets
- * a second, so about 13000 in PPP_MP_WAIT_MS, the time error control may
- * take to repeat what the other link has lost, and one packet more. */
-#define PPP_MP_WAIT_MS 3000u
-#define PPP_MP_BUF     16384
-#define PPP_MP_FRAGS   64
+/* How long a fragment is waited for, ms. The other line may stop for a rate
+ * renegotiation, as a rule for 0.4 to 2.8 s. Then error control waits about 1 s
+ * before it repeats its window of 15 frames with 128 octets, 0.5 s at
+ * 31200 bit/s, and a fragment of 1500 octets takes 0.4 s. */
+#define PPP_MP_WAIT_MS 5000u
+/* The fragments that wait meanwhile, octets: a line of 33600 bit/s brings 4200
+ * a second, 21000 in PPP_MP_WAIT_MS, and one packet more. When the octets or
+ * the number of fragments run out first, the oldest missing one is given up. */
+#define PPP_MP_BUF     24576
+#define PPP_MP_FRAGS   128
+
+/* Bandwidth allocation (RFC 2125: BACP and BAP), with ppp_config_t.link_disc.
+ * A client that sends LCP option 23, the Link Discriminator, gets ours back
+ * and may open BACP. After that it asks before it adds or drops a link:
+ * bap_cb is shown each request once and says yes or no. Whether a link may go
+ * is decided here, by what was sent lately. */
+enum { PPP_BAP_CALL = 1,       /* the client wants to call */
+       PPP_BAP_CALLBACK = 3,   /* it wants to be called */
+       PPP_BAP_LINK_DROP = 5, PPP_BAP_CALL_STATUS = 7 };
+enum { PPP_BAP_ACK = 0,
+       PPP_BAP_NAK,            /* not now */
+       PPP_BAP_REJ,            /* requests of this kind are not served */
+       PPP_BAP_FULL_NAK };     /* not while the bundle has as many links as it has */
+#define PPP_BAP_NUMBER_MAX 20  /* digits of a telephone number */
+typedef struct {
+    uint8_t  type;             /* PPP_BAP_CALL and so on */
+    uint8_t  settled;          /* the answer is given already: this is only to tell */
+    uint8_t  no_number;        /* the client knows the number to call */
+    uint8_t  has_disc;
+    uint16_t disc;             /* the link to drop, by the discriminator we gave it */
+    uint8_t  status, action;   /* PPP_BAP_CALL_STATUS: 0 the link came up, else a cause of
+                                  Q.931 or 255; 1: it tries again */
+    const uint8_t *opts; size_t len;       /* for ppp_bap_number() */
+} ppp_bap_request_t;
+typedef struct {
+    uint8_t  code;             /* PPP_BAP_ACK and so on; a Nak before the call of bap_cb */
+    uint8_t  unique;           /* how many digits of number, from the right, differ from
+                                  the number that the client has called */
+    char     number[PPP_BAP_NUMBER_MAX + 1];   /* digits only: where to call */
+} ppp_bap_answer_t;
+/* The next number at which the client can be called: 1, or 0 at the end; *pos
+ * is 0 for the first. unique as in ppp_bap_answer_t; the digits before those
+ * may be missing. Of a longer number the last digits. Any octets but NUL. */
+int ppp_bap_number(const ppp_bap_request_t *q, size_t *pos, char number[PPP_BAP_NUMBER_MAX + 1],
+                   unsigned *unique);
 
 typedef struct {
     const char *name;
@@ -343,6 +416,13 @@ typedef struct {
      * RFC 1144), neither asked for nor taken. Default (0): asked for (16
      * slots) and given to a peer that asks for it, each way on its own */
     uint8_t  no_vj;
+    /* callback (ppp_callback_t) */
+    uint8_t  callback;         /* nonzero: the peer may ask for it */
+    /* after each accepted login: fill allow (cb is all 0 before). Returns -1
+     * to end the link. NULL: no callback for anybody */
+    int (*callback_cb)(void *ctx, const char *user, ppp_callback_t *cb);
+    /* nonzero: number, as the peer gave it, is taken. NULL: any is */
+    int (*callback_to)(void *ctx, const char *number);
     /* multilink */
     uint8_t  multilink;        /* nonzero: offered and taken. Needs a login */
     uint8_t  disc_n;           /* our endpoint discriminator: its class, then the */
@@ -359,6 +439,12 @@ typedef struct {
      * when the session ends. NULL (default): no second link joins. */
     void *(*mp_get)(size_t n);
     void (*mp_put)(void *m);
+    /* bandwidth allocation, for a user who may have more than one link */
+    uint16_t link_disc;        /* this link's discriminator, unlike the other's; 0: off */
+    uint8_t  caller;           /* nonzero: our modem has called */
+    /* a request of the client (ppp_bap_request_t): fill *a, unless it is
+     * settled. ctx: of the link the bundle began with. NULL: only refusals */
+    void (*bap_cb)(void *ctx, const ppp_bap_request_t *q, ppp_bap_answer_t *a);
 } ppp_config_t;
 #define PPP_TRACE_MAX 64
 /* 1: the n octets are an LCP Identification (RFC 1570 1.1) whose text is
@@ -478,6 +564,24 @@ typedef struct {
     uint8_t  buf[PPP_MP_BUF];  /* their octets, in the order of the numbers */
 } ppp_mp_kept_t;
 
+/* Bandwidth allocation's part of a bundle */
+typedef struct {
+    uint8_t  on;               /* option 23 was agreed both ways on the first link */
+    uint32_t favored;          /* our Favored-Peer number; 0: the peer rejected the option */
+    /* the last request and its answer, for one that comes again */
+    uint8_t  type, id;
+    uint8_t  answer_n, answer[8 + PPP_BAP_NUMBER_MAX];     /* 0 octets: none */
+    uint32_t age_ms;
+    /* a Callback-Request that was accepted, and the indication of how it went */
+    uint8_t  call_open, call_id;
+    uint8_t  status, status_id;
+    uint8_t  tries;            /* transmissions left plus 1, 0 = none is under way */
+    uint32_t timer;
+    /* octets sent on all links: at the last count, and in the time before it */
+    uint32_t sample_ms, mark, sent;
+    uint8_t  links;            /* how many there were at that count */
+} ppp_bap_t;
+
 /* Multilink's part of a bundle */
 typedef struct {
     uint16_t mrru;             /* the longest packet the peer puts together, as agreed on
@@ -506,6 +610,8 @@ typedef struct {
     uint8_t      n_links;
     ppp_config_t cfg;
     ppp_fsm_t    ipcp, ccp;
+    ppp_fsm_t    bacp;         /* Initial until the client's first request */
+    ppp_bap_t    bap;
     uint8_t      scratch[256];
 
     /* the MPPE start keys and rules of the login that began the bundle, as
@@ -519,7 +625,7 @@ typedef struct {
     uint8_t  w_vj;             /* VJ asked for in our next IPCP request */
     uint8_t  pend_vj_slots, pend_vj_cid;   /* the peer's VJ option we Acked (0 slots: none) */
     ppp_vj_t vj;               /* the header compression state, both ways */
-    uint8_t  vjbuf[PPP_MAX_MRU];
+    uint8_t  vjbuf[PPP_MAX_MRRU];
     uint8_t  mssbuf[PPP_MAX_MRU];   /* a SYN being clamped (ppp_mss_clamp) */
     uint32_t our_ip, peer_ip, pend_peer_ip;
 
@@ -582,7 +688,7 @@ typedef struct {
         } d;
         ppp_mppc_dec_t m;
     } cdec;
-    uint8_t  cbuf_tx[PPP_MAX_MRU + 8], cbuf_rx[PPP_MAX_MRU + 8];
+    uint8_t  cbuf_tx[PPP_MAX_MRU + 8], cbuf_rx[PPP_MAX_MRRU + 8];
     ppp_mp_t mp;
 } ppp_bundle_t;
 
@@ -621,6 +727,9 @@ struct ppp {
     uint8_t  w_short, w_disc, mrru_naks;
     uint16_t pend_mrru;
     uint8_t  pend_short, pend_disc_n, pend_disc[PPP_DISC_MAX];
+    uint8_t  link_disc_seen;   /* a request of the peer in this call had option 23 */
+    uint8_t  w_link_disc, pend_link_disc;
+    uint8_t  bap;              /* option 23 agreed both ways */
     uint16_t mp_mrru;          /* the peer's MRRU, 0 = no multilink */
     uint8_t  mp_rx;            /* fragments are taken */
     uint8_t  mp_tx_short, mp_rx_short;     /* 12-bit numbers */
@@ -664,6 +773,13 @@ struct ppp {
     uint8_t  login_ulen, login_vlen;
     uint8_t  login_user[PPP_NAME_MAX];     /* as it came, and kept: peer_name is for the log */
     uint8_t  login_val[PPP_LOGIN_VAL_MAX];
+
+    /* callback */
+    ppp_callback_t cb;
+    uint8_t  pend_cb;          /* the operation the peer asked for plus 1, 0 = none */
+    char     cb_asked[PPP_CB_NUMBER_MAX + 1];
+    uint8_t  cb_state, cb_id, cb_tries;
+    uint32_t cb_timer;
 
     uint32_t vj_lost_seen;     /* frames lost on the way in, as last told to VJ */
     size_t   comp_queue;       /* ppp_set_comp_queue() */
@@ -719,10 +835,13 @@ size_t ppp_output_pending(const ppp_t *p);
  * ppp_init). The owner sets it when it knows what the link is. */
 void ppp_set_comp_queue(ppp_t *p, size_t octets);
 
-/* The longest IP packet the client takes in this session, from the network
+/* The longest packet the client takes in this session, from the network
  * phase on: with multilink its MRRU, else its MRU. It is the same on each
- * link and does not change when a link joins or drops. */
+ * link and does not change when a link joins or drops. An IP packet that is
+ * encrypted is PPP_MPPE_OVERHEAD longer, and has PPP_MAX_MRU at most. */
 unsigned ppp_session_mru(const ppp_t *p);
+/* mss_max of ppp_config_t anew, when the owner knows what the call takes */
+void ppp_set_mss_max(ppp_t *p, unsigned mss);
 
 /* 1 when both links agreed on multilink with the same endpoint discriminator:
  * as far as RFC 1990 can tell, one computer on two lines */
@@ -732,6 +851,12 @@ int ppp_login_is(const ppp_t *p, const char *name);
 /* For multilink: how fast the line sends, and how many octets wait below
  * this library, so that each link is given its part of a packet. */
 void ppp_set_line(ppp_t *p, uint32_t bit_s, size_t below);
+
+/* How the call went that a Callback-Request on p's bundle was promised
+ * (PPP_BAP_CALLBACK): 0 the link has joined, else a cause of Q.931 or 255. The
+ * client is told until it answers. Nothing is done when none was promised. */
+void ppp_bap_called(ppp_t *p, unsigned status);
+int  ppp_bacp_open(const ppp_t *p);
 
 /* New values for ppp_config_t.restart_ms (0 = 3000) and .comp_reset_ms in
  * the middle of a session, as when the line's rate changes. Nothing else
@@ -773,6 +898,10 @@ void ppp_tick(ppp_t *p, uint32_t ms);
 void ppp_auth_done(ppp_t *p, uint32_t serial, int verdict, const ppp_login_keys_t *k);
 /* the serial of the login waiting for ppp_auth_done, 0 = none */
 uint32_t ppp_auth_pending(const ppp_t *p);
+
+/* 1, the number and the delay in seconds when callback was agreed in this
+ * session (also after it has ended), else 0 */
+int ppp_callback(const ppp_t *p, char number[PPP_CB_NUMBER_MAX + 1], unsigned *delay_s);
 
 /* Mix caller-provided randomness into the nonce generator. */
 void ppp_add_entropy(ppp_t *p, const uint8_t *data, size_t n);

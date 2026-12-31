@@ -7,8 +7,9 @@
  *   3  up, VJ, MPPC both ways
  *   4  up, VJ, MPPE (128-bit stateless keys put in by hand, as test_ccp does)
  *   5  up, VJ, MPPC inside MPPE (128-bit, stateful)
+ *   6  up, VJ, multilink with one link, BACP open; every request of BAP is granted
  *
- * The input: a state number (first octet, modulo 6), then records of
+ * The input: a state number (first octet, modulo 7), then records of
  * [kind][length, 2 octets big-endian][that many octets]:
  *   kind % 5 == 0  a frame: FF 03 and the octets (protocol first), framed
  *                  with a good FCS
@@ -27,7 +28,7 @@
 
 #define OUR_IP  PPP_IP4(10, 0, 0, 1)
 #define PEER_IP PPP_IP4(10, 0, 0, 2)
-#define STATES  6
+#define STATES  7
 
 static ppp_t S;
 static ppp_t snap[STATES];
@@ -47,6 +48,17 @@ static void on_trace(void *ctx, int out, uint32_t ms, uint16_t proto, const uint
 {
     (void)ctx; (void)out; (void)ms; (void)proto; (void)len;
     touch(pkt, n);
+}
+static ppp_t *no_link(void *ctx, unsigned *max) { (void)ctx; *max = 2; return NULL; }
+static void on_bap(void *ctx, const ppp_bap_request_t *q, ppp_bap_answer_t *a)
+{
+    size_t pos = 0;
+    unsigned u;
+    (void)ctx;
+    while (ppp_bap_number(q, &pos, a->number, &u)) touch((const uint8_t *)a->number, strlen(a->number));
+    if (q->settled) return;
+    a->code = PPP_BAP_ACK;
+    a->unique = (uint8_t)u;
 }
 
 static const ppp_user_t users[] = { { "alice", "wonderland" } };
@@ -186,6 +198,10 @@ static void setup(void)
     static const uint8_t mppe[] = { 18, 6, 0x01, 0, 0, 0x40 };
     static const uint8_t both[] = { 18, 6, 0, 0, 0, 0x41 };
     static const uint8_t lcp[] = { 5, 6, 0x11, 0x22, 0x33, 0x44 };
+    static const uint8_t mp[] = { 5, 6, 0x11, 0x22, 0x33, 0x44, 17, 4, 0x05, 0xdc, 23, 4, 0, 1 };
+    static const uint8_t pap[] = { 5, 'a','l','i','c','e', 10, 'w','o','n','d','e','r','l','a','n','d' };
+    static const uint8_t ip[] = { 3, 6, 10, 0, 0, 2, 2, 6, 0x00, 0x2d, 0x0f, 0x01 };
+    static const uint8_t bacp[] = { 1, 6, 0, 0, 0, 5 };
     ppp_config_t c;
 
     base(&c, PPP_AUTH_PAP | PPP_AUTH_CHAP);
@@ -223,6 +239,28 @@ static void setup(void)
     up(&c, 1, both, sizeof both);
     expect(5, PPP_COMP_MPPE, 1);
     snap[5] = S;
+
+    base(&c, PPP_AUTH_PAP);
+    c.comp = 0;
+    c.multilink = 1;
+    c.link_disc = 1;
+    c.other_link = no_link;
+    c.bap_cb = on_bap;
+    start(&c, 0);
+    push_cp(PPP_PROTO_LCP, PPP_CONF_REQ, 1, mp, sizeof mp);
+    pull();
+    ack_theirs(PPP_PROTO_LCP);
+    push_cp(PPP_PROTO_PAP, 1, 1, pap, sizeof pap);
+    pull();
+    ack_theirs(PPP_PROTO_IPCP);
+    push_cp(PPP_PROTO_IPCP, PPP_CONF_REQ, 1, ip, sizeof ip);
+    push_cp(PPP_PROTO_BACP, PPP_CONF_REQ, 1, bacp, sizeof bacp);
+    pull();
+    if (!find(PPP_PROTO_BACP, PPP_CONF_REQ)) { fprintf(stderr, "fz_session: state 6 not reached\n"); abort(); }
+    push_cp(PPP_PROTO_BACP, PPP_CONF_ACK, find(PPP_PROTO_BACP, PPP_CONF_REQ)->d[1], find(PPP_PROTO_BACP, PPP_CONF_REQ)->d + 4, 6);
+    expect(6, PPP_COMP_NONE, 1);
+    if (!ppp_bacp_open(&S)) { fprintf(stderr, "fz_session: state 6 not reached\n"); abort(); }
+    snap[6] = S;
     ready = 1;
 }
 

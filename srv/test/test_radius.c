@@ -376,6 +376,17 @@ static void test_hostile(void)
     CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), -1);   /* required by default */
     CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 0, &r), 0);    /* an old server allowed */
     CHECK_EQ_I(r.verdict, RADIUS_ACCEPT);
+    /* callback: Service-Type, Callback-Number (the last one
+     * counts) and Callback-Id, of any octets up to a NUL */
+    m = seal_reply(rep, 2, req, (const uint8_t *)"\x06\x06\0\0\0\x04\x13\x0a" "555-0101\x13\x05" "7-7\x14\x07" "alice", 28, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(r.service == 4 && !strcmp(r.back, "7-7") && !strcmp(r.back_id, "alice"));
+    m = seal_reply(rep, 2, req, (const uint8_t *)"\x06\x05\0\0\x04\x13\x02\x14\x05" "a\0b", 12, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(r.service == -1 && !r.back[0] && !strcmp(r.back_id, "a"));
+    m = seal_reply(rep, 2, req, (const uint8_t *)"\x06\x06\x01\0\0\x04\x13\x2b" "1234567890123456789012345678901234567890x", 49, 1);
+    CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), 0);
+    CHECK(r.service == -1 && strlen(r.back) == PPP_CB_NUMBER_MAX && r.back[PPP_CB_NUMBER_MAX - 1] == '~');
     /* attributes out of bounds, though the authenticator fits them */
     m = seal_reply(rep, 2, req, (const uint8_t *)"\x12\x09hi", 4, 1);     /* past the end */
     CHECK_EQ_I(radius_reply(rep, m, req, SECRET, SL, PPP_AUTH_PAP, 0, 1, &r), -1);

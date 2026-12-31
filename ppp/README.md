@@ -3,7 +3,7 @@
 HDLC framing (`ppp_hdlc.c`), the option negotiation automaton (`ppp_fsm.c`),
 the session (`ppp.c`: phases, the transmit path, the public calls), LCP
 (`ppp_lcp.c`), PAP, CHAP-MD5, MS-CHAP v1 and v2 (`ppp_auth.c`), IPCP
-(`ppp_ipcp.c`), CCP (`ppp_ccp.c`), multilink (`ppp_mp.c`) and the IP data path (`ppp_data.c`),
+(`ppp_ipcp.c`), CCP (`ppp_ccp.c`), callback (`ppp_cbcp.c`), multilink (`ppp_mp.c`), bandwidth allocation (`ppp_bap.c`) and the IP data path (`ppp_data.c`),
 which share `ppp_int.h`; Van Jacobson header compression (`ppp_vj.c`); the
 two compression algorithms CCP can agree on, Deflate (`ppp_deflate.c`) and
 MPPC (`ppp_mppc.c`); and encryption: MS-CHAP v1 or v2 with the MPPE cipher
@@ -85,14 +85,14 @@ the caller Acks governs what we send.
 
 ## Bounds
 
-- RAM per port, `ppp_t` complete: 177256 octets on ARM (32-bit, EABI)
-  and 177528 on a 64-bit host, with the window limit at 15
-  (`PPP_DEFLATE_MAX_WBITS`); `dce_t`, which holds it, is 350736 and
-  351808. The compressors of the two algorithms share a union, and so do
+- RAM per port, `ppp_t` complete: 177736 octets on ARM (32-bit, EABI)
+  and 178056 on a 64-bit host, with the window limit at 15
+  (`PPP_DEFLATE_MAX_WBITS`); `dce_t`, which holds it, is 351496 and
+  352656. The compressors of the two algorithms share a union, and so do
   the decompressors: of `ppp_t` the Deflate compressor is 146296 (the MPPC
   one, 32772, fits in it), the decompressors 8196 on ARM (MPPC's 8194;
   Deflate's is smaller, see below), and the Van Jacobson slots 4196. Multilink's
-  fragments and their list are 16896 more, from `cfg.mp_get`, only while a
+  fragments and their list are 25600 more, from `cfg.mp_get`, only while a
   second link is joined or a lone one sends packets in parts. The window
   limit is a compile-time constant:
 
@@ -478,7 +478,7 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
     wanted MPPE and did not get it (Windows error 742) shows its request
     in the log.
 34. A trace (`cfg.trace`, optional) of every control packet each way (any
-    protocol from 0x8000: LCP, PAP, CHAP, IPCP, CCP), never IP: the time
+    protocol from 0x8000: LCP, PAP, CHAP, IPCP, CCP, BACP, BAP), never IP: the time
     since `ppp_init`, the protocol, up to `PPP_TRACE_MAX` (64) octets from
     the Code octet, and the whole length. No password, challenge answer or
     name reaches a log: the content is given only where it is known (the
@@ -521,7 +521,7 @@ RFC 2759 / 3078 / 3079 (MS-CHAPv2 and MPPE):
 
 Off unless `cfg.multilink` is set; then every option of it is Rejected.
 
-- Our request carries the MRRU, 1500, and our endpoint discriminator, never
+- Our request carries the MRRU, 1614, and our endpoint discriminator, never
   the short sequence number option; a Nak that asks for that one gets it. In
   the peer's request an MRRU below 68 is Naked with 1500, and either number
   format and every discriminator is taken. Fragments are sent only where
@@ -537,7 +537,11 @@ Off unless `cfg.multilink` is set; then every option of it is Rejected.
   once a second link has joined, and keep it when one of the two has gone.
   Before that only a packet longer than the link's MRU has one, and goes in
   fragments.
-- The longest IP packet (`ppp_session_mru`) is the peer's MRRU as agreed on
+- An MRRU of 1614 (`PPP_MAX_MRRU`) lets an IP packet of 1500 octets go whole
+  with the 4 octets of MPPE or MPPC round it. IP packets sent are 1500 at
+  most; received ones may be longer and are passed up. A Nak with a smaller
+  MRRU is taken, and the MRU of a link stays 1500.
+- The longest packet (`ppp_session_mru`) is the peer's MRRU as agreed on
   the first link, which is the MRU of the bundle (section 5.1.1). It is the
   same before a second link joins, with it and after either has gone. A
   joining link must offer the same MRRU; when it offers another one, that
@@ -549,18 +553,45 @@ Off unless `cfg.multilink` is set; then every option of it is Rejected.
 - A packet is cut so that both links are done with what they hold at the same
   time (`ppp_set_line`); less than 64 octets are not split off, and a small
   packet goes whole. Empty fragments are never sent, but taken.
-- Received fragments are kept in the order of their numbers, 16384 octets and
-  64 of them, in memory from `cfg.mp_get` that goes back with `cfg.mp_put`
+- Received fragments are kept in the order of their numbers, 24576 octets and
+  128 of them, in memory from `cfg.mp_get` that goes back with `cfg.mp_put`
   when the session ends. A missing one is given up when every link has gone past it
-  (section 4.1), when the room is used up, or after 3 seconds; then a link
-  that has sent nothing meanwhile is not waited for until it does. Duplicates
+  (section 4.1), when the room is used up, or after 5 seconds; then a link
+  that has sent nothing meanwhile is not waited for until anything comes on it. Duplicates
   and numbers already given up are dropped; after 64 of those in a row the
   peer's new count is followed. Of LCP only echoes, Discard-Request and
   Protocol-Reject are taken out of fragments.
 - When a link goes, the other one carries the session on with the state it
   had. Windows 98 has its addresses on its first link only: when that one
   goes, the other one is ended.
-- No BAP or BACP (RFC 2125).
+
+## Bandwidth allocation (RFC 2125)
+
+`ppp_bap.c`, with multilink and `cfg.link_disc`. The client asks before it adds
+or drops a link; this side answers and asks for nothing itself.
+
+- LCP option 23 (Link Discriminator) is sent only to a client whose own request
+  had it, so every other client gets the same request as without this. The
+  request that has it is a second one: LCP starts again when the client's
+  option 23 arrives after ours has gone out.
+- BACP is taken when option 23 was agreed both ways on the first link and
+  `cfg.other_link` allows more than one link; else BACP and BAP are
+  Protocol-Rejected. It opens after the client's first request. Our
+  Favored-Peer is all ones where the client has called, 1 where we have, and a
+  random number with one link of each kind (4.1).
+- `cfg.bap_cb` answers Call-Request and Callback-Request; without it both are
+  Rejected. With two links up the answer is Full-Nak, and for a link type
+  other than analog Nak. A Nak never has a Link-Type option: a client may take
+  it as the wish for a new request at once.
+- Link-Drop-Query-Request is never Rejected (5.5.6): Ack when what was sent in
+  the last 10 seconds fits in three quarters of the other link's rate, Nak
+  when it does not, Full-Nak for the last link. The client ends the link.
+- `ppp_bap_called` sends Call-Status-Indication after an accepted
+  Callback-Request, with that request's identifier, until it is answered, ten
+  times at most.
+- A request with the identifier and type of the last one, within 90 seconds, is
+  a repeated one and gets the same answer again.
+- BAP goes ahead of waiting data and is never compressed or encrypted (5.5).
 
 ## Windows callers: assumed, not tested
 
@@ -625,7 +656,8 @@ the full length), `make bench` (ratios on the sample files).
   the options, who may join, equal and unequal speeds, fragments of any size,
   empty, twice, in disorder and lost, both number formats, a line that drops
   and comes back while MPPE, MPPC inside MPPE or Deflate runs, the longest
-  packet with one link and two, no memory for the fragments, and any fragments at random.
+  packet with one link and two, no memory for the fragments, and any fragments at random; and BACP and BAP:
+  each request, repeated, malformed and too early, and the status of a call.
 - `test/test_crypto.c`: the RFC 2759 and 3079 vectors (NT-Response,
   authenticator, master and session keys).
 - `test/test_mppe.c`: the RFC 3079 RC4 sample, round trips at 128/40/56-bit,

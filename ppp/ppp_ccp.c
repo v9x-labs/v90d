@@ -594,7 +594,7 @@ void comp_rx_error(ppp_bundle_t *b)
     b->rr_id = ppp_fsm_new_id(&b->ccp);
     b->rr_tries = 1;
     b->rr_timer = b->cfg.comp_reset_ms ? b->cfg.comp_reset_ms : b->ccp.restart_ms;
-    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id);
+    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id, NULL, 0);
 }
 
 /* RFC 1962 3.1: the request again, with the same identifier; when that has
@@ -607,7 +607,7 @@ void comp_reset_again(ppp_bundle_t *b)
     }
     b->rr_tries++;
     b->rr_timer = b->cfg.comp_reset_ms ? b->cfg.comp_reset_ms : b->ccp.restart_ms;
-    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id);
+    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id, NULL, 0);
 }
 
 /* An MPPE packet that could not be used. Stateful and out of step: one CCP
@@ -638,7 +638,7 @@ void mppe_rx_error(ppp_bundle_t *b)
         b->rr_id = ppp_fsm_new_id(&b->ccp);
     b->rx_wait = 1;
     b->rr_timer = b->cfg.comp_reset_ms ? b->cfg.comp_reset_ms : b->ccp.restart_ms;
-    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id);
+    tx_cp_next(b->link, PPP_PROTO_CCP, CCP_RESET_REQ, b->rr_id, NULL, 0);
 }
 
 /* Encryption required: MPPE must be up both ways within CCP's own retry

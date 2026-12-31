@@ -210,7 +210,13 @@ int srv_tun_mtu(const cfg_t *c) { return fit_mtu(c, c->mru); }
 int srv_call_mtu(const srv_t *s)
 {
     const ppp_t *p = &s->dce.ppp;
-    int peer = s->in_call && p->phase == PPP_PHASE_NETWORK && p->b->link == p ? (int)ppp_session_mru(p) : PPP_MAX_MRU;
+    const int up = s->in_call && p->phase == PPP_PHASE_NETWORK && p->b->link == p;
+    int peer = up ? (int)ppp_session_mru(p) : PPP_MAX_MRU;
+    /* a bundle takes MPPE's octets on top of the IP packet, up to its MRRU */
+    if (up && p->b->mp.mrru) {
+        peer = fit_mtu(&s->cfg, peer);
+        return peer < s->cfg.mru ? peer : s->cfg.mru;
+    }
     return fit_mtu(&s->cfg, peer < s->cfg.mru ? peer : s->cfg.mru);
 }
 
@@ -222,6 +228,10 @@ void srv_set_mtu_fn(srv_t *s, void (*fn)(void *ctx), void *ctx)
 static void ppp_phase(void *ctx, ppp_phase_t ph)
 {
     srv_t *s = ctx;
+    if (ph == PPP_PHASE_NETWORK && s->dce.ppp.b->link == &s->dce.ppp) {
+        int m = srv_call_mtu(s);
+        ppp_set_mss_max(&s->dce.ppp, m > 40 ? (unsigned)m - 40u : 0u);
+    }
     if (s->mtu_fn && (ph == PPP_PHASE_NETWORK || ph == PPP_PHASE_ESTABLISH)) s->mtu_fn(s->mtu_ctx);
 }
 
@@ -363,6 +373,16 @@ void srv_dial_of(const srv_t *s, const cfg_t *c, int port, srv_dial_t *d)
     d->fax = s->fax && c->fax_number[0] && d->service != CFG_SERVICE_SATURN && d->service != CFG_SERVICE_WEBTV;
     d->protoweb = s->protoweb_ok && (d->service == CFG_SERVICE_INTERNET || d->service == CFG_SERVICE_ARCHIVE);
     d->acts = s->clock >= 1600000000u;
+    d->far = d->service == CFG_SERVICE_SATURN || d->service == CFG_SERVICE_WEBTV ? "" : s->far_number;
+}
+
+/* the number that rings the other port, on a port whose callers dial numbers:
+ * 2, 1, 0 as tel_cfg.more */
+static int far_begins(const srv_dial_t *dl, const char *dialed)
+{
+    size_t n = strlen(dialed);
+    if (!dl->far[0] || strncmp(dl->far, dialed, n)) return 0;
+    return dl->far[n] ? 1 : 2;
 }
 
 /* the port's own number as the telephony layer takes it (tel.c, tel_dialed):
@@ -396,6 +416,7 @@ static int dc_override(const srv_dial_t *dl, const char *d, int *progress)
 static int box_more(const srv_dial_t *dl, const char *dialed)
 {
     int i, best = 0, m;
+    if (far_begins(dl, dialed) == 2) return 2;
     /* a port that takes any number (tel.h): only a WebTV port's own numbers
      * end the dialling at once there; on the others it ends on the pause */
     if (dl->service == CFG_SERVICE_WEBTV) {
@@ -405,6 +426,7 @@ static int box_more(const srv_dial_t *dl, const char *dialed)
     if (dl->service == CFG_SERVICE_SATURN || !dl->number[0]) return 0;
     m = dl->fax ? cfg_svc_number_begins(dl->cfg->fax_number, dialed) : 0;
     if (m == 2) return 2;
+    if (!m) m = far_begins(dl, dialed);
     cfg_route(dl->cfg, dialed, &best);
     if (m) best = best >= 2 ? 3 : 1;
     if (dc_override(dl, dialed, &best) >= 0) return 2;
@@ -499,6 +521,7 @@ int srv_dial_where(const srv_dial_t *dl, const char *dialed, const cfg_service_t
     char board[BBS_NUMBER_LEN + 1];
     const cfg_service_t *e;
     *own = NULL;
+    if (far_begins(dl, dialed) == 2 && !own_number(dl->number, dialed)) return SRV_TO_FAR;
     if (serial_takes(dl, dialed)) return SRV_TO_SERIAL;
     if (dl->fax && cfg_svc_number_match(dl->cfg->fax_number, dialed)) return SRV_TO_FAX;
     /* a WebTV port: every call is the box's, whatever it dialled */
@@ -517,6 +540,26 @@ int srv_dial_where(const srv_dial_t *dl, const char *dialed, const cfg_service_t
     if (dl->protoweb && cfg_svc_number_match(SRV_PROTOWEB, dialed)) return SRV_TO_PROTOWEB;
     if (dl->acts && cfg_svc_number_match(SRV_ACTS, dialed)) return SRV_TO_ACTS;
     return SRV_TO_LINE;
+}
+
+/* the settings of the port's next call */
+static const cfg_t *next_cfg(const srv_t *s) { return s->have_next ? &s->next : &s->cfg; }
+
+const char *srv_line_number(const srv_t *s) { return next_cfg(s)->line_number; }
+
+int srv_takes_login(const srv_t *s, const char *dialed)
+{
+    const cfg_t *c = next_cfg(s);
+    const cfg_service_t *own;
+    srv_dial_t dl;
+    tel_cfg t;
+    int to;
+    if (!c->multilink || c->auth == CFG_AUTH_NONE || !full_options(c, 0) || c->service == CFG_SERVICE_WEBTV) return 0;
+    srv_dial_of(s, c, 0, &dl);
+    srv_dial_tel(&dl, &t);
+    if (tel_dialed(&t, dialed) < 2) return 0;
+    to = srv_dial_where(&dl, dialed, &own);
+    return to == SRV_TO_LINE || (to == SRV_TO_OWN && (own->mode == CFG_SVC_PPP || own->mode == CFG_SVC_ARCHIVE));
 }
 
 int srv_svc_number(const srv_t *s, const char *dialed)
@@ -587,8 +630,9 @@ void srv_hangup(srv_t *s)
 int srv_can_hangup(const srv_t *s)
 {
     switch (s->tel.state) {
-    case TEL_DIALTONE: case TEL_DIALING: case TEL_CONNECTING: return 1;
+    case TEL_DIALTONE: case TEL_DIALING: case TEL_CONNECTING: case TEL_RINGOUT: return 1;
     case TEL_ANSWERED:
+        if (s->peer) return 1;
         if (s->fax && s->fax->running) return !s->hangup_sent;
         return s->in_call && !s->hangup_sent && dce_now(&s->dce)->state < DCE_CLOSING;   /* not already ending by itself */
     default: return 0;      /* on hook, or already busy tone, intercept, ended */
@@ -597,15 +641,30 @@ int srv_can_hangup(const srv_t *s)
 
 static void refresh(srv_t *s);
 
-int srv_operator_hangup(srv_t *s)
+/* a joined call is over: each end that is still off hook hears busy tone */
+static void unjoin(srv_t *s)
+{
+    srv_t *o = s->peer;
+    s->peer = NULL;
+    tel_call_ended(&s->tel);
+    if (!o || o->peer != s) return;
+    o->peer = NULL;
+    tel_call_ended(&o->tel);
+    if (o->tel.state == TEL_CONNECTING) tel_end_unanswered(&o->tel);    /* joined, and not a sample later */
+}
+
+static int end_here(srv_t *s, st_end_t why)
 {
     if (!srv_can_hangup(s)) return 0;
-    s->operator_end = 1;
-    if (s->tel.state == TEL_ANSWERED) srv_hangup(s);
+    s->ended_here = why;
+    if (s->peer) unjoin(s);
+    else if (s->tel.state == TEL_ANSWERED) srv_hangup(s);
     else tel_end_unanswered(&s->tel);
     refresh(s);
     return 1;
 }
+int srv_operator_hangup(srv_t *s) { return end_here(s, ST_END_OPERATOR); }
+int srv_line_fault(srv_t *s) { return s->tel.state != TEL_RINGOUT && end_here(s, ST_END_LINE_FAULT); }
 
 static void ip_from_caller(void *ctx, const uint8_t *pkt, size_t len)
 {
@@ -636,7 +695,7 @@ static void tel_settings(const srv_t *s, tel_cfg *t)
     t->idle_timeout_min = c->idle_timeout_min;
     t->tone_level = srv_level_rms(-13) * 181 / 128;     /* each component -13 dBm0, as a peak */
     t->seed = s->seed;
-    t->originate = s->originate;
+    t->originate = s->bench_orig;
     t->more = tel_more; t->more_ctx = (void *)s;
 }
 
@@ -738,10 +797,47 @@ static void rec_stop(srv_t *s, diagcap_cut_t why)
 void srv_set_originate(srv_t *s, int on)
 {
     tel_cfg t;
-    s->originate = on != 0;
+    s->originate = s->bench_orig = on != 0;
     tel_settings(s, &t);
     tel_reconfigure(&s->tel, &t);
 }
+
+int srv_ring(srv_t *s, const ringout_cfg *r, const char *called, const char *from, int source, int source_line)
+{
+    if (s->episode || !tel_ring(&s->tel, r)) return 0;
+    s->originate = 1; s->joined = source == ST_SRC_LINE; s->peer = NULL;
+    s->source = source; s->source_line = source_line;
+    snprintf(s->called, sizeof s->called, "%s", called);
+    snprintf(s->from, sizeof s->from, "%s", from);
+    return 1;
+}
+int srv_line(const srv_t *s) { return s->tel.state == TEL_RINGOUT ? s->tel.ringout.line : 0; }
+void srv_far_number(srv_t *s, const char *number) { snprintf(s->far_number, sizeof s->far_number, "%s", number); }
+int srv_wants_far(const srv_t *s) { return s->tel.state == TEL_CONNECTING && s->tel.far == TEL_FAR_RINGING; }
+
+void srv_join(srv_t *caller, srv_t *called)
+{
+    int i; srv_t *s;
+    for (i = 0, s = caller; i < 2; i++, s = called) {
+        memset(s->voice, 0, sizeof s->voice);
+        s->voice_at = 0; s->voice_n = SRV_VOICE;
+        s->joined = 1;
+        s->peer = i ? caller : called;
+    }
+    caller->tel.far = TEL_FAR_ANSWERED;
+}
+
+/* one sample of a joined call: what the other end said goes out, ours to it */
+static int16_t joined_tick(srv_t *s, int16_t lin)
+{
+    const unsigned room = sizeof s->voice / sizeof s->voice[0];
+    srv_t *o = s->peer;
+    int16_t out = 0;
+    if (s->voice_n) { out = s->voice[s->voice_at]; s->voice_at = (s->voice_at + 1) % room; s->voice_n--; }
+    if (o->voice_n < room) { o->voice[(o->voice_at + o->voice_n) % room] = lin; o->voice_n++; }
+    return out;
+}
+
 void srv_set_max_tx_code(srv_t *s, int code) { s->max_tx_code = code >= 1 && code <= 31 ? code : 0; }
 void srv_set_heavy_slot(srv_t *s, int *slot) { s->heavy_slot = slot; }
 
@@ -785,6 +881,20 @@ void srv_set_login_check(srv_t *s, srv_login_fn fn, void *ctx)
 {
     s->login_fn = fn; s->login_ctx = ctx;
 }
+
+void srv_set_callback(srv_t *s, int (*fn)(void *ctx, srv_t *s, const char *user, ppp_callback_t *cb),
+                      int (*to)(void *ctx, srv_t *s, const char *number), void *ctx)
+{
+    s->back_fn = fn; s->back_to = to; s->back_ctx = ctx;
+}
+static int back_check(void *ctx, const char *user, ppp_callback_t *cb) { srv_t *s = ctx; return s->back_fn(s->back_ctx, s, user, cb); }
+static int back_where(void *ctx, const char *number) { srv_t *s = ctx; return s->back_to(s->back_ctx, s, number); }
+
+void srv_set_bap(srv_t *s, void (*fn)(void *ctx, srv_t *s, const ppp_bap_request_t *q, ppp_bap_answer_t *a), void *ctx)
+{
+    s->bap_fn = fn; s->bap_ctx = ctx;
+}
+static void bap_ask(void *ctx, const ppp_bap_request_t *q, ppp_bap_answer_t *a) { srv_t *s = ctx; s->bap_fn(s->bap_ctx, s, q, a); }
 
 void srv_set_pair(srv_t *a, srv_t *b, const uint8_t mac[6], void (*swap)(void))
 {
@@ -1147,6 +1257,13 @@ int srv_host_answer(srv_t *s, void (*narrow)(void *ctx, dce_cfg_t *c), void *ctx
     return 0;
 }
 
+void srv_host_called(srv_t *s, void (*narrow)(void *ctx, dce_cfg_t *c), void *ctx)
+{
+    if (s->tel.state != TEL_RINGOUT) return;
+    s->host_narrow = narrow; s->host_ctx = ctx;
+    s->host = SRV_HOST_UP;
+}
+
 void srv_host_hangup(srv_t *s)
 {
     if (s->in_call) srv_hangup(s);
@@ -1391,12 +1508,19 @@ static void call_ppp_options(srv_t *s, dce_cfg_t *d, int bbs)
     /* the owner's check of each login first (RADIUS), but never of a WebTV
      * box's built-in one, which any name and password pass */
     if (!s->webtv) d->ppp.check_cb = login_check;
+    s->rad_service = 0; s->rad_back[0] = s->rad_back_id[0] = 0;
+    if (s->back_fn && !s->webtv && !for_console(c)) {
+        d->ppp.callback = c->callback && !s->originate;
+        d->ppp.callback_cb = back_check; d->ppp.callback_to = back_where;
+    }
     s->rad_links = 0; s->with_call = 0;
     if (c->multilink && enc && s->mate) {
         d->ppp.multilink = 1;
         d->ppp.disc_n = s->disc_n; memcpy(d->ppp.disc, s->disc, s->disc_n);
         d->ppp.other_link = mate_link; d->ppp.took_over = mate_gone;
         d->ppp.mp_get = malloc; d->ppp.mp_put = free;
+        d->ppp.caller = s->originate != 0;
+        if (s->bap_fn) { d->ppp.link_disc = (uint16_t)s->line_bit; d->ppp.bap_cb = bap_ask; }
     }
     d->ppp.trace = s->ppp_trace;
 }
@@ -1442,7 +1566,7 @@ static void call_over(srv_t *s)
     linerep_end(&s->linerep, &s->report, &s->status, &s->dce, &s->ds);
     heavy_release(s);
     callspec_end(&s->spec);
-    s->operator_ended = s->operator_end;
+    s->last_ended_here = s->ended_here;
     s->in_call = 0; s->host = SRV_HOST_NONE;
     if (s->mtu_fn) s->mtu_fn(s->mtu_ctx);
 }
@@ -1491,6 +1615,7 @@ static void call_start(srv_t *s)
     s->call_start = s->clock; s->call_s = 0; s->ppp_up_once = 0; s->ppp_from_s = 0;
     s->fax_call = s->protoweb = s->webtv = 0;
     s->with_call = 0;
+    if (s->joined) { memset(&s->ds, 0, sizeof s->ds); s->hangup_sent = 0; return; }
     if (to == SRV_TO_FAX) { fax_start(s); return; }
     s->webtv = to == SRV_TO_WEBTV && !host;
     bbs = to == SRV_TO_BBS;
@@ -1604,9 +1729,15 @@ static void refresh(srv_t *s)
     const dce_status_t *d = &s->ds;
     switch (s->tel.state) {
     case TEL_ONHOOK: st->line = ST_LINE_IDLE; break;
-    case TEL_ANSWERED: st->line = s->in_call && d->modem_connected ? ST_LINE_CONNECTED : ST_LINE_TRAINING; break;
+    case TEL_RINGOUT: st->line = ST_LINE_RUNG; break;
+    case TEL_ANSWERED: st->line = s->joined ? ST_LINE_JOINED : s->in_call && d->modem_connected ? ST_LINE_CONNECTED : ST_LINE_TRAINING; break;
     case TEL_ENDED: st->line = ST_LINE_HANGUP; break;
-    default: st->line = ST_LINE_RINGING; break;         /* dialling, ringing tone, busy and the like */
+    case TEL_DIALTONE: st->line = ST_LINE_DIALTONE; break;
+    case TEL_DIALING: st->line = ST_LINE_DIALLING; break;
+    case TEL_CONNECTING: st->line = ST_LINE_RINGING; break;
+    case TEL_BUSY: st->line = ST_LINE_BUSY; break;
+    case TEL_INTERCEPT: st->line = ST_LINE_WRONG; break;
+    case TEL_TIMEOUT: st->line = ST_LINE_NO_NUMBER; break;
     }
     st->can_hang_up = srv_can_hangup(s);
     st->ml_lines = 0; st->ml_down_bps = st->ml_up_bps = 0;
@@ -1741,11 +1872,21 @@ static void episode_end(srv_t *s)
         h.tel_result = s->tel.was_busy ? ST_TEL_BUSY : s->tel.was_wrong ? ST_TEL_WRONG_NUMBER : ST_TEL_ABANDONED;
         h.end = ST_END_NONE;
     }
-    if (s->operator_end) {      /* hung up from the web page: whatever followed is the effect of that */
-        h.tel_result = s->tel.answered_this ? ST_TEL_ANSWERED : ST_TEL_OPERATOR;
-        h.end = ST_END_OPERATOR;
-        s->operator_end = 0;
+    if (s->tel.rung_this) {
+        h.outgoing = 1; h.source = s->source; h.source_line = s->source_line;
+        memcpy(h.dialed, s->called, sizeof h.dialed); memcpy(h.from, s->from, sizeof h.from);
+        if (!s->tel.answered_this) h.tel_result = s->tel.end == TEL_END_NO_ANSWER ? ST_TEL_NO_ANSWER : ST_TEL_ABANDONED;
     }
+    if (s->joined && s->tel.answered_this) { h.tel_result = ST_TEL_JOINED; h.end = s->tel.end == TEL_END_CALLER ? ST_END_CALLER_HANGUP : ST_END_LOCAL; }
+    if (s->ended_here) {        /* whatever followed is the effect of that */
+        h.tel_result = s->tel.answered_this ? ST_TEL_ANSWERED : s->ended_here == ST_END_OPERATOR ? ST_TEL_OPERATOR : ST_TEL_ABANDONED;
+        h.end = s->ended_here;
+        s->ended_here = ST_END_NONE;
+    }
+    h.link_port = s->link_port; h.link_call = s->link_call;
+    h.back_state = s->back_state; h.back_why = s->back_why; h.back_line = s->back_line; h.back_try = s->back_try;
+    memcpy(h.back_user, s->back_user, sizeof h.back_user);
+    s->link_port = 0; s->link_call = 0; s->back_state = s->back_why = s->back_line = 0; s->back_try = 0; s->back_user[0] = 0;
     h.ml_line = s->tel.answered_this && s->with_call ? 3 - s->line_bit : 0;
     status_add_call(&s->status, &h);
 }
@@ -1767,6 +1908,7 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         if (ts == TEL_CONNECTING) {
             const cfg_service_t *own, *e = select_route(s);
             const int to = where(s, &own);
+            if (to == SRV_TO_FAR) { s->tel.far = TEL_FAR_RINGING; s->joined = 1; }
             s->host_only = to == SRV_TO_SERIAL;
             s->profile_v22 = 0;
             if (e) apply_route(s, e);
@@ -1785,17 +1927,19 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
              * one is made ready from now on (prep_step) */
             s->prep = 1; s->prep_credit = 0;
             s->spec_last = 0;
-            s->operator_end = 0;
+            s->ended_here = ST_END_NONE;
         }
         if (ts != TEL_ONHOOK) s->episode = 1;
         if (ts == TEL_ONHOOK && s->episode) {
             episode_end(s);
             s->radius_route = s->tunnel_call = s->forward_login = 0;
             s->tel.hold_answer = 0;
+            s->originate = s->bench_orig; s->joined = 0;
             s->episode = 0;
             if (s->have_next) adopt(s, &s->next);
         }
-        if (ts != TEL_CONNECTING && ts != TEL_ANSWERED) { s->host = SRV_HOST_NONE; s->host_only = 0; }
+        if (ts != TEL_CONNECTING && ts != TEL_ANSWERED && ts != TEL_RINGOUT) { s->host = SRV_HOST_NONE; s->host_only = 0; }
+        if (s->peer && ts != TEL_ANSWERED && ts != TEL_CONNECTING) unjoin(s);
         s->last_tel = ts;
         refresh(s);
     }
@@ -1848,6 +1992,9 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
         }
         if (!s->dce.away) callspec_watch(&s->spec, dce_now(&s->dce)->state);
         linerep_sample(&s->linerep, lin, out, alaw);
+    } else if (s->peer && ts == TEL_ANSWERED) {
+        out = v90m_g711_encode(alaw, joined_tick(s, lin));
+        if (s->tel.want_hangup) unjoin(s);
     } else if (s->fax && s->fax->running) {
         int16_t x;
         if (s->tel.want_hangup) srv_hangup(s);
@@ -1882,9 +2029,10 @@ uint8_t srv_tick_lin(srv_t *s, int offhook, int16_t lin)
             if (s->link == SRV_LINK_MENU && s->ds.state == DCE_ONLINE && !s->ds.raw) {
                 s->link = SATURN_NONE; s->ppp_from_s = s->call_s;
             }
-            if (s->link == SATURN_NONE && !s->originate && !s->ppp_up_once && s->call_s - s->ppp_from_s >= SRV_LOGIN_MAX_S)
+            if (s->link == SATURN_NONE && !s->bench_orig && !s->ppp_up_once && s->call_s - s->ppp_from_s >= SRV_LOGIN_MAX_S)
                 srv_hangup(s);
         }
+        if (s->joined && ts == TEL_ANSWERED) { s->call_s++; tel_activity(&s->tel); }
         if (s->fax && s->fax->running) { s->call_s++; tel_activity(&s->tel); }
         refresh(s);
     }
