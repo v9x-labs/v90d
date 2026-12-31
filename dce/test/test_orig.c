@@ -6,6 +6,7 @@
 #include <math.h>
 #include "test.h"
 #include "dce.h"
+#include "v90modem_priv.h"
 #include "v32line.h"
 
 #define FS 8000
@@ -206,6 +207,120 @@ static void detection(int t400_ms, uint32_t min, uint32_t max)
     CHECK(took >= min && took <= max);
 }
 
+/* V.90 and V.92 called as the digital modem (dce_cfg_t.v90_digital): the box
+ * O sends codewords, the answerer A is the analogue modem of
+ * v90m_set_v90_sides, or offers what `answers` says. A digital line of 5 ms
+ * each way. want: the modulation both must reach; limits: ceilings of the
+ * box, max_tx_code: its power code; again: a retrain asked for by the box,
+ * then one by A. A rounds what it sends to G.711 values, which counts in
+ * V.92 upstream: rx_linear is 0 for V.92, 1 for the rest */
+#define LAG 40
+static int detecting;                   /* the box ran V.42's detection phase (ODP) */
+typedef struct { const char *what; unsigned calls, answers; int digital, analog, alaw, want, max_down, max_up, max_tx_code, again; } pcm_t;
+static int pcm_run(long samples, int until_online)
+{
+    static int16_t to_o[LAG], to_a[LAG];
+    static unsigned at;
+    uint8_t cw;
+    if (!until_online && !samples) { memset(to_o, 0, sizeof to_o); memset(to_a, 0, sizeof to_a); return 0; }
+    for (; samples > 0; samples--, at = (at + 1) % LAG) {
+        int16_t o = to_o[at], a = to_a[at];
+        if (!dce_tick_lin(&O, o, &cw)) return 0;
+        to_a[at] = v90m_g711_decode(O.cfg.alaw, cw);
+        if (O.line.now.v42_on && v90m_ec_state(O.line.v42) == V90M_EC_DETECT) detecting = 1;
+        if (!dce_tick_lin(&A, a, &cw)) return 0;
+        to_o[at] = v90m_g711_decode(O.cfg.alaw, cw);
+        if (until_online && O.line.now.state == DCE_ONLINE && A.line.now.state == DCE_ONLINE) return 1;
+    }
+    return !until_online;
+}
+static void pcm_octets(const char *when)
+{
+    static uint8_t up[400], down[400];
+    unsigned i;
+    long n;
+    for (i = 0; i < sizeof up; i++) { up[i] = (uint8_t)(i * 7 + 1); down[i] = (uint8_t)(i * 13 + 5); }
+    s_orig.n = s_ans.n = 0;
+    dce_raw_write(&O, up, sizeof up); dce_raw_write(&A, down, sizeof down);
+    for (n = 0; n < 500 && (s_orig.n < sizeof down || s_ans.n < sizeof up); n++) (void)pcm_run(MS(10), 0);
+    printf("    %s: %zu and %zu octets\n", when, s_orig.n, s_ans.n);
+    CHECK(s_orig.n == sizeof down && !memcmp(s_orig.got, down, sizeof down));
+    CHECK(s_ans.n == sizeof up && !memcmp(s_ans.got, up, sizeof up));
+}
+static void pcm_call(const pcm_t *k)
+{
+    dce_cfg_t oc, ac;
+    dce_status_t so, sa;
+    dce_neg_t n;
+    uint32_t took;
+    int i, pcm = k->want != V90M_CONN_V34;
+    dce_cfg_default(&oc); dce_cfg_default(&ac);
+    oc.originate = 1; oc.v90_digital = k->digital; oc.modulations = k->calls; oc.raw_rx = rx_orig; oc.raw_ec = 1;
+    oc.rx_linear = k->want != V90M_CONN_V92; oc.alaw = ac.alaw = k->alaw;
+    oc.max_down = k->max_down; oc.max_up = k->max_up; oc.max_tx_code = k->max_tx_code;
+    ac.modulations = k->answers; ac.raw_rx = rx_ans; ac.raw_ec = 1;
+    memset(&O, 0, sizeof O); memset(&A, 0, sizeof A);
+    dce_init(&O, &oc); dce_init(&A, &ac);
+    if (k->analog) CHECK_EQ_I(v90m_set_v90_sides(A.line.modem, V90M_V90_ANALOG), V90M_OK);
+    (void)pcm_run(0, 0); detecting = 0;
+    i = pcm_run(MS(40000), 1);
+    dce_get_status(&O, &so); dce_get_status(&A, &sa); dce_get_neg(&O, &n);
+    took = O.line.now.online_ms ? 0 : O.line.now.call_ms - O.line.now.connect_ms;
+    printf("  %s: %s, sends %d, receives %d bit/s; the answerer %s, %d / %d; error control %d, CM's PCM octet %02x, JM's %02x, V.42 %u ms\n",
+           k->what, v90m_conn_name((v90m_conn)so.modulation), so.bitrate, so.rx_bitrate,
+           v90m_conn_name((v90m_conn)sa.modulation), sa.bitrate, sa.rx_bitrate, so.error_control, n.cm_pcm, n.jm_pcm, (unsigned)took);
+    CHECK_EQ_I(i, 1);
+    if (!i) return;
+    CHECK_EQ_I(so.modulation, k->want); CHECK_EQ_I(sa.modulation, k->want);
+    CHECK_EQ_I(so.bitrate, sa.rx_bitrate); CHECK_EQ_I(so.rx_bitrate, sa.bitrate);
+    CHECK_EQ_I(so.error_control, 1); CHECK_EQ_I(sa.error_control, 1);
+    CHECK_EQ_I(n.used_v8, 1);
+    CHECK_EQ_I(detecting, k->want != V90M_CONN_V92);        /* V.92 9.3.1: none between two V.92 modems with LAPM */
+    CHECK_EQ_I(n.jm_pcm, pcm ? V90M_V8_PCM_ANALOG : 0);
+    if (pcm) {
+        CHECK(so.bitrate > 33600); CHECK(so.rx_bitrate <= (k->want == V90M_CONN_V92 ? 48000 : 33600));
+        CHECK_EQ_I(n.cm_pcm, V90M_V8_PCM_DIGITAL);
+        CHECK_EQ_I(v90m__answer(O.line.modem)->cfg.rx_linear, oc.rx_linear);
+    }
+    if (k->max_down) CHECK(so.bitrate <= k->max_down);
+    if (k->max_up) CHECK(so.rx_bitrate <= k->max_up);
+    if (pcm && k->max_tx_code) CHECK_EQ_I(v90m__orig(A.line.modem)->e.v90.p2.info0d.max_tx_power, k->max_tx_code);
+    pcm_octets("data");
+    for (i = 0; i < 2 * k->again; i++) {
+        CHECK_EQ_I(v90m_retrain(i ? A.line.modem : O.line.modem), V90M_OK);
+        CHECK_EQ_I(pcm_run(MS(20000), 0), 1);
+        dce_get_status(&O, &so); dce_get_status(&A, &sa);
+        CHECK_EQ_I(O.line.now.moving, 1); CHECK_EQ_I(so.modulation, k->want); CHECK_EQ_I((int)so.retrains, i + 1);
+        CHECK(so.bitrate > 33600); CHECK_EQ_I(so.bitrate, sa.rx_bitrate);
+        pcm_octets(i ? "after a retrain of the answerer's" : "after a retrain of the box's");
+    }
+    if (k->again) {
+        CHECK_EQ_I(v90m_renegotiate(O.line.modem), V90M_OK);
+        CHECK_EQ_I(pcm_run(MS(5000), 0), 1);
+        CHECK_EQ_I(O.line.now.moving, 1); CHECK_EQ_I(O.line.now.modulation, k->want);
+        pcm_octets("after a rate renegotiation of the box's");
+    }
+}
+static void pcm_calls(void)
+{
+#define M34 (V90M_MOD_V34 | V90M_MOD_V22)
+#define M90 (M34 | V90M_MOD_V90)
+#define M92 (M90 | V90M_MOD_V92)
+    static const pcm_t k[] = {
+        { "V.90, mu-law", M90, M90, 1, 1, 0, V90M_CONN_V90, 0, 0, 0, 1 },
+        { "V.90, A-law", M90, M90, 1, 1, 1, V90M_CONN_V90, 0, 0, 0, 0 },
+        { "V.92, mu-law", M92, M92, 1, 1, 0, V90M_CONN_V92, 0, 0, 0, 1 },
+        { "V.92, A-law", M92, M92, 1, 1, 1, V90M_CONN_V92, 0, 0, 0, 0 },
+        { "V.92 offered, a V.90 answerer", M92, M90, 1, 1, 0, V90M_CONN_V90, 0, 0, 0, 0 },
+        { "V.90, ceilings of 44000 and 24000, power code 27", M90, M90, 1, 1, 0, V90M_CONN_V90, 44000, 24000, 27, 0 },
+        { "V.92 offered, a V.34 answerer, mu-law", M92, M34, 1, 0, 0, V90M_CONN_V34, 0, 0, 0, 0 },
+        { "V.92 offered, a V.34 answerer, A-law", M92, M34, 1, 0, 1, V90M_CONN_V34, 0, 0, 0, 0 },
+        { "V.92 offered, a digital answerer", M92, M92, 1, 0, 0, V90M_CONN_V34, 0, 0, 0, 0 },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) pcm_call(&k[i]);
+}
+
 int main(void)
 {
     int fit, min;
@@ -233,5 +348,6 @@ int main(void)
     twin = 1;
     call(V90M_MOD_V34 | V90M_MOD_V22 | V90M_MOD_V21, 1, "V.34, a twin made by dce_init_zeroed");
     twin = 0;
+    pcm_calls();
     T_REPORT("dce_orig");
 }

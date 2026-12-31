@@ -122,6 +122,7 @@ typedef struct {
     int      plain;            /* octets without error control: start-stop at once */
     uint32_t flush_ms, release_ms;
     int      mnp5;
+    int      v90_digital;
 } dce_line_cfg_t;
 
 /* the link's changes, as the owner is told */

@@ -110,9 +110,12 @@ typedef struct {
      * first (chat's CR after CONNECT) goes to PPP with its first frame. */
     int      ppp_detect;
     /* bench: the box calls (the modem on the port was told ATA): the
-     * modem in the calling role (V.34, V.32bis, V.22bis, V.22, V.21 so far) and V.42
-     * as the originator */
+     * modem in the calling role and V.42 as the originator */
     int      originate;
+    /* calling on a line that is digital up to our codec: V.90 and V.92 as
+     * the digital modem, the side that sends codewords. 0 = as the analogue
+     * modem. Answering, always the digital modem */
+    int      v90_digital;
     /* closing sequence limits, ms; 0 = the defaults in brackets */
     uint32_t flush_ms;         /* wait for PPP's last frames to go out [5000] */
     uint32_t release_ms;       /* wait for the answer to DISC [3000] */

@@ -88,7 +88,7 @@ FUZZ_SRC_fz_settings := $(LIB_SRC)
 FUZZ_SRC_fz_vpn      := vpn.c
 FUZZ_DEPS            := $(GEN_HDR) $(LIB_HDR)
 FUZZ_MAX_fz_httpd    := 12288
-FUZZ_MAX_fz_config   := 17408
+FUZZ_MAX_fz_config   := 17920
 FUZZ_MAX_fz_settings := 8193
 FUZZ_MAX_fz_vpn      := 12288
 include ../test/fuzz.mk

@@ -447,6 +447,9 @@ static void v42_start(dce_line_t *d, int odp_bypass)
          * not the bit-transparent stream LAPM needs. v42ec has no "start in
          * start-stop mode" switch; the shortest detection phase does it. */
         vc.detect = 1; vc.fallback = 1; vc.t400_ms = 1;
+    } else if (odp_bypass && vc.originator) {
+        /* V.92 9.3.1, calling: no ODP is sent, V.42 begins with its XID or SABME */
+        vc.detect = 0;
     } else if (odp_bypass && vc.detect && vc.t400_ms < ODP_BYPASS_MS) {
         /* V.92 9.3.1: the caller sends no ODP and goes straight to its XID
          * or SABME. The detection phase here takes flags or a frame without
@@ -856,6 +859,8 @@ void dce_line_init_zeroed(dce_line_t *d, const dce_line_cfg_t *cfg, const dce_ow
         d->now.end_reason = DCE_END_NO_CARRIER;
         return;
     }
+    if (cfg->originate && cfg->v90_digital && (cfg->modulations & V90M_MOD_V90))
+        (void)v90m_set_v90_sides(d->modem, V90M_V90_DIGITAL);
 #ifdef LINE_GROUPS
     (void)v90m_set_bit_groups(d->modem, line_getbits, line_putbits);
 #endif

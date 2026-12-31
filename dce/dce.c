@@ -357,7 +357,7 @@ void dce_init_zeroed(dce_t *d, const dce_cfg_t *cfg)
         .rx_linear = cfg->rx_linear, .max_tx_code = cfg->max_tx_code, .v42 = cfg->v42,
         .fixed_timers = cfg->fixed_timers, .originate = cfg->originate,
         .plain = cfg->raw_rx && !cfg->raw_ec, .flush_ms = cfg->flush_ms, .release_ms = cfg->release_ms,
-        .mnp5 = cfg->mnp5
+        .mnp5 = cfg->mnp5, .v90_digital = cfg->v90_digital
     };
     d->cfg = *cfg;
     dce_line_init_zeroed(&d->line, &c, &OWNER, d);

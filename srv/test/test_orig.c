@@ -142,8 +142,8 @@ static void terbo_call(int terbo, int v32, int want)
     }
     CHECK(status_render_calls(only, text, sizeof text) > 0);
     {
-        char want_row[64];
-        snprintf(want_row, sizeof want_row, "dialed, %d / %d bit/s\">%s</td>", want, want, want_name);
+        char want_row[160];
+        snprintf(want_row, sizeof want_row, "dialed, %d / %d bit/s\">%s<br><small>%d / %d</small></td>", want, want, want_name, want, want);
         CHECK(strstr(text, want_row) != NULL);
     }
     v90m_destroy(am); v90m_async_destroy(ta);
@@ -189,8 +189,71 @@ static void test_orig_masks(void)
     printf("  calling masks: %08x; vfc, terbo, hst each add its bit\n", off);
 }
 
+/* the box calls an answerer with V.90 (V.92 too) as the analogue modem, or
+ * V.34 alone: what it offers, its rates each way, and how the page, the
+ * log and the JSON name them. A digital line, the far end dce answering */
+static size_t far_n;
+static void far_rx(void *ctx, const uint8_t *o, size_t n) { (void)ctx; (void)o; far_n += n; }
+static void pcm_call(int v92, unsigned answers, int alaw, int want, const char *name)
+{
+    static dce_t F;
+    static char text[8192];
+    const status_t *only[STATUS_PORTS] = { &S.status, NULL, NULL };
+    int pcm = want != ST_MOD_V34, down, up, ec_at_connect = -1;
+    dce_cfg_t fc; cfg_t c; const st_call_t *h; char line[96];
+    int16_t rx = 0; uint8_t cw; long n, connected_at = -1;
+    cfg_default(&c);
+    c.v92 = v92; if (alaw) c.law = CFG_LAW_ALAW;
+    memset(&S, 0, sizeof S); memset(&F, 0, sizeof F);
+    srv_init(&S, &c, 3, lan_rx, NULL);
+    /* the analogue modem rounds what it sends to G.711 values, so V.92 is not received as from a linear codec */
+    srv_set_rx_linear(&S, want != ST_MOD_V92);
+    srv_set_originate(&S, 1);
+    dce_cfg_default(&fc);
+    fc.modulations = answers; fc.alaw = alaw; fc.raw_rx = far_rx; fc.raw_ec = 1;
+    dce_init(&F, &fc);
+    if (answers & V90M_MOD_V90) CHECK_EQ_I(v90m_set_v90_sides(F.line.modem, V90M_V90_ANALOG), V90M_OK);
+    /* on for 2 s: the status is a second's, V.42 may still be starting in the first */
+    for (n = 0; n < MS(40000) && (connected_at < 0 || n < connected_at + MS(2000)); n++) {
+        uint8_t tx = srv_tick_lin(&S, 1, rx);
+        if (!dce_tick_lin(&F, v90m_g711_decode(alaw, tx), &cw)) break;
+        rx = v90m_g711_decode(alaw, cw);
+        if (connected_at < 0 && S.status.line == ST_LINE_CONNECTED) { connected_at = n; ec_at_connect = S.ds.error_control; }
+    }
+    down = (int)S.status.down_bps; up = (int)S.status.up_bps;
+    printf("  %s, %s: the box called, connected at %.2f s, down %d, up %d bit/s, error control then %d\n", name, alaw ? "A-law" : "mu-law",
+           connected_at / (double)FS, down, up, ec_at_connect);
+    CHECK(connected_at > 0);
+    CHECK_EQ_I(S.dce.cfg.originate, 1); CHECK_EQ_I(S.dce.cfg.alaw, alaw);
+    CHECK((S.dce.cfg.modulations & V90M_MOD_V90) != 0);
+    CHECK_EQ_I((S.dce.cfg.modulations & V90M_MOD_V92) != 0, v92);
+    CHECK_EQ_I(S.status.modulation, want);
+    CHECK_EQ_I(down, F.line.now.rx_bitrate); CHECK_EQ_I(up, F.line.now.bitrate);
+    CHECK_EQ_I(S.ds.error_control, 1);
+    if (pcm) { CHECK(down > 33600); CHECK(down > up); }
+    CHECK(status_render_json(&S.status, text, sizeof text) > 0);
+    snprintf(line, sizeof line, "\"down_bps\":%d,\"up_bps\":%d,", down, up);
+    CHECK(strstr(text, line) != NULL);
+    CHECK(strstr(text, want == ST_MOD_V92 ? "\"modulation\":\"v92\"," : pcm ? "\"modulation\":\"v90\"," : "\"modulation\":\"v34\",") != NULL);
+    /* hung up at the far end: the record the server keeps */
+    for (n = 0; n < MS(2000); n++) srv_tick_lin(&S, 0, 0);
+    h = status_call(&S.status, 0);
+    CHECK(h != NULL);
+    if (!h) return;
+    CHECK_EQ_I(h->modulation, want);
+    CHECK_EQ_I((int)h->down_bps, down); CHECK_EQ_I((int)h->up_bps, up);
+    CHECK(status_render_call_log(only, 1, 1, 0, text, sizeof text) > 0);
+    snprintf(line, sizeof line, "\nModulation chosen: %s\n", name);
+    CHECK(strstr(text, line) != NULL);
+    CHECK_EQ_I(h->neg.cm_pcm, V90M_V8_PCM_DIGITAL); CHECK_EQ_I(h->neg.jm_pcm, pcm ? V90M_V8_PCM_ANALOG : 0);
+    CHECK(status_render_calls(only, text, sizeof text) > 0);
+    snprintf(line, sizeof line, ">%s<br><small>%d / %d</small>", name, down, up);
+    CHECK(strstr(text, line) != NULL);
+}
+
 int main(void)
 {
+    const unsigned v34 = V90M_MOD_V34 | V90M_MOD_V22, v90 = v34 | V90M_MOD_V90;
     test_orig_masks();
     call(V8_MOD_V22 | V8_MOD_V21, ST_MOD_V22BIS, ANS_MOD_V22BIS, "a V.22bis answerer");
     call(V8_MOD_V34 | V8_MOD_V32 | V8_MOD_V22 | V8_MOD_V21, ST_MOD_V34, ANS_MOD_V34, "a V.34 answerer");
@@ -198,5 +261,11 @@ int main(void)
     terbo_call(0, 0, 14400);
     terbo_call(1, 1, 9600);         /* (libv90modem 0.8.14) a V.32 modem: V.32, terbo offered or not */
     terbo_call(0, 1, 9600);
+    pcm_call(0, v90, 0, ST_MOD_V90, "V.90");
+    pcm_call(0, v90, 1, ST_MOD_V90, "V.90");
+    pcm_call(1, v90 | V90M_MOD_V92, 0, ST_MOD_V92, "V.92");
+    pcm_call(1, v90 | V90M_MOD_V92, 1, ST_MOD_V92, "V.92");
+    pcm_call(1, v34, 0, ST_MOD_V34, "V.34");
+    pcm_call(1, v34, 1, ST_MOD_V34, "V.34");
     T_REPORT("srv_orig");
 }

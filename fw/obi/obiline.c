@@ -290,7 +290,7 @@ static ps_bus bus0;
 
 static int bring_up(void)
 {
-    slic_cfg cfg = { SLIC_PCM_LINEAR, 0, 0 };
+    slic_cfg cfg = { SLIC_PCM_LINEAR, 0, 0, SLIC_BOARD_PUBLISHED };
     slic_info info;
     int r;
     memset(&info, 0, sizeof info);

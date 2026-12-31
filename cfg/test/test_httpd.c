@@ -2095,7 +2095,7 @@ static void test_two_ports(void)
         CHECK(strstr(resp, "<td>FXO</td>") != NULL && strstr(resp, "/calls/log?port=3&amp;call=1\"") != NULL);
         len = exchange("GET /calls/log?port=3&call=1 HTTP/1.0\r\n\r\n", resp, sizeof resp);
         CHECK(parse_resp(resp, len, &r) && r.code == 200);
-        CHECK(strstr(resp, "Dial-out modem (FXO), call 1, ") != NULL && strstr(resp, " UTC\nDialed: 5000\nResult: dialed\n") != NULL);
+        CHECK(strstr(resp, "Dial-out modem (FXO), call 1, ") != NULL && strstr(resp, " UTC\nCall: 5000\nResult: dialed\n") != NULL);
         CHECK_EQ_I(code_of("GET /calls/log?port=4&call=1 HTTP/1.0\r\n\r\n"), 404);
         httpd_status_fxo(&H, NULL);
     }
@@ -2523,6 +2523,12 @@ static void test_pages(void)
     CHECK_EQ_I(post_to("/line", "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n", "rings=5"), 303);
     CHECK(strstr(resp, "\r\nLocation: /line?saved=1\r\n") != NULL);
     CHECK_EQ_I(C.rings, 5);
+    /* the ring frequency, and one that there is not */
+    CHECK_EQ_I(post_to("/line", "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n", "ring_frequency=25"), 303); CHECK_EQ_I(C.ring_25hz, 1);
+    len = exchange("GET /line HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n", resp, sizeof resp);
+    CHECK(strstr(resp, "<option value=\"25\" selected>25 Hz") != NULL);
+    CHECK_EQ_I(post_to("/line", "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n", "ring_frequency=30"), 400); CHECK_EQ_I(C.ring_25hz, 1);
+    CHECK_EQ_I(post_to("/line", "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n", "ring_frequency=20"), 303); CHECK_EQ_I(C.ring_25hz, 0);
     len = exchange("GET /line?saved=1 HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n", resp, sizeof resp);
     CHECK(strstr(resp, "<p><b>Settings saved.</b></p>") != NULL && strstr(resp, "action=\"/line\"") != NULL);
     CHECK_EQ_I(post_to("/network", "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n", "gateway=192.168.1.1&lan=static"), 303);
@@ -2844,6 +2850,45 @@ static void test_in_call(void)
     now = was;
     fixture();
     httpd_on_save(&H, on_save, &sv);
+}
+
+/* the Calling page's Dial form: the checks of /hangup, then the owner */
+static int rung;
+static const char *dial_it(void *ctx, const char *number, int from)
+{
+    CHECK(ctx == &rung);
+    if (from == 2) { CHECK(!strcmp(number, "*202#")); return "The line is in use."; }
+    CHECK(!strcmp(number, "201")); rung++;
+    return NULL;
+}
+static void test_ring(void)
+{
+    cfg_t before = C; static status_t two; char hdr[400];
+    const char *here = "Host: 192.168.1.2\r\nOrigin: http://192.168.1.2\r\n";
+    fixture();
+    CHECK_EQ_I(code_of("GET /calling/dial HTTP/1.0\r\nHost: 192.168.1.2\r\n\r\n"), 405);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=0"), 409);       /* nobody rings */
+    httpd_on_dial(&H, dial_it, &rung);
+    CHECK_EQ_I(post_to("/calling/dial", "Origin: http://evil.example\r\nHost: 192.168.1.2\r\n", "number=201&from=0"), 403);
+    strcpy(C.admin_password, "pw");
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=0"), 401);
+    CHECK_EQ_I(rung, 0);
+    snprintf(hdr, sizeof hdr, "%s%s", here, basic("admin", "pw"));
+    CHECK_EQ_I(post_to("/calling/dial", hdr, "number=201&from=0"), 303);
+    CHECK(strstr(resp, "\r\nLocation: /calling\r\n") != NULL); CHECK_EQ_I(rung, 1);
+    C = before; fixture(); httpd_on_dial(&H, dial_it, &rung);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201&from=2"), 400);       /* one port */
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, ""), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=2a1&from=0"), 400); CHECK(strstr(resp, "up to 15 digits") != NULL);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=1234567890123456&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201%2&from=0"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=201"), 400);
+    CHECK_EQ_I(post_to("/calling/dial", here, "from=0&number=201"), 400);
+    status_init(&two); httpd_status2(&H, &two);
+    CHECK_EQ_I(post_to("/calling/dial", here, "number=*20+2%23&from=2"), 409); CHECK(strstr(resp, "The line is in use.") != NULL);
+    CHECK_EQ_I(rung, 1);
+    fixture(); httpd_on_save(&H, on_save, &sv);
 }
 
 /* ---- the Firmware page: shown here, its two posts handed on ---------------- */
@@ -3973,6 +4018,7 @@ int main(void)
     test_logout_guard();
     test_restart();
     test_hangup();
+    test_ring();
     test_in_call();
     test_firmware();
     test_pages();

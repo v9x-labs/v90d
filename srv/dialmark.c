@@ -77,6 +77,7 @@ static cause_t goes(const line_t *l, const char *dialed)
     int i, to = srv_dial_where(&l->dial, dialed, &own);
     switch (to) {
     case SRV_TO_OWN: w.by = SETTINGS_BY_OWN; w.index = (int)(own - l->c->services); w.number = own->number; break;
+    case SRV_TO_FAR: w.by = SETTINGS_BY_FAR; w.index = !l->line; w.number = l->dial.far; break;
     case SRV_TO_FAX: w.by = SETTINGS_BY_FAX; w.index = 0; w.number = l->c->fax_number; break;
     case SRV_TO_LIST:
         w.by = SETTINGS_BY_LIST;
@@ -193,6 +194,7 @@ static int single(const line_t *l, const char *d)
     /* a pattern of the serial port leaves out the other line's number */
     if (l->dial.serial && l->dial.other[0] && cfg_svc_number_begins(l->dial.other, d)) return 1;
     if (l->c->fax_number[0] && cfg_svc_number_begins(l->c->fax_number, d)) return 1;
+    if (l->dial.far[0] && cfg_svc_number_begins(l->dial.far, d)) return 1;
     for (i = 0; i < sizeof fixed / sizeof fixed[0]; i++) if (cfg_svc_number_begins(fixed[i], d)) return 1;
     return l->dial.listed && l->dial.listed(d) ? 1 : 0;
 }
@@ -273,6 +275,7 @@ static int answers(const line_t *l, int row, int i)
 {
     if (row == SETTINGS_ROW_LINE) return l->tel.number[0] != '\0';
     if (row == SETTINGS_ROW_FAX) return l->dial.fax;
+    if (row == SETTINGS_ROW_FAR) return l->line != i && l->dial.far[0];
     if (row == SETTINGS_ROW_LIST) return l->dial.listed != NULL;
     if (row == SETTINGS_ROW_FIXED) return i == 2 ? l->dial.protoweb : i == 3 ? l->dial.acts : i < 2;
     return i < l->c->n_services;
@@ -296,8 +299,8 @@ static int mark(settings_mark_t *m, int kind, const result_t *r, int many, int o
 /* ---- the marks kept ---- */
 
 /* The rows in the order they are worked out: the owner's, the lines', the fax,
- * the fixed ones, Netstalgia's, and its list as a whole. */
-enum { AT_LINE = CFG_MAX_SERVICES, AT_FAX = AT_LINE + 2, AT_FIXED, AT_LIST = AT_FIXED + 4, AT_LISTS = AT_LIST + SVC_LIST_MAX, AT_END };
+ * the fixed ones, those that ring a line, Netstalgia's, and its list as a whole. */
+enum { AT_LINE = CFG_MAX_SERVICES, AT_FAX = AT_LINE + 2, AT_FIXED, AT_FAR = AT_FIXED + 4, AT_LIST = AT_FAR + 2, AT_LISTS = AT_LIST + SVC_LIST_MAX, AT_END };
 /* Two marks for each row before AT_LIST, one for the others, as pack() makes them */
 static uint32_t kept[2 * AT_LIST + AT_END - AT_LIST];
 static uint32_t *kept_at(int at) { return &kept[at < AT_LIST ? 2 * at : AT_LIST + at]; }
@@ -306,7 +309,7 @@ static uint32_t *kept_at(int at) { return &kept[at < AT_LIST ? 2 * at : AT_LIST 
 typedef struct {
     struct { char number[CFG_SVC_NUMBER_MAX + 1]; int mode; } own[CFG_MAX_SERVICES];
     struct { char number[CFG_NUMBER_MAX + 1]; int service, prefixes, fax, protoweb, acts, listed;
-             char serial[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1]; } line[2];
+             char far[TEL_NUMBER_MAX + 1], serial[CFG_NUMS_MAX][CFG_SVC_NUMBER_MAX + 1]; } line[2];
     char     fax[CFG_SVC_NUMBER_MAX + 1];
     int      n_own;
     unsigned list;
@@ -324,7 +327,7 @@ static void inputs(const cfg_t *c, inputs_t *in)
     in->list = from.list_gen();
     for (i = 0; i < n_dial; i++) {
         srv_dial_of(&ports[i], c, i, &d);
-        strcpy(in->line[i].number, d.number);
+        strcpy(in->line[i].number, d.number); strcpy(in->line[i].far, d.far);
         if (d.serial) memcpy(in->line[i].serial, d.serial_num, (size_t)d.serial * sizeof d.serial_num[0]);
         in->line[i].service = d.service; in->line[i].prefixes = d.prefixes;
         in->line[i].fax = d.fax; in->line[i].protoweb = d.protoweb;
@@ -375,6 +378,7 @@ static void unpack(const cfg_t *c, uint32_t v, settings_mark_t *m)
     if (by < 0) return;
     m->by = by;
     m->number = by == SETTINGS_BY_OWN ? c->services[m->index].number : by == SETTINGS_BY_LINE ? (m->index ? c->port2.line_number : c->line_number) :
+                by == SETTINGS_BY_FAR ? c->call_number[m->index] :
                 by == SETTINGS_BY_SERIAL ? (m->index < CFG_NUMS_MAX ? c->serial_numbers : c->port2.serial_numbers)[m->index % CFG_NUMS_MAX] :
                 by == SETTINGS_BY_FAX ? c->fax_number : by == SETTINGS_BY_LIST ? from.listed(m->index) : fixed[by];
 }
@@ -389,7 +393,8 @@ static const char *row_number(const cfg_t *c)
     if (at < AT_LINE) { job.row = SETTINGS_ROW_OWN; job.self.by = SETTINGS_BY_OWN; job.i = job.self.index = at; return at < c->n_services ? c->services[at].number : NULL; }
     if (at < AT_FAX) { job.row = SETTINGS_ROW_LINE; job.self.by = SETTINGS_BY_LINE; job.i = job.self.index = at - AT_LINE; return at == AT_LINE ? c->line_number : c->port2.line_number; }
     if (at < AT_FIXED) { job.row = SETTINGS_ROW_FAX; job.self.by = SETTINGS_BY_FAX; return c->fax_number; }
-    if (at < AT_LIST) { job.row = SETTINGS_ROW_FIXED; job.i = at - AT_FIXED; job.self.by = fixed_by[job.i]; return fixed[job.i]; }
+    if (at < AT_FAR) { job.row = SETTINGS_ROW_FIXED; job.i = at - AT_FIXED; job.self.by = fixed_by[job.i]; return fixed[job.i]; }
+    if (at < AT_LIST) { job.row = SETTINGS_ROW_FAR; job.self.by = SETTINGS_BY_FAR; job.i = job.self.index = at - AT_FAR; return c->call_number[job.i]; }
     job.row = SETTINGS_ROW_LIST; job.self.by = SETTINGS_BY_LIST; job.i = job.self.index = at - AT_LIST;
     return at < AT_LIST + n_list ? from.listed(at - AT_LIST) : NULL;
 }
@@ -464,10 +469,11 @@ static void row_goes_on(const cfg_t *c)
         job.a = job.b = FORM_NONE; job.begun = 0;
         job.stage = FORM_WITHOUT;
         number = job.self.number;
-        job.one = strlen(number) == 11 && number[0] == '1';
+        /* the number that rings a line is taken as it is written alone */
+        job.one = job.row != SETTINGS_ROW_FAR && strlen(number) == 11 && number[0] == '1';
         other[0] = '1'; strcpy(other + 1, number);
         /* whether the number is taken both ways */
-        job.two = job.row == SETTINGS_ROW_LINE ? !job.one && strlen(number) == 10 && number[0] != '1' : job.one || cfg_svc_number_match(number, other);
+        job.two = job.row == SETTINGS_ROW_FAR ? 0 : job.row == SETTINGS_ROW_LINE ? !job.one && strlen(number) == 10 && number[0] != '1' : job.one || cfg_svc_number_match(number, other);
         return;
     }
     if (pattern) {
@@ -523,7 +529,7 @@ int dialmark_step(const cfg_t *c)
 int dialmark_row(const cfg_t *c, int row, int i, settings_mark_t m[SETTINGS_MARKS])
 {
     static const int first[] = { [SETTINGS_ROW_OWN] = 0, [SETTINGS_ROW_LINE] = AT_LINE, [SETTINGS_ROW_FAX] = AT_FAX, [SETTINGS_ROW_FIXED] = AT_FIXED,
-                                 [SETTINGS_ROW_LIST] = AT_LIST, [SETTINGS_ROW_LISTS] = AT_LISTS };
+                                 [SETTINGS_ROW_LIST] = AT_LIST, [SETTINGS_ROW_LISTS] = AT_LISTS, [SETTINGS_ROW_FAR] = AT_FAR };
     const int at = first[row] + i;
     int n = 0;
     if (!in_force || at >= job.at) {
